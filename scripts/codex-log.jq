@@ -43,7 +43,7 @@ def pretty($depth):
 def body_render: (try fromjson catch null) as $j | if $j == null then dim else $j | json end;
 # Keep each operation recognizable when the viewer strips ANSI colours.
 def edit_mark: ({add: "\u001b[32m+\u001b[0m", update: "\u001b[33m~\u001b[0m", delete: "\u001b[31m-\u001b[0m"}[. // ""] // . // "?");
-def edit_path: "\(.kind | edit_mark) \(.path)";
+def edit_path: "\(.kind | edit_mark) \(.path)" + (if .patch.move_path then " → \(.patch.move_path)" else "" end);
 # The label names the operation, in its own colour: a whole edit is `~ edit`, a new file `+ write`, a removal `- delete`.
 def edit_kind($kind): if $kind == "add" then "\u001b[32m+ write\u001b[0m" elif $kind == "delete" then "\u001b[31m- delete\u001b[0m" else "\u001b[33m~ edit\u001b[0m" end;
 def edit_stats: "\u001b[32m+\(.added)\u001b[0m \u001b[31m-\(.removed)\u001b[0m";
@@ -100,7 +100,8 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
     (.item.changes // []) as $changes
     | ($changes | length) as $count
     | (if $count == 0 or $count > 4 then "\($count) files"
-       elif $count == 1 then $changes[0].path
+       # A single file is named without its operation mark, but a rename still shows its destination.
+       elif $count == 1 then $changes[0] | if .patch.move_path then "\(.path) → \(.patch.move_path)" else .path end
        else ($changes | map(edit_path) | join(", ")) end) as $preview
     | (if $count > 0 and all($changes[]; .patch != null) then ($changes | {added: (map(.patch.added) | add), removed: (map(.patch.removed) | add)} | " (\(edit_stats))") else "" end) as $stats
     # One label for the set only when every change is the same operation; `edit_kind` names the rest `~ edit`.
