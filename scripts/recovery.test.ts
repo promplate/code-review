@@ -578,8 +578,10 @@ test("a failure review does not reopen a thread an unresolved review already cov
     [false, 12, "reviewer", "APPROVED", true, 0],
     // A second run of the same head with nothing new to say keeps the standing change request as it is.
     [false, 12, "reviewer", "CHANGES_REQUESTED", false, 0, "Boom", "head"],
+    [false, 12, "reviewer", "CHANGES_REQUESTED", false, 0, "Boom", "head", "before-ci"],
+    [false, 12, "reviewer", "CHANGES_REQUESTED", true, 0, "Boom", "before-ci", "before-ci"],
   ] as const) {
-    const [resolved, line, login, last, posted, comments, summary = "", commit = ""] = row;
+    const [resolved, line, login, last, posted, comments, summary = "", commit = "", original = "head"] = row;
     const setup = fixture();
     executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
     executable(setup.dir, "gh", `#!/bin/sh
@@ -592,8 +594,10 @@ case "$*" in
   *) cat > /dev/null; printf '{}\\n' ;;
 esac
 `);
-    writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "failure", summary, annotations: [{ path: "a.py", line: 12, level: "failure", message: "Boom" }], commits: [{ sha: "head", conclusion: "failure" }] }));
-    expect(run("Publish PR review", setup, { GITHUB_EVENT_NAME: "pull_request_target" }).exitCode).toBe(0);
+    const commits = [{ sha: "head", conclusion: "failure" }];
+    if (original !== "head") commits.unshift({ sha: original, conclusion: "success" });
+    writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "failure", summary, annotations: [{ path: "a.py", line: 12, level: "failure", message: "Boom" }], commits }));
+    expect(run("Publish PR review", setup, { HEAD_SHA: original, GITHUB_EVENT_NAME: "pull_request_target" }).exitCode).toBe(0);
     const published = join(setup.dir, "posted.json");
     expect(existsSync(published)).toBe(posted);
     if (posted) {
@@ -689,7 +693,12 @@ esac
 test("other commit verdicts trust only this App's completed conclusion", () => {
   for (const existing of [0, 1]) {
     const setup = fixture();
-    const runs = existing ? '[{"check_runs":[{"status":"completed","conclusion":"success","app":{"slug":"reviewer"}}]}]' : '[{"check_runs":[]}]';
+    const completed = { status: "completed", conclusion: "success", app: { slug: "reviewer" } };
+    const runs = JSON.stringify([{ check_runs: [
+      { ...completed, app: { slug: "other" } },
+      { ...completed, conclusion: "neutral" },
+      { ...completed, status: "in_progress", conclusion: null },
+    ] }, { check_runs: existing ? [completed] : [] }]);
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *'check-runs?check_name=code-review'*) printf '%s\\n' '${runs}' ;;
@@ -778,6 +787,26 @@ esac
   expect(run("Publish PR review", setup, { HEAD_SHA: "old" }).exitCode).toBe(0);
   expect(existsSync(join(setup.dir, "superseded"))).toBe(true);
   expect(existsSync(join(setup.dir, "posted.json"))).toBe(false);
+});
+
+test.each([false, true])("a push while loading reviews supersedes publication (standing approval: %s)", approved => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .head.sha'*) if [ -f "$RUNNER_TEMP/pushed" ]; then echo newer; else echo head; fi ;;
+  *'/reviews?'*) touch "$RUNNER_TEMP/pushed"; echo '${JSON.stringify(approved ? [{ user: { login: "reviewer[bot]" }, state: "APPROVED" }] : [])}' ;;
+  *'/files?'*) echo '[]' ;;
+  *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
+  *'/reviews --input'*) touch "$RUNNER_TEMP/posted" ;;
+  *) exit 1 ;;
+esac
+`);
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "success", summary: "", annotations: [], commits: [{ sha: "head", conclusion: "success" }] }));
+  expect(run("Publish PR review", setup).exitCode).toBe(0);
+  expect(existsSync(join(setup.dir, "posted"))).toBe(false);
+  expect(existsSync(join(setup.dir, "published-head"))).toBe(false);
+  expect(readFileSync(join(setup.dir, "superseded"), "utf8")).toBe("newer\n");
 });
 
 test("a failed PR head read stays retryable instead of superseding", () => {
@@ -960,11 +989,11 @@ esac
 
 test("a new review cannot reuse a previous job's verdict or supersession marker", () => {
   const setup = fixture();
-  for (const file of ["review.json", "superseded", "last-message.md"]) writeFileSync(join(setup.dir, file), "previous run");
+  for (const file of ["review.json", "superseded", "published-head", "last-message.md"]) writeFileSync(join(setup.dir, file), "previous run");
   writeFileSync(join(setup.dir, "sessions", ".github-published-head"), "recorded head");
   executable(setup.dir, "bun", "#!/bin/sh\nexit 0\n");
   executable(setup.dir, "gh", `#!/bin/sh
-for file in review.json superseded last-message.md; do
+for file in review.json superseded published-head last-message.md; do
   [ ! -e "$RUNNER_TEMP/$file" ] || exit 19
 done
 touch "$RUNNER_TEMP/clean-at-start"

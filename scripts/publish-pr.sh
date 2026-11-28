@@ -40,7 +40,7 @@ jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUN
     | if ($inline == 0 and ($issues | length) == 0 and ($review.summary | test("\\S") | not))
          and ($author == env.BOT_LOGIN or $last == "CHANGES_REQUESTED") then empty
       # Two runs can review one head; a standing change request with nothing new to say is not worth restating.
-      elif $last == "CHANGES_REQUESTED" and $inline == 0 and ($issues | length) == 0 and $verdict.commit_id == env.HEAD_SHA then empty
+      elif $last == "CHANGES_REQUESTED" and $inline == 0 and ($issues | length) == 0 and $verdict.commit_id == $commit then empty
       elif $inline == 0 and $lastComment != "" and $body == $lastComment then empty
       else {
     event: (if $author == env.BOT_LOGIN then "COMMENT" else "REQUEST_CHANGES" end),
@@ -54,11 +54,11 @@ jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUN
   else {event: "APPROVE"} + (if $review.summary | test("\\S") then {body: $review.summary} else {} end) end
   # Pin every submitted review to the tree it judged, so a push racing the request cannot bind it to another commit.
   | . + {commit_id: $commit}' > "$RUNNER_TEMP/pr-review.json"
+# Reactions and the checkpoint also depend on this head when the review itself is a duplicate.
+latest=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha </dev/null) \
+  || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
+if [ "$latest" != "$current" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$latest"; exit 0; fi
 if [ -s "$RUNNER_TEMP/pr-review.json" ]; then
-  # Reading the diff and posting can straddle a push; only the head this review judged may receive the review.
-  latest=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha </dev/null) \
-    || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
-  if [ "$latest" != "$current" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$latest"; exit 0; fi
   bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews --input "$RUNNER_TEMP/pr-review.json" </dev/null
 fi
 printf '%s\n' "$current" > "$RUNNER_TEMP/published-head"
