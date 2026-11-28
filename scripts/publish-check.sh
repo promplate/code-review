@@ -28,30 +28,32 @@ for sha in $(git rev-parse HEAD) $PUSHED; do
 done
 fi
 if [ -n "$NEWER" ]; then
-  [ -z "${GITHUB_ENV:-}" ] || echo "SUPERSEDED=true" >> "$GITHUB_ENV"
-  printf '%s\n' "$NEWER" > "$RUNNER_TEMP/superseded"
-  # A check left in progress would wait forever on a commit nothing will finish reviewing.
-  # Neutral, not cancelled: GitHub counts a cancelled check as a failing one in the merge box, and this commit simply has a successor.
-  jq -n --arg newer "$NEWER" '{status: "completed", conclusion: "neutral", output: {
-    title: ("Superseded by " + $newer[0:7] + " — review continues there"),
-    summary: "A newer commit was pushed during this review, so no verdict is posted for this commit."}}' \
-    | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -
-  # The run that continues on the newer commit keeps its own reaction; this one is done waiting.
-  [ -z "$EYES_REACTION_ID" ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/$EYES_REACTION_PATH" -X DELETE </dev/null
-  exit 0
+  # A hosted attempt hands the newer head to its scheduler, so its own check only closes.
+  # An inline run keeps the verdict for the head it reviewed: every reviewed commit keeps its check, and only PR-level publication yields.
+  if [ "$REVIEW_HOSTED" = true ]; then
+    # Neutral, not cancelled: GitHub counts a cancelled check as a failing one in the merge box, and this commit simply has a successor.
+    jq -n --arg newer "$NEWER" '{status: "completed", conclusion: "neutral", output: {
+      title: ("Superseded by " + $newer[0:7] + " — review continues there"),
+      summary: "A newer commit was pushed during this review, so no verdict is posted for this commit."}}' \
+      | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -
+  fi
+  bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$NEWER"
+  [ "$REVIEW_HOSTED" != true ] || exit 0
 fi
 # Hosted verdict recovery only needs to close a superseded check. Its verdict may be missing or invalid.
 [ "${1:-}" != --superseded-only ] || exit 0
-if [ -n "$current" ] && ! jq -e --arg sha "$current" 'any(.commits[]; .sha == $sha)' "$RUNNER_TEMP/review.json" > /dev/null; then
+if [ -n "$current" ] && ! jq -e --arg sha "$current" 'any(.commits[]?; .sha == $sha)' "$RUNNER_TEMP/review.json" > /dev/null; then
   echo "::warning::PR #$PR_NUMBER moved to $current after this review. A subsequent review run is needed for that head."
 fi
-jq -n -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$HEAD_SHA" --argjson review "$(cat "$RUNNER_TEMP/review.json")" '
+tree=$(git rev-parse HEAD)
+jq -n -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$HEAD_SHA" --arg tree "$tree" --argjson review "$(cat "$RUNNER_TEMP/review.json")" '
 include "summary";
 ($review.commits[] | select(.sha == $sha)) as $commit | {
 name: "code-review", head_sha: $sha, status: "completed",
 conclusion: $commit.conclusion,
 output: {
   title: (if $commit.conclusion == "failure" then "Blocking defect introduced here" else "Innocent commit" end),
-  summary: ($review | summary_line($commit.conclusion)),
-  annotations: [$review.annotations[:50][] | {path, start_line: .line, end_line: .line, annotation_level: .level, message}]
+  # Annotations and the PR summary describe the tree the review actually reached, which a CI autofix can move past this head.
+  summary: (if $tree == $sha then ($review | summary_line($commit.conclusion)) else commit_summary($commit.conclusion) end),
+  annotations: (if $tree == $sha then [$review.annotations[:50][] | {path, start_line: .line, end_line: .line, annotation_level: .level, message}] else [] end)
 }}' | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -

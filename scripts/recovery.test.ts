@@ -29,7 +29,7 @@ function fixture(event: object = comment) {
     GITHUB_REPOSITORY: "owner/repo", GITHUB_REPOSITORY_ID: "23", GITHUB_ENV: join(dir, "github-env"), GITHUB_OUTPUT: join(dir, "github-output"),
     GITHUB_EVENT_PATH: join(dir, "event.json"), GITHUB_EVENT_NAME: "issue_comment", MODEL_NAME: "deepseek-flash", SESSION_KEY: "pr-7",
     PR_NUMBER: "7", HEAD_SHA: "head", CHECK_ID: "10", REVIEW_ACTIONS_TOKEN: "token", BOT_LOGIN: "reviewer[bot]", PR_AUTHOR: "writer", GITHUB_RUN_ID: "12", GITHUB_WORKFLOW: "review", GITHUB_SERVER_URL: "https://github.com",
-    EYES_REACTION_ID: "", EYES_REACTION_PATH: "", DEFAULT_BRANCH: "main" };
+    EYES_REACTION_ID: "", EYES_REACTION_PATH: "", DEFAULT_BRANCH: "main", DETAILS_URL: "" };
   return { dir, env };
 }
 
@@ -509,12 +509,12 @@ for (const failed of ["Publish check run", "Publish other commit verdicts", "Pub
     executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
     executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
     executable(setup.dir, "gh", `#!/bin/sh
-if [ "$FAIL_STAGE" = "$STAGE" ] && [ -n "$STAGE" ]; then exit 1; fi
+case "$*" in *'pulls/7 --jq .head.sha'*) printf 'head\\n'; exit 0 ;; *) if [ "$FAIL_STAGE" = "$STAGE" ] && [ -n "$STAGE" ]; then exit 1; fi ;; esac
 case "$*" in
   *collaborators*) printf 'write\\n' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
   *'/reviews?'*|*'/files?'*) printf '[]\\n' ;;
-  *'--jq .total_count'*) printf '0\\n' ;;
+  *'check-runs?check_name=code-review'*) printf '[{"check_runs":[]}]\\n' ;;
   *) cat > /dev/null; printf '{}\\n' ;;
 esac
 `);
@@ -552,6 +552,7 @@ test("success reviews keep useful text and omit empty comments", () => {
     executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
+  *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
   *'/reviews?'*) printf '%s\\n' '${JSON.stringify(reviews)}' ;;
   *'/files?'*) printf '[]\\n' ;;
@@ -559,10 +560,10 @@ case "$*" in
   *) cat > /dev/null; printf '{}\\n' ;;
 esac
 `);
-    writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "success", summary, annotations: [] }));
+    writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "success", summary, annotations: [], commits: [{ sha: "head", conclusion: "success" }] }));
     expect(run("Publish PR review", setup, { PR_AUTHOR: author }).exitCode).toBe(0);
     const posted = existsSync(join(setup.dir, "posted.json")) ? JSON.parse(readFileSync(join(setup.dir, "posted.json"), "utf8")) : null;
-    expect(posted).toEqual(expected);
+    expect(posted).toEqual(expected && { ...expected, commit_id: "head" });
   }
 });
 
@@ -583,6 +584,7 @@ test("a failure review does not reopen a thread an unresolved review already cov
     executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
+  *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
   *'/reviews?'*) printf '%s\\n' '${JSON.stringify([{ user: { login: "reviewer[bot]" }, state: last, body: "", commit_id: commit }])}' ;;
   *'/files?'*) printf '%s\\n' '{"a.py":[[10,14]]}' ;;
   *'api graphql'*) printf '%s\\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"isResolved":${resolved},"path":"a.py","line":${line},"comments":{"nodes":[{"author":{"login":"${login}"},"body":"Boom"}]}}]}}}}}' ;;
@@ -590,14 +592,14 @@ case "$*" in
   *) cat > /dev/null; printf '{}\\n' ;;
 esac
 `);
-    writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "failure", summary, annotations: [{ path: "a.py", line: 12, level: "failure", message: "Boom" }] }));
+    writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "failure", summary, annotations: [{ path: "a.py", line: 12, level: "failure", message: "Boom" }], commits: [{ sha: "head", conclusion: "failure" }] }));
     expect(run("Publish PR review", setup, { GITHUB_EVENT_NAME: "pull_request_target" }).exitCode).toBe(0);
     const published = join(setup.dir, "posted.json");
     expect(existsSync(published)).toBe(posted);
     if (posted) {
       const review = JSON.parse(readFileSync(published, "utf8"));
       expect(review.comments).toHaveLength(comments);
-      if (!comments) expect(review).toEqual({ event: "REQUEST_CHANGES", body: "Boom", comments: [] });
+      if (!comments) expect(review).toEqual({ event: "REQUEST_CHANGES", body: "Boom", comments: [], commit_id: "head" });
     }
   }
 });
@@ -660,10 +662,156 @@ esac
     writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "Reviewed", commits: [{ sha: "head", conclusion: "success" }], annotations: [] }));
     const result = run("Publish check run", setup, { GH_TOKEN: "" });
     expect(result.exitCode).toBe(0);
-    expect(result.stdout.toString().includes("A subsequent review run is needed for that head.")).toBe(!hasRun);
+    // Both paths keep the verdict for the head this run reviewed; a moved head only withholds PR-level publication.
+    expect(result.stdout.toString().includes("A subsequent review run is needed for that head.")).toBe(true);
     expect(readFileSync(join(setup.dir, "github-env"), "utf8").includes("SUPERSEDED=true")).toBe(hasRun);
-    expect(JSON.parse(readFileSync(join(setup.dir, "published.json"), "utf8")).conclusion).toBe(hasRun ? "neutral" : "success");
+    const published = JSON.parse(readFileSync(join(setup.dir, "published.json"), "utf8"));
+    expect(published.conclusion).toBe("success");
+    expect(published.output.title).toBe("Innocent commit");
   }
+});
+
+test("a hosted review closes its own check without publishing a verdict", () => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .head.sha'*) printf 'newer\\n' ;;
+  *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/published.json" ;;
+  *) exit 1 ;;
+esac
+`);
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "Reviewed", commits: [{ sha: "head", conclusion: "success" }], annotations: [] }));
+  expect(run("Publish check run", setup, { REVIEW_HOSTED: "true" }).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.dir, "published.json"), "utf8")).conclusion).toBe("neutral");
+});
+
+test("other commit verdicts trust only this App's completed conclusion", () => {
+  for (const existing of [0, 1]) {
+    const setup = fixture();
+    const runs = existing ? '[{"check_runs":[{"status":"completed","conclusion":"success","app":{"slug":"reviewer"}}]}]' : '[{"check_runs":[]}]';
+    executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'check-runs?check_name=code-review'*) printf '%s\\n' '${runs}' ;;
+  *'/check-runs --input'*) cat > "$RUNNER_TEMP/created.json" ;;
+  *) cat > /dev/null; printf '{}\\n' ;;
+esac
+`);
+    writeFileSync(join(setup.dir, "check-runs.jsonl"), "");
+    writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "PR summary", commits: [{ sha: "head", conclusion: "success" }, { sha: "child", conclusion: "failure" }], annotations: [] }));
+    expect(run("Publish other commit verdicts", setup, { SUPERSEDED: "false" }).exitCode).toBe(0);
+    const created = join(setup.dir, "created.json");
+    expect(existsSync(created)).toBe(existing === 0);
+    if (existing === 0) {
+      const payload = JSON.parse(readFileSync(created, "utf8"));
+      expect(payload.conclusion).toBe("failure");
+      expect(payload.output.summary).toBe("This commit introduced a must-fix defect.");
+      expect(payload.details_url).toBe("https://github.com/owner/repo/actions/runs/12");
+    }
+  }
+});
+
+test("a CI autofix past the reviewed head keeps that head's check annotation-free", () => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\nprintf 'tree\\n'\n");
+  executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
+  *'/actions/runs?head_sha=tree'*) printf 'false\\n' ;;
+  *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/published.json" ;;
+  *) exit 1 ;;
+esac
+`);
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "Reviewed", commits: [{ sha: "head", conclusion: "success" }], annotations: [{ path: "a.py", line: 3, level: "failure", message: "Boom" }] }));
+  expect(run("Publish check run", setup, { GH_TOKEN: "" }).exitCode).toBe(0);
+  const published = JSON.parse(readFileSync(join(setup.dir, "published.json"), "utf8"));
+  expect(published.conclusion).toBe("success");
+  expect(published.output.annotations).toEqual([]);
+  expect(published.output.summary).toBe("This commit introduced no blocking defect.");
+});
+
+test("a PR review publishes only onto the tree it judged", () => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\nprintf 'tree\\n'\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .head.sha'*) printf 'newer\\n' ;;
+  *'/reviews --input'*) cat > "$RUNNER_TEMP/posted.json" ;;
+  *) cat > /dev/null; printf '{}\\n' ;;
+esac
+`);
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "success", summary: "Reviewed", annotations: [] }));
+  expect(run("Publish PR review", setup).exitCode).toBe(0);
+  expect(existsSync(join(setup.dir, "superseded"))).toBe(true);
+  expect(existsSync(join(setup.dir, "posted.json"))).toBe(false);
+});
+
+test("a review pins to the PR head its verdict covers, not the run's original head", () => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\nprintf 'fix\\n'\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .head.sha'*) printf 'fix\\n' ;;
+  *'/reviews?'*|*'/files?'*) printf '[]\\n' ;;
+  *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
+  *'/reviews --input'*) while [ $# -gt 1 ]; do shift; done; cp "$1" "$RUNNER_TEMP/posted.json" ;;
+  *) cat > /dev/null; printf '{}\\n' ;;
+esac
+`);
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "success", summary: "Reviewed", annotations: [], commits: [{ sha: "old", conclusion: "success" }, { sha: "fix", conclusion: "success" }] }));
+  expect(run("Publish PR review", setup, { HEAD_SHA: "old" }).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.dir, "posted.json"), "utf8")).commit_id).toBe("fix");
+});
+
+test("a review does not publish a later checkout's verdict onto an earlier head", () => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\nprintf 'fix\\n'\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .head.sha'*) printf 'old\\n' ;;
+  *'/reviews --input'*) cat > "$RUNNER_TEMP/posted.json" ;;
+  *) cat > /dev/null; printf '{}\\n' ;;
+esac
+`);
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "success", summary: "Reviewed", annotations: [], commits: [{ sha: "old", conclusion: "success" }, { sha: "fix", conclusion: "success" }] }));
+  expect(run("Publish PR review", setup, { HEAD_SHA: "old" }).exitCode).toBe(0);
+  expect(existsSync(join(setup.dir, "superseded"))).toBe(true);
+  expect(existsSync(join(setup.dir, "posted.json"))).toBe(false);
+});
+
+test("a failed PR head read stays retryable instead of superseding", () => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\nprintf 'fix\\n'\n");
+  executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+  executable(setup.dir, "gh", "#!/bin/sh\nexit 1\n");
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "success", summary: "Reviewed", annotations: [], commits: [{ sha: "fix", conclusion: "success" }] }));
+  const result = run("Publish PR review", setup);
+  expect(result.exitCode).not.toBe(0);
+  expect(existsSync(join(setup.dir, "superseded"))).toBe(false);
+});
+
+test("a published PR head checkpoints the tree it judged", () => {
+  const setup = fixture();
+  writeFileSync(join(setup.dir, "injected-deliveries.log"), "");
+  writeFileSync(join(setup.dir, "published-head"), "fix\n");
+  expect(run("Checkpoint published review", setup).exitCode).toBe(0);
+  expect(readFileSync(join(setup.dir, "sessions/.github-published-head"), "utf8")).toBe("fix\n");
+});
+
+test("a hosted review lets the scheduler keep a head it did not select", () => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\nprintf 'fix\\n'\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .head.sha'*) printf 'fix\\n' ;;
+  *) cat > /dev/null; printf '{}\\n' ;;
+esac
+`);
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "success", summary: "Reviewed", annotations: [], commits: [{ sha: "old", conclusion: "success" }, { sha: "fix", conclusion: "success" }] }));
+  expect(run("Publish PR review", setup, { HEAD_SHA: "old", REVIEW_HOSTED: "true" }).exitCode).toBe(0);
+  expect(existsSync(join(setup.dir, "superseded"))).toBe(true);
+  expect(existsSync(join(setup.dir, "published-head"))).toBe(false);
 });
 
 test("a failed final head refresh preserves the verdict and reports the missing reconciliation", () => {

@@ -2,7 +2,7 @@
 
 Reviews same-repository pull requests, and optionally branch pushes, with [Codex](https://github.com/openai/codex "openai/codex") as the [muspi-merol-review](https://github.com/apps/muspi-merol-review "muspi-merol-review GitHub App") GitHub App:
 
-- a `code-review` check run per commit, with annotations on the reviewed head
+- a `code-review` check run per commit, with annotations while the checkout still matches the reviewed head
 - `REQUEST_CHANGES` with inline threads for must-fix issues only, `APPROVE` otherwise; a finding an unresolved thread already carries is not posted again
 - everything else as regular PR comments, answers to review comments in their thread
 - certain fixes committed to the PR, or opened as separate PRs when out of scope; fixes touching `.github/workflows/` reported for a maintainer to apply
@@ -119,7 +119,7 @@ The broker must return HTTP 200 with `Content-Type: text/event-stream`. The subs
 
 Each run reads current state from GitHub. A disconnect (including a clean EOF) or a stopped subscriber sends `subscription_recovery` context, and a successful reconnect requests another read to cover the whole outage. The review reconciles current state, CI and discussion through GitHub, checking commenters' write access before following instructions. This does not reconstruct deleted comments or transient CI states, and the notification does not prove the model completed those reads. Events missed while disconnected have no replay guarantee. A crash after writing context can repeat it, and a thread-triggered run can see both its trigger and broker copy; delivery is not exactly once.
 
-A head pushed after Codex exits is handled by a subsequent workflow run. Publication checks the current PR head and warns when the verdict omits it. Pushes that start no workflow still need an external wake-up trigger to guarantee a follow-up review.
+A head pushed after Codex exits is handled by a subsequent workflow run. When the head moves during a review, the run still publishes checks for the commits it judged; only the PR review, reactions and publication checkpoint wait for that successor. Publication checks the current PR head and warns when the verdict omits it. Pushes that start no workflow still need an external wake-up trigger to guarantee a follow-up review.
 
 Add `repository_dispatch: { types: [code-review] }` to also let the broker start a review when a base push leaves an approved PR conflicting. The dispatch identifies the PR in `client_payload.pr`.
 

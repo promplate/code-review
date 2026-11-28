@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 set -eo pipefail
-# A hosted queue owns subsequent heads. Pin the submitted review to this head even if a push races the API request.
-if [ "$REVIEW_HOSTED" = true ]; then
-  current=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha </dev/null)
-  if [ "$current" != "$HEAD_SHA" ]; then printf '%s\n' "$current" > "$RUNNER_TEMP/superseded"; exit 0; fi
+# A review publishes only onto the checkout it judged: the PR may have moved since, and a failed read must stay retryable.
+current=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha </dev/null) \
+  || { echo "::error::Could not refresh PR #$PR_NUMBER before publication."; exit 1; }
+tree=$(git rev-parse HEAD)
+# A hosted attempt publishes only the head its scheduler selected; an inline run publishes the checkout it judged.
+if { [ "$REVIEW_HOSTED" = true ] && [ "$current" != "$HEAD_SHA" ]; } || [ "$current" != "$tree" ] \
+  || ! jq -e --arg sha "$current" 'any(.commits[]?; .sha == $sha)' "$RUNNER_TEMP/review.json" > /dev/null; then
+  bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$current"
+  exit 0
 fi
 # The review state carries the verdict; its body is optional for approvals. GitHub rejects APPROVE and REQUEST_CHANGES on the App's own PRs.
 REVIEWS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" </dev/null)
@@ -22,7 +27,7 @@ THREADS=$(bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null \
   | jq -c --arg bot "$BOT_LOGIN" '[.[] | select(.isResolved == false and .firstComment.author == ($bot | rtrimstr("[bot]"))) | {path, line, body: .firstComment.body}]')
 jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUNKS" --argjson threads "$THREADS" \
   --arg blob "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$(git rev-parse HEAD)" \
-  --argjson verdict "$VERDICT" --arg author "$PR_AUTHOR" --arg last "$LAST" --arg lastComment "$LAST_COMMENT" '
+  --argjson verdict "$VERDICT" --arg author "$PR_AUTHOR" --arg last "$LAST" --arg lastComment "$LAST_COMMENT" --arg commit "$current" '
   def in_diff: .line as $line | any($hunks[.path][]?; .[0] <= $line and $line < .[1]);
   # The same wording on the same path is the same finding; a thread GitHub marked outdated keeps only its path and body to compare.
   def reported: . as $issue | any($threads[]; .path == $issue.path and .body == $issue.message and (.line == null or .line == $issue.line));
@@ -46,9 +51,14 @@ jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUN
   elif $author == env.BOT_LOGIN then
     if ($review.summary | test("\\S") | not) or $lastComment == $review.summary then empty else {event: "COMMENT", body: $review.summary} end
   elif $last == "APPROVED" then empty
-  else {event: "APPROVE"} + (if $review.summary | test("\\S") then {body: $review.summary} else {} end) end' > "$RUNNER_TEMP/pr-review.json"
-if [ "$REVIEW_HOSTED" = true ] && [ -s "$RUNNER_TEMP/pr-review.json" ]; then
-  jq --arg sha "$HEAD_SHA" '. + {commit_id: $sha}' "$RUNNER_TEMP/pr-review.json" > "$RUNNER_TEMP/pr-review-pinned.json"
-  mv "$RUNNER_TEMP/pr-review-pinned.json" "$RUNNER_TEMP/pr-review.json"
+  else {event: "APPROVE"} + (if $review.summary | test("\\S") then {body: $review.summary} else {} end) end
+  # Pin every submitted review to the tree it judged, so a push racing the request cannot bind it to another commit.
+  | . + {commit_id: $commit}' > "$RUNNER_TEMP/pr-review.json"
+if [ -s "$RUNNER_TEMP/pr-review.json" ]; then
+  # Reading the diff and posting can straddle a push; only the head this review judged may receive the review.
+  latest=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha </dev/null) \
+    || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
+  if [ "$latest" != "$current" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$latest"; exit 0; fi
+  bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews --input "$RUNNER_TEMP/pr-review.json" </dev/null
 fi
-[ ! -s "$RUNNER_TEMP/pr-review.json" ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews --input "$RUNNER_TEMP/pr-review.json" </dev/null
+printf '%s\n' "$current" > "$RUNNER_TEMP/published-head"
