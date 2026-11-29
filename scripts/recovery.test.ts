@@ -514,7 +514,7 @@ case "$*" in
   *collaborators*) printf 'write\\n' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
   *'/reviews?'*|*'/files?'*) printf '[]\\n' ;;
-  *'check-runs?check_name=code-review'*) printf '[{"check_runs":[]}]\\n' ;;
+  *'check-runs?check_name=code-review'*) printf '{"check_runs":[]}\\n' ;;
   *) cat > /dev/null; printf '{}\\n' ;;
 esac
 `);
@@ -694,14 +694,15 @@ test("other commit verdicts trust only this App's completed conclusion", () => {
   for (const existing of [0, 1]) {
     const setup = fixture();
     const completed = { status: "completed", conclusion: "success", app: { slug: "reviewer" } };
-    const runs = JSON.stringify([{ check_runs: [
+    const pages = [{ check_runs: [
       { ...completed, app: { slug: "other" } },
       { ...completed, conclusion: "neutral" },
       { ...completed, status: "in_progress", conclusion: null },
-    ] }, { check_runs: existing ? [completed] : [] }]);
+    ] }, { check_runs: existing ? [completed] : [] }].map(page => JSON.stringify(page)).join("\n");
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'check-runs?check_name=code-review'*) printf '%s\\n' '${runs}' ;;
+  *' --slurp'*) echo 'unknown flag: --slurp' >&2; exit 1 ;;
+  *'check-runs?check_name=code-review'*' --paginate'*) printf '%s\\n' '${pages}' ;;
   *'/check-runs --input'*) cat > "$RUNNER_TEMP/created.json" ;;
   *) cat > /dev/null; printf '{}\\n' ;;
 esac

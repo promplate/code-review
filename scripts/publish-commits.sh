@@ -10,8 +10,8 @@ jq -c --arg head "$HEAD_SHA" '.commits[] | select(.sha != $head)' "$RUNNER_TEMP/
   # A superseded review may have already posted verdicts for commits CI pushed during it.
   # A check another app happens to name the same is not a verdict; only this App's completed conclusion counts.
   if [ -z "$id" ]; then
-    count=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=code-review&filter=all&per_page=100" --paginate --slurp </dev/null \
-      | jq -L "$GITHUB_ACTION_PATH/scripts" --arg bot "$BOT_LOGIN" 'include "checks"; [.[].check_runs[] | select(our_verdict($bot))] | length') || exit 1
+    count=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=code-review&filter=all&per_page=100" --paginate </dev/null \
+      | jq -s -L "$GITHUB_ACTION_PATH/scripts" --arg bot "$BOT_LOGIN" 'include "checks"; [.[].check_runs[] | select(our_verdict($bot))] | length') || exit 1
     [ "$count" = 0 ] || continue
   fi
   # A commit verdict stands on its own: the pull request review carries the findings, so this check names the conclusion only.
