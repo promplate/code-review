@@ -16,7 +16,7 @@ while read -r number prhead; do
   prtree=$(api "git/commits/$prhead" | jq -r .tree.sha) || continue
   [ "$tree" = "$prtree" ] || continue
   conclusion=$(api "commits/$prhead/check-runs?check_name=code-review&per_page=100" \
-    | jq -r -L "$GITHUB_ACTION_PATH/scripts" --arg bot "${BOT_LOGIN:-}" 'include "checks"; [.check_runs[] | select(our_verdict)] | last | .conclusion // empty') || conclusion=
+    | jq -r -L "$GITHUB_ACTION_PATH/scripts" --arg bot "${BOT_LOGIN:-}" 'include "checks"; [.check_runs[] | select(our_verdict($bot))] | last | .conclusion // empty') || conclusion=
   [ -n "$conclusion" ] || continue
   printf '%s %s\n' "$conclusion" "$prhead"
   exit 0

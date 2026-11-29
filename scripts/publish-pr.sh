@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -eo pipefail
+head_sha() { bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha </dev/null; }
 # A review publishes only onto the checkout it judged: the PR may have moved since, and a failed read must stay retryable.
-current=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha </dev/null) \
-  || { echo "::error::Could not refresh PR #$PR_NUMBER before publication."; exit 1; }
+current=$(head_sha) || { echo "::error::Could not refresh PR #$PR_NUMBER before publication."; exit 1; }
 tree=$(git rev-parse HEAD)
 # A hosted attempt publishes only the head its scheduler selected; an inline run publishes the checkout it judged.
 if { [ "$REVIEW_HOSTED" = true ] && [ "$current" != "$HEAD_SHA" ]; } || [ "$current" != "$tree" ] \
-  || ! jq -e --arg sha "$current" 'any(.commits[]?; .sha == $sha)' "$RUNNER_TEMP/review.json" > /dev/null; then
+  || ! jq -e -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$current" 'include "summary"; reviewed($sha)' "$RUNNER_TEMP/review.json" > /dev/null; then
   bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$current"
   exit 0
 fi
@@ -26,7 +26,7 @@ HUNKS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSI
 THREADS=$(bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null \
   | jq -c --arg bot "$BOT_LOGIN" '[.[] | select(.isResolved == false and .firstComment.author == ($bot | rtrimstr("[bot]"))) | {path, line, body: .firstComment.body}]')
 jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUNKS" --argjson threads "$THREADS" \
-  --arg blob "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$(git rev-parse HEAD)" \
+  --arg blob "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tree" \
   --argjson verdict "$VERDICT" --arg author "$PR_AUTHOR" --arg last "$LAST" --arg lastComment "$LAST_COMMENT" --arg commit "$current" '
   def in_diff: .line as $line | any($hunks[.path][]?; .[0] <= $line and $line < .[1]);
   # The same wording on the same path is the same finding; a thread GitHub marked outdated keeps only its path and body to compare.
@@ -55,8 +55,7 @@ jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUN
   # Pin every submitted review to the tree it judged, so a push racing the request cannot bind it to another commit.
   | . + {commit_id: $commit}' > "$RUNNER_TEMP/pr-review.json"
 # Reactions and the checkpoint also depend on this head when the review itself is a duplicate.
-latest=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha </dev/null) \
-  || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
+latest=$(head_sha) || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
 if [ "$latest" != "$current" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$latest"; exit 0; fi
 if [ -s "$RUNNER_TEMP/pr-review.json" ]; then
   bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews --input "$RUNNER_TEMP/pr-review.json" </dev/null
