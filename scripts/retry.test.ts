@@ -68,6 +68,13 @@ test("a read that loses its reply retries, a write does not", () => {
   expect(write.calls()).toHaveLength(1);
 });
 
+test("a patch states the whole result, so a lost reply replays it", () => {
+  const setup = fixture(['Patch "https://api.github.com/repos/owner/repo/check-runs/1": EOF']);
+  const result = setup.run(["api", "repos/owner/repo/check-runs/1", "-X", "PATCH", "--input", "-"], '{"status":"completed"}');
+  expect(result.exitCode).toBe(0);
+  expect(setup.calls()).toHaveLength(2);
+});
+
 test.each([
   ["-H", "Accept: application/vnd.github+json"],
   ["--preview", "mercy"],

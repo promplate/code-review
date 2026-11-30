@@ -73,6 +73,9 @@ elif [[ -n $method ]]; then
 elif [[ $fields == true ]]; then
   writes=true
 fi
+# A PATCH or PUT states the whole intended result, so replaying the same body reaches the same
+# state even when the first reply was lost. Every caller here patches a check run or a ref.
+case $method in [Pp][Aa][Tt][Cc][Hh] | [Pp][Uu][Tt]) writes=false ;; esac
 delay=1
 max_delay=30
 for attempt in 1 2 3 4 5 6 7 8; do
