@@ -78,6 +78,17 @@ test.each([
   expect(setup.delays()).toEqual([]);
 });
 
+test.each(["PATCH", "PUT"])("%s requires an explicit replay declaration after a lost response", method => {
+  const args = ["api", "repos/owner/repo/check-runs/7", `--method=${method}`, "--input=-"];
+  const input = '{"status":"completed","conclusion":"failure"}';
+  for (const policy of ["", "--idempotent"]) {
+    const setup = fixture(["unexpected EOF"], policy);
+    expect(setup.run(args, input).exitCode).toBe(policy ? 0 : 1);
+    expect(setup.calls()).toEqual(Array.from({ length: policy ? 2 : 1 }, () => ({ args, input })));
+    expect(setup.delays()).toEqual(policy ? [1] : []);
+  }
+});
+
 test.each([
   [["api", "repos/owner/repo/pulls/7/reviews", "--input", "-"], "{}"],
   [["api", "repos/owner/repo/pulls/7/reviews", "--input=-"], "{}"],

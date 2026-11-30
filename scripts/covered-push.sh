@@ -15,10 +15,8 @@ while read -r number prhead; do
   [ -n "$number" ] || continue
   prtree=$(api "git/commits/$prhead" | jq -r .tree.sha) || continue
   [ "$tree" = "$prtree" ] || continue
-  # A check run another app happens to name the same is not a verdict; the slug keeps this to our own reviews.
-  # A run that died before judging leaves a neutral check, which is not a verdict either.
   conclusion=$(api "commits/$prhead/check-runs?check_name=code-review&per_page=100" \
-    | jq -r --arg bot "${BOT_LOGIN:-}" '[.check_runs[] | select(.status == "completed" and (.conclusion == "success" or .conclusion == "failure") and .app.slug == ($bot | rtrimstr("[bot]")))] | last | .conclusion // empty') || conclusion=
+    | jq -r -L "$GITHUB_ACTION_PATH/scripts" --arg bot "${BOT_LOGIN:-}" 'include "checks"; [.check_runs[] | select(our_verdict($bot))] | last | .conclusion // empty') || conclusion=
   [ -n "$conclusion" ] || continue
   printf '%s %s\n' "$conclusion" "$prhead"
   exit 0

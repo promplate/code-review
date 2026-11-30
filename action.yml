@@ -25,6 +25,9 @@ inputs:
   encrypt-snapshots:
     description: Encrypt session and debug artifacts with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
     default: "false"
+  shared-uv-cache:
+    description: Share uv's download cache with every job on this runner. Only enable where every job that can write the cache is trusted with this review's credential.
+    default: "false"
   debug-retention-days:
     description: Positive whole days to keep `agent-debug-events`. An empty value uses the repository retention period.
   session-retention-days:
@@ -441,9 +444,14 @@ runs:
     - name: Install uv
       if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
       shell: bash
+      env:
+        SHARED_UV_CACHE: ${{ inputs.shared-uv-cache }}
       run: |
-        # Everything uv downloads or builds stays under the job's temp directory, so a runner reused by other jobs keeps what it already had.
-        printf 'UV_CACHE_DIR=%s\nUV_TOOL_DIR=%s\nUV_PYTHON_INSTALL_DIR=%s\n' "$RUNNER_TEMP/uv/cache" "$RUNNER_TEMP/uv/tools" "$RUNNER_TEMP/uv/python" >> "$GITHUB_ENV"
+        # Everything uv downloads or builds stays under the job's temp directory, unless the runner's owner opts in: a
+        # shared cache is shared code, so only enable it where every job that can write there is trusted with this one.
+        # A cold re-download is what outlasts the MCP server's handshake on a loaded runner.
+        printf 'UV_TOOL_DIR=%s\nUV_PYTHON_INSTALL_DIR=%s\n' "$RUNNER_TEMP/uv/tools" "$RUNNER_TEMP/uv/python" >> "$GITHUB_ENV"
+        [ "$SHARED_UV_CACHE" = true ] || printf 'UV_CACHE_DIR=%s\n' "$RUNNER_TEMP/uv/cache" >> "$GITHUB_ENV"
         # uvx ships with a full uv install but not with a bare uv binary; the gh MCP server spawns uvx, so a runner that has only uv must still get the complete toolchain.
         if ! command -v uv > /dev/null || ! command -v uvx > /dev/null; then
           curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv/bin" UV_NO_MODIFY_PATH=1 sh
@@ -509,6 +517,7 @@ runs:
         [ -z "$TRACE_TO_LANGFUSE" ] || echo "TRACE_TO_LANGFUSE=$TRACE_TO_LANGFUSE" >> "$GITHUB_ENV"
 
     - name: Run codex review
+      id: review
       if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
       shell: bash
       env:
@@ -578,7 +587,8 @@ runs:
 
     - name: Archive codex session
       id: encrypt-session
-      if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true' || env.RECORDED_SKIP == 'true')
+      # A completed conversation survives publication failure without consuming unpublished activity.
+      if: steps.app-token.outputs.skip != 'true' && !cancelled() && (steps.review.outcome == 'success' || env.RECORDED_SKIP == 'true')
       # Losing the key must not fail a review that is already published; the older snapshot stays restore-able.
       continue-on-error: true
       shell: bash
@@ -598,7 +608,7 @@ runs:
 
     - name: Save codex session
       id: save-session
-      if: steps.app-token.outputs.skip != 'true' && (steps.encrypt-session.outcome == 'success')
+      if: steps.app-token.outputs.skip != 'true' && !cancelled() && steps.encrypt-session.outcome == 'success'
       # An upload failure must not discard a completed review.
       continue-on-error: true
       uses: actions/upload-artifact@v7
@@ -626,7 +636,7 @@ runs:
           | curl -sS --fail-with-body --retry 5 -H "Authorization: Bearer $oidc" --json @- "$BROKER/prune-snapshots"
 
     - name: Mark forked PRs ready
-      # A failed publication skips the snapshot, so the pending list is kept beside the session until every draft is ready.
+      # Keep pending drafts beside the session until its snapshot is available and every draft is ready.
       # Consumed retries still need to release drafts restored from the session.
       if: steps.app-token.outputs.skip != 'true' && (always())
       shell: bash

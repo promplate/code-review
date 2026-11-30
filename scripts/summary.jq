@@ -3,3 +3,14 @@
 def summary_line($conclusion):
   if (.summary | test("\\S")) then .summary
   else "\(if $conclusion == "failure" then "Changes requested" else "Approved" end) · \(.annotations | length) annotation\(if (.annotations | length) == 1 then "" else "s" end)" end;
+
+# A commit verdict stands on its own: the pull request review carries the findings.
+def commit_title($conclusion):
+  if $conclusion == "failure" then "Blocking defect introduced here" else "Innocent commit" end;
+
+def commit_summary($conclusion):
+  if $conclusion == "failure" then "This commit introduced a must-fix defect." else "This commit introduced no blocking defect." end;
+
+# Whether a verdict covers a head, so publication and its warning agree on what was reviewed.
+def reviewed($sha):
+  any(.commits[]?; .sha == $sha);

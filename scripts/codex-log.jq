@@ -44,6 +44,8 @@ def body_render: (try fromjson catch null) as $j | if $j == null then dim else $
 # Keep each operation recognizable when the viewer strips ANSI colours.
 def edit_mark: ({add: "\u001b[32m+\u001b[0m", update: "\u001b[33m~\u001b[0m", delete: "\u001b[31m-\u001b[0m"}[. // ""] // . // "?");
 def edit_path: "\(.kind | edit_mark) \(.path)";
+# The label names the operation, in its own colour: a whole edit is `~ edit`, a new file `+ write`, a removal `- delete`.
+def edit_kind($kind): if $kind == "add" then "\u001b[32m+ write\u001b[0m" elif $kind == "delete" then "\u001b[31m- delete\u001b[0m" else "\u001b[33m~ edit\u001b[0m" end;
 def edit_stats: "\u001b[32m+\(.added)\u001b[0m \u001b[31m-\(.removed)\u001b[0m";
 # A reset also keeps the final whitespace cleanup from trimming diff context.
 def edit_line: "\(if startswith("+") then "\u001b[32m" elif startswith("-") then "\u001b[31m" else "\u001b[90m" end)\(.)\u001b[0m";
@@ -61,7 +63,7 @@ def prose: gsub("\r"; "") | gsub("(?m)[ \t]+$"; "")
   | if . == "" then "" else split("\n") | map(if . == "" then . else "\u001b[1;34m\(.)\u001b[0m" end) | join("\n") end;
 # The settled verdict is one JSON record, marked by its conclusion so it does not read as more prose.
 def verdict: (. | fromjson? // null) as $v | if ($v | type) == "object" and $v.conclusion then "\u001b[1;\(if $v.conclusion == "failure" then 31 else 32 end)m\(if $v.conclusion == "failure" then "✗" else "✓" end)\u001b[0m \($v | json)" else prose end;
-fromjson? // {type: "error", message: .}
+if type == "string" then fromjson? // {type: "error", message: .} else . end
 | if .type == "error" then .message
   elif .type == "turn.failed" then .error.message
   elif .type == "item.completed" and .item.type == "agent_message" then (.item.text // "" | verdict)
@@ -94,9 +96,16 @@ fromjson? // {type: "error", message: .}
   elif .type == "item.completed" and .item.type == "file_change" then
     (.item.changes // []) as $changes
     | ($changes | length) as $count
-    | (if $count == 0 or $count > 4 then "\($count) files" else ($changes | map(edit_path) | join(", ")) end) as $preview
+    | (if $count == 0 or $count > 4 then "\($count) files"
+       elif $count == 1 then $changes[0].path
+       else ($changes | map(edit_path) | join(", ")) end) as $preview
     | (if $count > 0 and all($changes[]; .patch != null) then ($changes | {added: (map(.patch.added) | add), removed: (map(.patch.removed) | add)} | " (\(edit_stats))") else "" end) as $stats
-    | fold("\u001b[36medit\u001b[0m \(if .item.status == "failed" then "\u001b[31m[failed]\u001b[0m " else "" end)\($preview)\($stats)"; $changes | map(edit_body) | join("\n"))
+    # One label for the set only when every change is the same operation; `edit_kind` names the rest `~ edit`.
+    | edit_kind(if all($changes[]; .kind == $changes[0].kind) then $changes[0].kind else null end) as $operation
+    # One file is already named in the title, so its body is just the patch.
+    | (if $count == 1 and $changes[0].patch != null then ($changes[0].patch.lines | map(edit_line) | join("\n"))
+       else ($changes | map(edit_body) | join("\n")) end) as $body
+    | fold("\($operation) \(if .item.status == "failed" then "\u001b[31m[failed]\u001b[0m " else "" end)\($preview)\($stats)"; $body)
   # A search folds its query and results; the other actions name their target instead.
   elif .type == "item.completed" and .item.type == "web_search" then
     .item as $search
