@@ -56,4 +56,10 @@ output: {
   # Annotations and the PR summary describe the tree the review actually reached, which a CI autofix can move past this head.
   summary: (if $here then ($review | summary_line($commit.conclusion)) else commit_summary($commit.conclusion) end),
   annotations: (if $here then [$review.annotations[:50][] | {path, start_line: .line, end_line: .line, annotation_level: .level, message}] else [] end)
-}}' | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -
+}}' | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input - || {
+  # retry.sh never replays a write whose reply was lost, and it must not here: GitHub appends a
+  # patch's annotations to the ones already on the check run, so a resend would post every finding twice.
+  # The verdict is only unknown, not necessarily unapplied, so ask the check run itself.
+  landed=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" --jq '.status == "completed"' </dev/null) || landed=false
+  [ "$landed" = true ] || exit 1
+}

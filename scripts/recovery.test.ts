@@ -675,6 +675,27 @@ esac
   }
 });
 
+test("a check run that took the verdict keeps it when its reply is lost", () => {
+  for (const landed of [true, false]) {
+    const setup = fixture();
+    executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
+    executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+    executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
+  *'/check-runs/10 -X PATCH'*) printf 'Patch "https://api.github.com/repos/owner/repo/check-runs/10": EOF\\n' >&2; exit 1 ;;
+  *'/check-runs/10 --jq'*) printf '${landed}\\n' ;;
+  *) exit 1 ;;
+esac
+`);
+    writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "Reviewed", commits: [{ sha: "head", conclusion: "success" }], annotations: [{ path: "a.ts", line: 1, level: "warning", message: "Check this" }] }));
+    const result = run("Publish check run", setup, { GH_TOKEN: "" });
+    // A lost reply never resends: GitHub appends the annotations a second patch carries.
+    expect(result.exitCode).toBe(landed ? 0 : 1);
+    expect(result.stdout.toString()).not.toContain("a.ts");
+  }
+});
+
 test("a hosted review closes its own check without publishing a verdict", () => {
   const setup = fixture();
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
