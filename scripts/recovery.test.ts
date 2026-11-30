@@ -288,7 +288,10 @@ test("every publication precedes checkpointing and snapshot upload, while merge 
   expect(step("Checkpoint published review").if).not.toMatch(/always\(|failure\(/);
   expect(step("Save codex session").if).not.toMatch(/always\(|failure\(/);
   expect(step("Save codex session")["continue-on-error"]).toBe(true);
-  expect(step("Drop older session snapshots").if).toBe("steps.app-token.outputs.skip != 'true' && (steps.save-session.outputs.artifact-id)");
+  expect(step("Save the session snapshot to its ref")["continue-on-error"]).toBe(true);
+  expect(index("Checkpoint published review")).toBeLessThan(index("Save the session snapshot to its ref"));
+  expect(index("Save the session snapshot to its ref")).toBeLessThan(index("Merge PR"));
+  expect(step("Drop older session snapshots").if).toBe("steps.app-token.outputs.skip != 'true' && (inputs.session-ref-prefix == '' && steps.save-session.outputs.artifact-id)");
   // A failed publication skips the snapshot, but earlier saved drafts can still be released.
   expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always())");
 });
@@ -434,7 +437,7 @@ test("a child only forks a downloaded session after it unpacks", () => {
   const setup = fixture(), decrypt = step("Extract the session to fork");
   const output = join(setup.dir, "github-output"), fork = join(setup.dir, "fork");
   const key = step("Run codex review").env.FORK_KEY;
-  expect(key).toBe(`\${{ ((steps.${decrypt.id}.outputs.restored == 'true' || steps.verify-fork.outputs.restored == 'true') && steps.check.outputs.fork-key) || '' }}`);
+  expect(key).toBe(`\${{ ((steps.${decrypt.id}.outputs.restored == 'true' || steps.verify-fork.outputs.restored == 'true' || steps.verify-fork-ref.outputs.restored == 'true') && steps.check.outputs.fork-key) || '' }}`);
   writeFileSync(output, "");
   mkdirSync(fork);
   writeFileSync(join(fork, "snapshot.bin"), "unreadable archive");

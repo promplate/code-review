@@ -19,6 +19,10 @@ on:
         description: Codex session this run continues; one per PR, or per branch for pushes, by default.
         type: string
         default: ""
+      session-ref-prefix:
+        description: Store session snapshots under `refs/<prefix>/<hash>` instead of Actions artifacts; empty keeps artifacts, for example `agent-sessions`.
+        type: string
+        default: ""
       broker:
         description: Service that exchanges the job's OIDC token for an installation token of the App and relays webhooks.
         type: string
@@ -94,6 +98,7 @@ jobs:
           codex-auth: ${{ secrets.codex-auth }}
           service-tier: ${{ inputs.service-tier }}
           session-key: ${{ inputs.session-key }}
+          session-ref-prefix: ${{ inputs.session-ref-prefix }}
           broker: ${{ inputs.broker }}
           encrypt-snapshots: ${{ inputs.encrypt-snapshots }}
           shared-uv-cache: ${{ inputs.shared-uv-cache }}

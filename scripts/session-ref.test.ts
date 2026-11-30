@@ -1,0 +1,136 @@
+import { afterEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const directories: string[] = [];
+afterEach(() => directories.splice(0).forEach(path => rmSync(path, { recursive: true, force: true })));
+const script = join(import.meta.dir, "session-ref.sh");
+const git = (args: string[], cwd?: string) => spawnSync("git", args, { cwd, encoding: "utf8" });
+const key = (model: string, session: string) => createHash("sha256").update(`${model}\0${session}`).digest("hex");
+const run = (args: string[], env: Record<string, string>) => spawnSync("bash", [script, ...args], { env: { ...process.env, ...env }, encoding: "utf8" });
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "session-ref-")); directories.push(root);
+  const remote = join(root, "remote.git");
+  expect(git(["init", "--bare", "-q", remote]).status).toBe(0);
+  const home = join(root, "home"), sessions = join(home, "sessions/2026/11/30");
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(join(home, "last-thread-id"), "thread-1\n");
+  writeFileSync(join(home, "check-runs.jsonl"), '{"sha":"head"}\n');
+  const rollout = join(sessions, "rollout-2026-11-30T00-00-00-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl");
+  writeFileSync(rollout, "line one\nline two with tool output\n");
+  writeFileSync(join(sessions, "empty.jsonl"), "");
+  const env = {
+    SESSION_REF_PREFIX: "agent-sessions", MODEL_NAME: "test-model", SESSION_REF_REMOTE: remote,
+    SESSION_REF_CHUNK_BYTES: "8", CODEX_HOME: home, GITHUB_REPOSITORY: "rb-hq/test", GITHUB_OUTPUT: join(root, "out"),
+  };
+  return { root, remote, home, rollout, env, ref: `refs/agent-sessions/${key("test-model", "session-1")}` };
+}
+
+function restoreTo(f: ReturnType<typeof fixture>, name: string) {
+  const destination = join(f.root, name);
+  mkdirSync(destination, { recursive: true });
+  const result = run(["restore", "session-1", destination], f.env);
+  expect(result.status).toBe(0);
+  return destination;
+}
+
+test("appends a complete snapshot and restores its exact bytes", () => {
+  const f = fixture();
+  const save = run(["save", "session-1"], f.env);
+  expect(save.status).toBe(0);
+  expect(readFileSync(join(f.root, "out"), "utf8")).toContain("saved=true");
+
+  const find = run(["find", "session-1"], { ...f.env, GITHUB_OUTPUT: join(f.root, "find") });
+  expect(find.status).toBe(0);
+  expect(readFileSync(join(f.root, "find"), "utf8")).toContain(`ref=${f.ref}`);
+
+  const restored = restoreTo(f, "restore");
+  for (const path of ["last-thread-id", "check-runs.jsonl", "sessions/2026/11/30/rollout-2026-11-30T00-00-00-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl", "sessions/2026/11/30/empty.jsonl"]) {
+    expect(readFileSync(join(restored, path))).toEqual(readFileSync(join(f.home, path)));
+  }
+  expect(statSync(join(restored, "sessions/2026/11/30/empty.jsonl")).size).toBe(0);
+});
+
+const commitIn = (f: ReturnType<typeof fixture>, name = "out") => readFileSync(join(f.root, name), "utf8").match(/commit=([0-9a-f]+)/)![1];
+
+test("appends another commit and keeps the previous history", () => {
+  const f = fixture();
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const first = commitIn(f);
+  appendFileSync(f.rollout, "line three\n");
+  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: first }).status).toBe(0);
+  const count = git(["--git-dir", f.remote, "rev-list", "--count", f.ref]);
+  expect(count.stdout.trim()).toBe("2");
+  const restored = restoreTo(f, "restore");
+  expect(readFileSync(join(restored, "sessions/2026/11/30/rollout-2026-11-30T00-00-00-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl"), "utf8")).toContain("line three");
+});
+
+test("does not append a commit when the snapshot is unchanged", () => {
+  const f = fixture();
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const first = commitIn(f);
+  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: first }).status).toBe(0);
+  const count = git(["--git-dir", f.remote, "rev-list", "--count", f.ref]);
+  expect(count.stdout.trim()).toBe("1");
+});
+
+test("reports a missing ref without failing", () => {
+  const f = fixture();
+  const find = run(["find", "missing"], { ...f.env, GITHUB_OUTPUT: join(f.root, "missing") });
+  expect(find.status).toBe(0);
+  expect(() => readFileSync(join(f.root, "missing"))).toThrow();
+});
+
+function publishManifest(f: ReturnType<typeof fixture>, manifest: string, chunks: Record<string, string>) {
+  const work = join(f.root, "publish");
+  mkdirSync(work, { recursive: true });
+  expect(git(["init", "-q"], work).status).toBe(0);
+  expect(git(["remote", "add", "origin", f.remote], work).status).toBe(0);
+  writeFileSync(join(work, "manifest.json"), manifest);
+  for (const [path, body] of Object.entries(chunks)) {
+    mkdirSync(join(work, path, ".."), { recursive: true });
+    writeFileSync(join(work, path), body);
+  }
+  expect(git(["add", "-A"], work).status).toBe(0);
+  expect(git(["-c", "user.name=probe", "-c", "user.email=probe@example.com", "commit", "-q", "-m", "probe"], work).status).toBe(0);
+  expect(git(["push", "-q", "origin", `HEAD:${f.ref}`], work).status).toBe(0);
+}
+
+test("refuses to restore a path outside the destination", () => {
+  const f = fixture();
+  const hash = createHash("sha256").update("x").digest("hex");
+  publishManifest(f, JSON.stringify({
+    version: 1,
+    files: [{ path: "../escape", size: 1, sha256: hash, chunks: [{ path: "chunks/x/0", size: 1, sha256: hash }] }],
+  }), { "chunks/x/0": "x" });
+  const destination = join(f.root, "safe");
+  mkdirSync(destination, { recursive: true });
+  const restore = run(["restore", "session-1", destination], f.env);
+  expect(restore.status).not.toBe(0);
+  expect(() => statSync(join(f.root, "escape"))).toThrow();
+});
+
+test("refuses to restore a corrupt manifest", () => {
+  const f = fixture();
+  publishManifest(f, "{not json", {});
+  const destination = join(f.root, "corrupt");
+  mkdirSync(destination, { recursive: true });
+  expect(run(["restore", "session-1", destination], f.env).status).not.toBe(0);
+});
+
+test("refuses to append over a ref that advanced since the restore", () => {
+  const f = fixture();
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const first = commitIn(f);
+  appendFileSync(f.rollout, "second\n");
+  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: first }).status).toBe(0);
+  appendFileSync(f.rollout, "third\n");
+  const result = run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: first, GITHUB_OUTPUT: join(f.root, "stale") });
+  expect(result.status).toBe(0);
+  expect(readFileSync(join(f.root, "stale"), "utf8")).toContain("saved=false");
+  expect(git(["--git-dir", f.remote, "rev-list", "--count", f.ref]).stdout.trim()).toBe("2");
+});
