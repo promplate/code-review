@@ -46,7 +46,7 @@ fi
 if [ -n "$current" ] && ! jq -e -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$current" 'include "summary"; reviewed($sha)' "$RUNNER_TEMP/review.json" > /dev/null; then
   echo "::warning::PR #$PR_NUMBER moved to $current after this review. A subsequent review run is needed for that head."
 fi
-jq -n -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$HEAD_SHA" --arg tree "$tree" --argjson review "$(cat "$RUNNER_TEMP/review.json")" '
+payload=$(jq -n -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$HEAD_SHA" --arg tree "$tree" --argjson review "$(cat "$RUNNER_TEMP/review.json")" '
 include "summary";
 ($review.commits[] | select(.sha == $sha)) as $commit | ($tree == $sha) as $here | {
 name: "code-review", head_sha: $sha, status: "completed",
@@ -56,10 +56,14 @@ output: {
   # Annotations and the PR summary describe the tree the review actually reached, which a CI autofix can move past this head.
   summary: (if $here then ($review | summary_line($commit.conclusion)) else commit_summary($commit.conclusion) end),
   annotations: (if $here then [$review.annotations[:50][] | {path, start_line: .line, end_line: .line, annotation_level: .level, message}] else [] end)
-}}' | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input - || {
+}}')
+if ! printf '%s' "$payload" | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -; then
   # retry.sh never replays a write whose reply was lost, and it must not here: GitHub appends a
   # patch's annotations to the ones already on the check run, so a resend would post every finding twice.
-  # The verdict is only unknown, not necessarily unapplied, so ask the check run itself.
-  landed=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" --jq '.status == "completed"' </dev/null) || landed=false
-  [ "$landed" = true ] || exit 1
-}
+  # A lost reply may still have been applied, so ask the check run — but another attempt can have
+  # completed this same check, so only this verdict, whole, counts as the patch having landed.
+  expected=$(printf '%s' "$payload" | jq -c '{conclusion, title: .output.title, summary: .output.summary, annotations: (.output.annotations | length)}')
+  actual=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" </dev/null \
+    | jq -c '{conclusion, title: .output.title, summary: .output.summary, annotations: (.output.annotations_count // 0)}') || actual=
+  [ "$actual" = "$expected" ] || exit 1
+fi

@@ -676,7 +676,14 @@ esac
 });
 
 test("a check run that took the verdict keeps it when its reply is lost", () => {
-  for (const landed of [true, false]) {
+  // A lost reply never resends, because GitHub appends the annotations a second patch carries.
+  // Only the whole verdict counts as applied: another attempt can have completed the same check.
+  const cases = {
+    taken: `tail -1 "$RUNNER_TEMP/patches.jsonl" | jq -c '{status: "completed", conclusion, output: {title: .output.title, summary: .output.summary, annotations_count: (.output.annotations | length)}}'`,
+    foreign: `printf '%s' '{"status":"completed","conclusion":"neutral","output":{"title":"Review failed","summary":"Codex failed before posting a verdict.","annotations_count":0}}'`,
+    running: `printf '%s' '{"status":"in_progress","conclusion":null,"output":{"title":"","summary":"","annotations_count":0}}'`,
+  };
+  for (const [kind, reply] of Object.entries(cases)) {
     const setup = fixture();
     executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
     executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
@@ -684,14 +691,13 @@ test("a check run that took the verdict keeps it when its reply is lost", () => 
 case "$*" in
   *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
   *'/check-runs/10 -X PATCH'*) jq -c . >> "$RUNNER_TEMP/patches.jsonl"; printf 'Patch "https://api.github.com/repos/owner/repo/check-runs/10": EOF\\n' >&2; exit 1 ;;
-  *'/check-runs/10 --jq'*) printf '%s\\n' '{"status":"${landed ? "completed" : "in_progress"}"}' | jq -r "$4" ;;
+  *'/check-runs/10'*) ${reply} ;;
   *) exit 1 ;;
 esac
 `);
     writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "Reviewed", commits: [{ sha: "head", conclusion: "success" }], annotations: [{ path: "a.ts", line: 1, level: "warning", message: "Check this" }] }));
     const result = run("Publish check run", setup, { GH_TOKEN: "" });
-    // A lost reply never resends: GitHub appends the annotations a second patch carries.
-    expect(result.exitCode).toBe(landed ? 0 : 1);
+    expect([kind, result.exitCode]).toEqual([kind, kind === "taken" ? 0 : 1]);
     const patches = readFileSync(join(setup.dir, "patches.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
     expect(patches).toHaveLength(1);
     expect(patches[0].output.annotations).toEqual([{ path: "a.ts", start_line: 1, end_line: 1, annotation_level: "warning", message: "Check this" }]);
