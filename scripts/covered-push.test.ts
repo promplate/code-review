@@ -54,9 +54,7 @@ echo "$*" >> "$RUNNER_TEMP/requests"
 case "$2" in
   repos/owner/repo/commits/*/pulls*) kind=pulls ;;
   repos/owner/repo/git/commits/*) kind=commit ;;
-  repos/owner/repo/pulls/7/reviews*)
-    [[ " $* " == *" --paginate "* && " $* " == *" --slurp "* ]] || exit 1
-    kind=reviews ;;
+  repos/owner/repo/pulls/7/reviews*) kind=reviews ;;
   repos/owner/repo/commits/*/check-runs*) kind=checks ;;
   repos/owner/repo/check-runs)
     printf '%s\\n' "$@" > "$RUNNER_TEMP/published-check"
@@ -64,8 +62,13 @@ case "$2" in
     exit 0 ;;
   *) exit 1 ;;
 esac
-if [[ "$kind" == pulls && " $* " != *" --slurp "* ]]; then
-  jq '.[0]' "$RUNNER_TEMP/$kind.json"
+if [[ " $* " == *" --slurp "* ]]; then
+  [[ " $* " == *" --paginate "* ]] || exit 1
+  cat "$RUNNER_TEMP/$kind.json"
+elif [[ "$kind" == pulls || "$kind" == reviews ]]; then
+  page='.[0]'
+  [[ " $* " != *" --paginate "* ]] || page='.[]'
+  jq "$page" "$RUNNER_TEMP/$kind.json"
 else
   cat "$RUNNER_TEMP/$kind.json"
 fi
@@ -177,8 +180,10 @@ test.each([false, true])("the push step records a skip only with a full-tree ver
   expect(existsSync(history)).toBe(covered);
   expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toBe(covered ? "SKIP=true\nRECORDED_SKIP=true\n" : "");
   if (covered) {
-    expect(readFileSync(published, "utf8")).toContain("conclusion=failure\n");
-    expect(readFileSync(published, "utf8")).toContain(`head_sha=${setup.head}\n`);
+    const check = readFileSync(published, "utf8");
+    expect(check).toContain("conclusion=failure\n");
+    expect(check).toContain("output[title]=Changes requested on merged PR\n");
+    expect(check).toContain(`head_sha=${setup.head}\n`);
     expect(JSON.parse(readFileSync(history, "utf8"))).toEqual({ sha: setup.head, id: "" });
   }
 });

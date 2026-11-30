@@ -354,8 +354,8 @@ runs:
         verdict=$(bash "$GITHUB_ACTION_PATH/scripts/covered-push.sh" "$base" "$HEAD_SHA") || exit 0
         # The pushed head keeps a check of its own, borrowing the verdict of the review that covered the same tree.
         conclusion=${verdict%% *} covered=${verdict#* }
-        title="Innocent commit"
-        [ "$conclusion" != failure ] || title="Blocking defect introduced here"
+        title="Merged PR approved"
+        [ "$conclusion" != failure ] || title="Changes requested on merged PR"
         bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/${{ github.repository }}/check-runs -f name=code-review -f head_sha=$HEAD_SHA \
           -f status=completed -f conclusion=$conclusion -f "output[title]=$title" \
           -f "output[summary]=This push lands the tree reviewed at $covered; that review's verdict stands." </dev/null > /dev/null
