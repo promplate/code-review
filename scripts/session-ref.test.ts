@@ -185,3 +185,18 @@ test("global Git settings preserve manifest paths and chunk bytes", () => {
   const dir = restoreTo(f, "restored");
   expect(readFileSync(join(dir, path))).toEqual(readFileSync(join(f.home, path)));
 });
+
+test("a snapshot save stops when Git reports an additional push destination", () => {
+  const f = fixture();
+  const realGit = Bun.which("git")!;
+  writeFileSync(join(f.root, "git"), `#!/bin/sh
+case " $* " in
+  *" remote get-url --push --all origin "*) printf '%s\\n' "$SESSION_REF_REMOTE" "unexpected-destination" ;;
+  *) exec "$FIXTURE_GIT" "$@" ;;
+esac
+`, { mode: 0o700 });
+  const save = run(["save", "session-1"], { ...f.env, PATH: `${f.root}:${process.env.PATH}`, FIXTURE_GIT: realGit });
+  expect(save.status).toBe(1);
+  expect(save.stderr).toContain("Git resolved a different session snapshot destination");
+  expect(git(["--git-dir", f.remote, "for-each-ref", f.ref]).stdout).toBe("");
+});

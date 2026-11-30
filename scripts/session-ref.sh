@@ -88,7 +88,15 @@ build_tree() {
 
 # ls-remote patterns also match suffixes. Only an exact match identifies this session.
 lookup_tip() {
+  require_snapshot_url ls-remote --get-url "$remote" || return 1
   git_ref ls-remote "$remote" "$1" | awk -v want="$1" '$2 == want { print $1 }'
+}
+
+# Git can inherit URL rewrites and additional push destinations on a self-hosted runner.
+require_snapshot_url() {
+  local resolved
+  resolved=$(git_ref "$@") || return 1
+  [ "$resolved" = "$remote" ] || { echo "::error::Git resolved a different session snapshot destination" >&2; return 1; }
 }
 
 # Fetch by object ID so a concurrent ref change cannot substitute another commit.
@@ -99,6 +107,7 @@ prepare() {
   git_ref -C "$work" config core.autocrlf false || return 1
   git_ref -C "$work" remote add origin "$remote" || return 1
   [ -n "$tip" ] || return 3
+  require_snapshot_url -C "$work" remote get-url --all origin || return 1
   git_ref -C "$work" fetch -q --no-tags --depth 1 origin "$tip" || return 1
 }
 
@@ -202,6 +211,7 @@ save() {
     candidate=$(git_ref -C "$work/repo" rev-parse HEAD)
     # A literal push refspec can resolve to a branch with the same suffix. A pattern maps the sole local snapshot ref exactly.
     git_ref -C "$work/repo" update-ref "$ref" "$candidate"
+    require_snapshot_url -C "$work/repo" remote get-url --push --all origin || return 1
     if git_ref -C "$work/repo" push -q --force-with-lease="$ref:$expected" origin "refs/$SESSION_REF_PREFIX/*:refs/$SESSION_REF_PREFIX/*"; then
       emit "saved=true" "commit=$candidate" "ref=$ref"; echo "Saved $ref at $candidate"; return 0
     fi
