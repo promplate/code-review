@@ -23,16 +23,13 @@ inputs:
     description: Service that exchanges the job's OIDC token for an installation token of the App and relays webhooks.
     default: https://cf-webhook-sse-poc.admin-c9f.workers.dev
   encrypt-snapshots:
-    description: Encrypt session and debug artifacts with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
+    description: Encrypt session snapshots and debug artifacts with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
     default: "false"
   shared-uv-cache:
     description: Share uv's download cache with every job on this runner. Only enable where every job that can write the cache is trusted with this review's credential.
     default: "false"
   debug-retention-days:
     description: Positive whole days to keep `agent-debug-events`. An empty value uses the repository retention period.
-  session-retention-days:
-    description: Positive whole days to keep a session snapshot. An empty or invalid value uses 1 day.
-    default: "1"
   session-key:
     description: Codex session this review continues; one per PR, or per branch for pushes, by default.
   service-tier:
@@ -55,6 +52,15 @@ runs:
         BROKER: ${{ inputs.broker }}
         DISPATCHED_PR: ${{ github.event.client_payload.pr || github.event.inputs.pr }}
       run: |
+        # Storage pushes must stop before minting credentials, even when a caller reviews every branch.
+        if [ "${GITHUB_REF:-}" = refs/heads/agent-sessions ] || jq -e '
+          [.ref, .client_payload.ref, .client_payload.branch, .client_payload.base, .pull_request.head.ref, .pull_request.base.ref, .repository.default_branch]
+          | any(. == "agent-sessions" or . == "refs/heads/agent-sessions")
+        ' "$GITHUB_EVENT_PATH" >/dev/null; then
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+          echo "::notice::The agent-sessions branch stores review state and is not a review target."
+          exit 0
+        fi
         : "${ACTIONS_ID_TOKEN_REQUEST_URL:?Grant the job id-token: write so it can authenticate as the App.}"
         # Tell the broker which execution this token is for, so repository routing can preserve unrelated issue/branch jobs.
         export REVIEW_TARGET=$(jq -r --arg pr "${DISPATCHED_PR:-}" --arg event "$GITHUB_EVENT_NAME" 'if .pull_request or .issue.pull_request or ($pr != "" and $pr != "false") then "pull_request" elif ($event | IN("issues", "issue_comment", "push", "schedule", "workflow_dispatch", "repository_dispatch")) then "other" else "pull_request" end' "$GITHUB_EVENT_PATH")
@@ -122,6 +128,11 @@ runs:
         pr=
         [ "$agent" = true ] || [ -z "$number" ] || pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/${{ github.repository }}/pulls/$number" </dev/null)
         if [ -n "$pr" ]; then
+          if jq -e '[.head.ref, .base.ref] | any(. == "agent-sessions")' <<< "$pr" >/dev/null; then
+            echo "SKIP=true" >> "$GITHUB_ENV"
+            echo "::notice::The agent-sessions branch is reserved for review state."
+            exit 0
+          fi
           jq -e --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name == $repo' <<< "$pr" > /dev/null || { echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::Fork PRs are not reviewed."; }
           jq -r '"PR_NUMBER=\(.number)\nHEAD_SHA=\(.head.sha)\nHEAD_BRANCH=\(.head.ref)\nBASE=\(.base.ref)\nPR_AUTHOR=\(.user.login)"' <<< "$pr" >> "$GITHUB_ENV"
           # The App's own PRs wait until they leave draft, so a half-written fix PR is not reviewed; no workflow has to name this App to get that.
@@ -141,11 +152,35 @@ runs:
             # Pushes outside PRs review the pushed branch, and a dispatch names the commit it wants reviewed, which the event's own SHA does not carry.
             head_branch=$GITHUB_REF_NAME head_sha=${DISPATCHED_SHA:-$GITHUB_SHA}
           fi
+          if [ "$head_branch" = agent-sessions ]; then
+            echo "SKIP=true" >> "$GITHUB_ENV"
+            echo "::notice::The agent-sessions branch is reserved for review state."
+            exit 0
+          fi
           printf 'HEAD_SHA=%s\nHEAD_BRANCH=%s\nBASE=%s\n' "$head_sha" "$head_branch" "${{ github.event.repository.default_branch }}" >> "$GITHUB_ENV"
           # A dispatch may name an older commit, which the session's last head cannot bound.
           [ -z "$DISPATCHED_SHA" ] || printf 'DISPATCHED_SHA=%s\nDISPATCHED_BASE=%s\n' "$DISPATCHED_SHA" "$DISPATCHED_BASE" >> "$GITHUB_ENV"
           # One session per issue, so follow-up comments continue the same conversation.
           if [ "$agent" = true ]; then SESSION_KEY=${SESSION_KEY:-issue-$number}; else SESSION_KEY=${SESSION_KEY:-ref-$GITHUB_REF_NAME}; fi
+        fi
+        # A broker may dispatch a storage push by SHA without its branch name. Inspect only metadata,
+        # before checkout can download all session blobs; a marker in an ordinary code tree is not enough.
+        if [ -n "$DISPATCHED_SHA" ] && [ -z "$pr" ] && [ "$agent" != true ]; then
+          [[ "$DISPATCHED_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "::error::A dispatched sha must be a complete commit ID."; exit 1; }
+          commit=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/${{ github.repository }}/git/commits/$DISPATCHED_SHA" </dev/null)
+          if jq -e '.parents | length == 0' <<< "$commit" >/dev/null; then
+            tree=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/${{ github.repository }}/git/trees/$(jq -r .tree.sha <<< "$commit")" </dev/null)
+            marker=$(printf 'code-review-session-store-v1\n' | git hash-object --stdin)
+            if jq -e --arg marker "$marker" '
+              .truncated == false and (.tree | length > 0)
+              and any(.tree[]; .path == "session-store-version" and .type == "blob" and .mode == "100644" and .sha == $marker)
+              and all(.tree[]; .path == "session-store-version" or (.type == "tree" and .mode == "040000" and (.path | test("^[0-9a-f]{64}$"))))
+            ' <<< "$tree" >/dev/null; then
+              echo "SKIP=true" >> "$GITHUB_ENV"
+              echo "::notice::The dispatched commit contains session storage, not reviewable code."
+              exit 0
+            fi
+          fi
         fi
         home="${{ runner.temp }}/code-review-homes/${{ github.repository }}/$SESSION_KEY"
         printf 'SESSION_KEY=%s\nCODEX_HOME=%s\n' "$SESSION_KEY" "$home" >> "$GITHUB_ENV"
@@ -177,9 +212,17 @@ runs:
       with:
         bun-version: ${{ inputs.bun-version }}
 
+    - name: Restore Git session snapshot
+      id: git-session
+      if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/session-git.sh" load "$SESSION_KEY" "$CODEX_HOME/snapshot.bin" "$RUNNER_TEMP/session-state.json"
+
     - name: Find codex session snapshot
       id: snapshot
-      if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (steps.git-session.outputs.found == 'false' && env.SKIP != 'true')
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -195,7 +238,7 @@ runs:
         path: ${{ env.CODEX_HOME }}
 
     - name: Extract codex session
-      if: steps.app-token.outputs.skip != 'true' && (steps.snapshot.outputs.id)
+      if: steps.app-token.outputs.skip != 'true' && (steps.git-session.outputs.found == 'true' || steps.snapshot.outputs.id)
       shell: bash
       env:
         BROKER: ${{ inputs.broker }}
@@ -262,8 +305,30 @@ runs:
         token: ${{ steps.app-token.outputs.token }}
         # The commit under review, not its branch: a merged PR's branch is deleted, and a force push moves the name.
         ref: ${{ env.HEAD_SHA }}
-        fetch-depth: 0
+        fetch-depth: 1
         persist-credentials: false
+
+    - name: Fetch review history
+      if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
+      shell: bash
+      env:
+        GH_CONFIG_DIR: ${{ runner.temp }}/gh
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        # A full checkout fetches every branch, including all session blobs. Fetch only review history.
+        git config --replace-all credential.https://github.com.helper ""
+        git config --add credential.https://github.com.helper "!gh auth git-credential"
+        git config --replace-all remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+        git config --add remote.origin.fetch '^refs/heads/agent-sessions'
+        refs=("$HEAD_SHA")
+        for branch in "$DEFAULT_BRANCH" "$BASE"; do
+          [ "$branch" != agent-sessions ] || { echo "::error::The session storage branch cannot be a review base."; exit 1; }
+          git check-ref-format "refs/heads/$branch"
+          refs+=("+refs/heads/$branch:refs/remotes/origin/$branch")
+        done
+        depth=()
+        [ "$(git rev-parse --is-shallow-repository)" != true ] || depth=(--unshallow)
+        bash "$GITHUB_ACTION_PATH/scripts/retry.sh" git fetch --no-tags --no-recurse-submodules "${depth[@]}" origin "${refs[@]}" </dev/null
 
     - name: Skip pushes reviewed PRs already cover
       if: steps.app-token.outputs.skip != 'true' && (github.event_name == 'push' && env.SKIP != 'true')
@@ -344,9 +409,20 @@ runs:
         bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" >> "$RUNNER_TEMP/sse.err" 2>&1 &
         echo "SSE_PID=$!" >> "$GITHUB_ENV"
 
+    - name: Restore Git session to fork
+      id: git-fork
+      if: steps.app-token.outputs.skip != 'true' && (steps.check.outputs.fork-key && steps.git-session.outputs.found == 'false' && !steps.snapshot.outputs.id && !steps.session-cache.outputs.cache-matched-key && env.SKIP != 'true')
+      # A parent's unavailable snapshot is optional context; never substitute an older artifact after a read failure.
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        FORK_KEY: ${{ steps.check.outputs.fork-key }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/session-git.sh" load "$FORK_KEY" "$CODEX_HOME/fork/snapshot.bin" "$RUNNER_TEMP/fork-session-state.json"
+
     - name: Find the session to fork
       id: fork-snapshot
-      if: steps.app-token.outputs.skip != 'true' && (steps.check.outputs.fork-key && !steps.snapshot.outputs.id && !steps.session-cache.outputs.cache-matched-key && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (steps.git-fork.outputs.found == 'false')
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -389,7 +465,7 @@ runs:
 
     - name: Extract the session to fork
       id: decrypt-fork
-      if: steps.app-token.outputs.skip != 'true' && (steps.restore-fork.outcome == 'success' || steps.restore-fork-replacement.outcome == 'success')
+      if: steps.app-token.outputs.skip != 'true' && (steps.git-fork.outputs.found == 'true' || steps.restore-fork.outcome == 'success' || steps.restore-fork-replacement.outcome == 'success')
       shell: bash
       env:
         BROKER: ${{ inputs.broker }}
@@ -592,45 +668,17 @@ runs:
       env:
         BROKER: ${{ inputs.broker }}
         ENCRYPT_SNAPSHOTS: ${{ inputs.encrypt-snapshots }}
-        SESSION_RETENTION_DAYS: ${{ inputs.session-retention-days }}
-      run: |
-        retention_days=${SESSION_RETENTION_DAYS:-1}
-        # upload-artifact treats zero as the repository default and truncates fractions.
-        if [[ ! "$retention_days" =~ ^0*[1-9][0-9]*$ ]]; then
-          echo "::warning::Invalid session-retention-days; using 1 day."
-          retention_days=1
-        fi
-        bash "$GITHUB_ACTION_PATH/scripts/snapshot.sh" save "$RUNNER_TEMP/snapshot.bin" "$CODEX_HOME"
-        printf 'retention-days=%s\n' "$retention_days" >> "$GITHUB_OUTPUT"
+      run: bash "$GITHUB_ACTION_PATH/scripts/snapshot.sh" save "$RUNNER_TEMP/snapshot.bin" "$CODEX_HOME"
 
     - name: Save codex session
       id: save-session
       if: steps.app-token.outputs.skip != 'true' && (steps.encrypt-session.outcome == 'success')
-      # An upload failure must not discard a completed review.
-      continue-on-error: true
-      uses: actions/upload-artifact@v7
-      with:
-        name: ${{ steps.snapshot.outputs.name }}
-        if-no-files-found: error
-        # A rerun can replace an obsolete slot in this run; lookup keeps the newest snapshot in the other slot.
-        overwrite: true
-        path: ${{ runner.temp }}/snapshot.bin
-        retention-days: ${{ steps.encrypt-session.outputs.retention-days }}
-
-    - name: Drop older session snapshots
-      if: steps.app-token.outputs.skip != 'true' && (steps.save-session.outputs.artifact-id)
+      # A rejected update must preserve the previous snapshot without discarding a published review.
       continue-on-error: true
       shell: bash
       env:
-        BROKER: ${{ inputs.broker }}
         GH_TOKEN: ${{ github.token }}
-        SNAPSHOT_ID: ${{ steps.save-session.outputs.artifact-id }}
-      run: |
-        older=$(bash "$GITHUB_ACTION_PATH/scripts/session-artifacts.sh" "$SESSION_KEY" "$SNAPSHOT_ID")
-        [ -n "$older" ] || exit 0
-        oidc=$(bash "$GITHUB_ACTION_PATH/scripts/oidc.sh" "$BROKER")
-        jq -cn --argjson saved "$SNAPSHOT_ID" --argjson older "$older" '{saved: $saved, older: $older}' \
-          | curl -sS --fail-with-body --retry 5 -H "Authorization: Bearer $oidc" --json @- "$BROKER/prune-snapshots"
+      run: bash "$GITHUB_ACTION_PATH/scripts/session-git.sh" save "$SESSION_KEY" "$RUNNER_TEMP/snapshot.bin" "$RUNNER_TEMP/session-state.json"
 
     - name: Mark forked PRs ready
       # A failed publication skips the snapshot, so the pending list is kept beside the session until every draft is ready.
@@ -639,7 +687,7 @@ runs:
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
-        SNAPSHOT_ID: ${{ steps.save-session.outputs.artifact-id }}
+        SESSION_SNAPSHOT: ${{ steps.save-session.outputs.snapshot }}
       run: |
         [ -n "$CODEX_HOME" ] || exit 0
         opened=$(if [ -f "$RUNNER_TEMP/forked-prs" ]; then cat "$RUNNER_TEMP/forked-prs"; fi) || exit 1
@@ -649,7 +697,7 @@ runs:
         # A draft this run opened can only fork the session it was written into; drafts an earlier run left pending were already waiting after a save.
         if [ -n "$(printf '%s' "$opened" | sed '/^$/d')" ]; then
           listed=false
-          [ -z "$SNAPSHOT_ID" ] || listed=$(GH_TOKEN=${{ github.token }} bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/${{ github.repository }}/actions/artifacts/$SNAPSHOT_ID" --jq '.expired == false' </dev/null) || listed=false
+          if [ -n "$SESSION_SNAPSHOT" ] && GH_TOKEN=${{ github.token }} bash "$GITHUB_ACTION_PATH/scripts/session-git.sh" verify "$SESSION_KEY" "$SESSION_SNAPSHOT"; then listed=true; fi
           [ "$listed" = true ] || { echo "::warning::The session snapshot is unavailable, so drafts this run opened stay draft."; pending=$(comm -23 <(printf '%s\n' "$pending") <(printf '%s\n' "$opened" | sed '/^$/d' | sort -u)); [ -n "$pending" ] || exit 0; }
         fi
         left=
@@ -731,3 +779,11 @@ runs:
       run: |
         [ -n "$CODEX_HOME" ] || exit 0
         rm -rf "$CODEX_HOME/.tmp"
+
+    - name: Drop the session Git cache
+      if: steps.app-token.outputs.skip != 'true' && (always())
+      shell: bash
+      # The remote keeps the current snapshots; a reused runner need not keep old local objects.
+      run: |
+        [ -n "$RUNNER_TEMP" ] || exit 0
+        rm -rf "$RUNNER_TEMP/session-git"

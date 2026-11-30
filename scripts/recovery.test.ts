@@ -25,7 +25,7 @@ function fixture(event: object = comment) {
   mkdirSync(join(dir, "sessions"));
   for (const file of ["github-env", "sse.jsonl", "check-runs.jsonl"]) writeFileSync(join(dir, file), "");
   writeFileSync(join(dir, "event.json"), JSON.stringify(event));
-  const env = { ...process.env, REVIEW_HOSTED: "", PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, CODEX_HOME: dir, GITHUB_ACTION_PATH: root,
+  const env = { ...process.env, SESSION_GIT_REMOTE: "", SESSION_GIT_DIR: "", REVIEW_HOSTED: "", PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, CODEX_HOME: dir, GITHUB_ACTION_PATH: root,
     GITHUB_REPOSITORY: "owner/repo", GITHUB_REPOSITORY_ID: "23", GITHUB_ENV: join(dir, "github-env"), GITHUB_OUTPUT: join(dir, "github-output"),
     GITHUB_EVENT_PATH: join(dir, "event.json"), GITHUB_EVENT_NAME: "issue_comment", MODEL_NAME: "deepseek-flash", SESSION_KEY: "pr-7",
     PR_NUMBER: "7", HEAD_SHA: "head", CHECK_ID: "10", REVIEW_ACTIONS_TOKEN: "token", BOT_LOGIN: "reviewer[bot]", PR_AUTHOR: "writer", GITHUB_RUN_ID: "12", GITHUB_WORKFLOW: "review", GITHUB_SERVER_URL: "https://github.com",
@@ -57,6 +57,29 @@ function checkout(files: Record<string, string>) {
   git("add", "-A");
   git("commit", "-qm", "fixture", "--allow-empty");
   return dir;
+}
+
+function gitStore(setup: ReturnType<typeof fixture>) {
+  if (setup.env.SESSION_GIT_REMOTE) return;
+  const remote = join(setup.dir, "remote.git");
+  expect(Bun.spawnSync(["git", "init", "--bare", "--quiet", remote]).exitCode).toBe(0);
+  Object.assign(setup.env, { SESSION_GIT_REMOTE: remote, SESSION_GIT_DIR: join(setup.dir, "store.git") });
+}
+
+function output(setup: ReturnType<typeof fixture>) {
+  return Object.fromEntries(readFileSync(setup.env.GITHUB_OUTPUT, "utf8").trim().split("\n").filter(Boolean).map(line => line.split("=")));
+}
+
+function saveGitSnapshot(setup: ReturnType<typeof fixture>, content = "complete session snapshot") {
+  gitStore(setup);
+  writeFileSync(setup.env.GITHUB_OUTPUT, "");
+  expect(run("Restore Git session snapshot", setup, { GH_TOKEN: "token" }).exitCode).toBe(0);
+  writeFileSync(join(setup.dir, "snapshot.bin"), content);
+  writeFileSync(setup.env.GITHUB_OUTPUT, "");
+  const saved = run("Save codex session", setup, { GH_TOKEN: "token" });
+  expect(saved.stderr.toString()).not.toContain("fatal:");
+  expect(saved.exitCode).toBe(0);
+  return output(setup).snapshot;
 }
 
 function gate(setup: ReturnType<typeof fixture>, extraEnv: Record<string, string> = {}) {
@@ -279,7 +302,7 @@ test("a synchronize retry requires a published checkpoint, including for older c
   expect(gate(setup, { GITHUB_EVENT_NAME: "pull_request_target" })).toContain("SKIP=true");
 });
 
-test("every publication precedes checkpointing and snapshot upload, while merge waits follow it", () => {
+test("every publication precedes checkpointing and Git snapshot publication, while merge waits follow it", () => {
   const index = (name: string) => steps.indexOf(step(name));
   const checkpoint = index("Checkpoint published review"), save = index("Save codex session");
   for (const name of ["Publish check run", "Publish other commit verdicts", "Publish PR review", "Finish PR reactions", "Write review summary"]) expect(index(name)).toBeLessThan(checkpoint);
@@ -288,7 +311,9 @@ test("every publication precedes checkpointing and snapshot upload, while merge 
   expect(step("Checkpoint published review").if).not.toMatch(/always\(|failure\(/);
   expect(step("Save codex session").if).not.toMatch(/always\(|failure\(/);
   expect(step("Save codex session")["continue-on-error"]).toBe(true);
-  expect(step("Drop older session snapshots").if).toBe("steps.app-token.outputs.skip != 'true' && (steps.save-session.outputs.artifact-id)");
+  expect(step("Save codex session").run).toContain('scripts/session-git.sh" save');
+  expect(steps.some((entry: any) => entry.name === "Drop older session snapshots")).toBe(false);
+  expect(steps.filter((entry: any) => entry.uses?.startsWith("actions/upload-artifact")).map((entry: any) => entry.with.name)).toEqual(["agent-debug-events"]);
   // A failed publication skips the snapshot, but earlier saved drafts can still be released.
   expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always())");
 });
@@ -312,35 +337,25 @@ if (args.includes("GET")) {
   console.log(JSON.stringify(found));
 }
 `);
-  executable(setup.dir, "curl", `#!${process.execPath}
-const args = process.argv.slice(2), url = args.at(-1);
-if (url === "https://oidc?test=1&audience=https://broker") { console.log('{"value":"oidc"}'); process.exit(0); }
-if (url !== "https://broker/prune-snapshots" || !args.includes("Authorization: Bearer oidc")) process.exit(1);
-const { saved, older } = await Bun.stdin.json(), path = process.env.RUNNER_TEMP + "/artifacts.json", artifacts = await Bun.file(path).json();
-if (!artifacts.some(artifact => artifact.id === saved) || older.includes(saved)) process.exit(1);
-await Bun.write(path, JSON.stringify(artifacts.filter(artifact => !older.includes(artifact.id))));
-`);
   writeFileSync(artifacts, "[]");
   const lookup = (runId: string, extraEnv: Record<string, string> = {}) => {
     writeFileSync(output, "");
     expect(run("Find codex session snapshot", setup, { GH_TOKEN: "token", GITHUB_RUN_ID: runId, ...extraEnv }).exitCode).toBe(0);
     return Object.fromEntries(readFileSync(output, "utf8").trimEnd().split("\n").map(line => line.split("=")));
   };
-  const cleanup = (id: number, extraEnv: Record<string, string> = {}) => run("Drop older session snapshots", setup, {
-    GH_TOKEN: "token", SNAPSHOT_ID: String(id), BROKER: "https://broker", ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc?test=1", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "runner", ...extraEnv,
-  });
   const artifact = (id: number, name: string, runId: number, second: number, repo = 23, expired = false) =>
     ({ id, name, expired, created_at: `2026-11-13T00:00:${String(second).padStart(2, "0")}Z`, workflow_run: { id: runId, head_repository_id: repo } });
-  return { setup, lookup, cleanup, artifact,
+  return { setup, lookup, artifact,
     write: (entries: ReturnType<typeof artifact>[]) => writeFileSync(artifacts, JSON.stringify(entries)),
     read: () => JSON.parse(readFileSync(artifacts, "utf8")) };
 }
 
 test("main → merge ref → main restores the latest complete snapshot before deduplication", () => {
-  const { setup, lookup, cleanup, artifact, write, read } = sessionSnapshots();
+  const { setup, lookup, artifact, write, read } = sessionSnapshots();
   const restore = "Restore codex session";
-  // The upload carries the session files in a single archive.
-  expect(step("Save codex session").with.path).toBe("${{ runner.temp }}/snapshot.bin");
+  // Git carries the same archive, and the legacy fallback still precedes consumption.
+  expect(step("Save codex session").run).toContain('"$RUNNER_TEMP/snapshot.bin"');
+  expect(step("Find codex session snapshot").if).toContain("steps.git-session.outputs.found == 'false'");
   expect(step("Archive codex session").run).toContain("scripts/snapshot.sh");
   expect(steps.indexOf(step("Archive codex session"))).toBeLessThan(steps.indexOf(step("Save codex session")));
   // Extracting the archive needs Bun, so its install moves ahead of the first restore.
@@ -358,13 +373,10 @@ test("main → merge ref → main restores the latest complete snapshot before d
   const other = artifact(12, first.name + "-other", 12, 10), fork = artifact(13, first.name, 13, 10, 24), expired = artifact(14, first.name, 14, 10, 23, true);
   write([initial, orphan, other]);
   expect(lookup("11", merge)).toEqual({ id: "20", "run-id": "10", name: first.name });
-  expect(cleanup(11).exitCode).not.toBe(0);
   expect(read()).toEqual([initial, orphan, other]);
   write([initial, orphan, review, other, fork, expired]);
-  expect(cleanup(11, { FAIL_LIST: first.name + "-next" }).exitCode).not.toBe(0);
+  expect(run("Find codex session snapshot", setup, { GH_TOKEN: "token", FAIL_LIST: first.name + "-next" }).exitCode).not.toBe(0);
   expect(read()).toEqual([initial, orphan, review, other, fork, expired]);
-  expect(cleanup(11).exitCode).toBe(0);
-  expect(read()).toEqual([review, other, fork, expired]);
   expect(lookup("12", main)).toEqual({ id: "11", "run-id": "11", name: first.name });
   expect(lookup("12", { ...main, SESSION_KEY: "pr-8" }).id).toBe("");
   expect(lookup("12", { ...main, MODEL_NAME: "another-model" }).id).toBe("");
@@ -377,29 +389,18 @@ test("main → merge ref → main restores the latest complete snapshot before d
   expect(gate(setup, main)).toContain("SKIP=true");
 });
 
-test("attempts 2 and 3 alternate slots and keep the last snapshot until its replacement is visible", () => {
-  const { lookup, cleanup, artifact, write, read } = sessionSnapshots();
-  const runId = "10", primary = lookup(runId).name, alternate = primary + "-next";
-  const first = artifact(20, primary, 10, 10), second = artifact(19, alternate, 10, 11), third = artifact(18, primary, 10, 12);
-  expect(step("Save codex session").with).toMatchObject({ name: "${{ steps.snapshot.outputs.name }}", overwrite: true });
-  write([first]);
-  expect(lookup(runId, { GITHUB_RUN_ATTEMPT: "2" })).toEqual({ id: "20", "run-id": runId, name: alternate });
-  expect(cleanup(second.id).exitCode).not.toBe(0);
-  expect(read()).toEqual([first]);
+test("legacy artifact names and both old upload slots remain readable without new uploads", () => {
+  const { lookup, artifact, write } = sessionSnapshots();
+  const primary = lookup("10").name, oldName = primary.replace("agent-session-", "code-review-session-");
+  const first = artifact(20, oldName, 10, 10), second = artifact(19, oldName + "-next", 10, 11);
   write([first, second]);
-  expect(cleanup(second.id).exitCode).toBe(0);
-  expect(read()).toEqual([second]);
-  expect(lookup(runId, { GITHUB_RUN_ATTEMPT: "3" })).toEqual({ id: "19", "run-id": runId, name: primary });
-  expect(cleanup(third.id).exitCode).not.toBe(0);
-  expect(read()).toEqual([second]);
-  write([second, third]);
-  expect(cleanup(third.id).exitCode).toBe(0);
-  expect(read()).toEqual([third]);
-  expect(lookup("11").id).toBe("18");
+  expect(lookup("11").id).toBe("19");
+  write([first, second, artifact(21, primary, 12, 12)]);
+  expect(lookup("13").id).toBe("21");
 });
 
 test("a fork retries the download only after the opener prunes its selected snapshot", () => {
-  const { setup, lookup, cleanup, artifact, write, read } = sessionSnapshots();
+  const { setup, lookup, artifact, write, read } = sessionSnapshots();
   const find = "Find a replacement session to fork", restore = "Restore the replacement session to fork";
   const source = { SESSION_KEY: "pr-6" };
   const name = lookup("10", source).name;
@@ -422,8 +423,8 @@ test("a fork retries the download only after the opener prunes its selected snap
   write([old, next]);
   expect(retry().exitCode).not.toBe(0);
   expect(read()).toEqual([old, next]);
-  expect(cleanup(next.id, source).exitCode).toBe(0);
-  expect(read()).toEqual([next]);
+  // An older deployed action can still prune during migration; retry only after that removal.
+  write([next]);
   mkdirSync(join(setup.dir, "fork"));
   expect(retry().exitCode).toBe(0);
   expect(readFileSync(output, "utf8")).toContain("id=19\nrun-id=11\n");
@@ -617,16 +618,52 @@ test.each([["", true], ["7", true], ["07", true], ["0", false], ["0.5", false], 
   expect(existsSync(setup.env.GITHUB_OUTPUT) && readFileSync(setup.env.GITHUB_OUTPUT, "utf8").includes("saved=true")).toBe(saved);
 });
 
-test.each([["", "1"], ["7", "7"], ["07", "07"], ["0", "1"], ["0.5", "1"], ["7days", "1"]] as const)("session retention %j sets retention-days to %s", (days, retention) => {
+test("Git restoration carries the complete archive and receipts before deduplication and can seed a fork", () => {
   const setup = fixture();
-  const result = run("Archive codex session", setup, { SESSION_RETENTION_DAYS: days, ENCRYPT_SNAPSHOTS: "false" });
-  expect(result.exitCode).toBe(0);
-  expect(existsSync(join(setup.dir, "snapshot.bin"))).toBe(true);
-  expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toBe(`retention-days=${retention}\n`);
-  expect(step("Save codex session").with["retention-days"]).toBe("${{ steps.encrypt-session.outputs.retention-days }}");
+  gitStore(setup);
+  executable(setup.dir, "gh", "#!/bin/sh\nprintf 'write\\n'\n");
+  const history = Buffer.from('tool output\r\n旧结果\ninvalid record with no trailing newline');
+  writeFileSync(join(setup.dir, "sessions/history.jsonl"), history);
+  writeFileSync(join(setup.dir, "last-thread-id"), "root-thread\n");
+  writeFileSync(join(setup.dir, "sessions/.github-published-head"), "head\n");
+  writeFileSync(join(setup.dir, "sessions/.github-deliveries.json"), JSON.stringify([delivery]));
+  expect(run("Restore Git session snapshot", setup).exitCode).toBe(0);
+  expect(output(setup).found).toBe("false");
+  expect(run("Archive codex session", setup, { ENCRYPT_SNAPSHOTS: "false" }).exitCode).toBe(0);
+  expect(run("Save codex session", setup).exitCode).toBe(0);
+  const snapshot = output(setup).snapshot;
+  for (const file of ["sessions", "last-thread-id", "check-runs.jsonl", "snapshot.bin"]) rmSync(join(setup.dir, file), { recursive: true, force: true });
+  expect(run("Restore Git session snapshot", setup).exitCode).toBe(0);
+  expect(output(setup)).toMatchObject({ found: "true", snapshot });
+  expect(run("Extract codex session", setup).exitCode).toBe(0);
+  expect(readFileSync(join(setup.dir, "sessions/history.jsonl"))).toEqual(history);
+  expect(gate(setup)).toContain("SKIP=true");
+  writeFileSync(setup.env.GITHUB_OUTPUT, "");
+  expect(run("Restore Git session to fork", setup, { FORK_KEY: "pr-7" }).exitCode).toBe(0);
+  expect(output(setup).found).toBe("true");
+  expect(run("Extract the session to fork", setup).exitCode).toBe(0);
+  expect(output(setup).restored).toBe("true");
+  expect(readFileSync(join(setup.dir, "fork/sessions/history.jsonl"))).toEqual(history);
 });
 
-test("snapshot upload failure restores the previous checkpoint and replays newer activity", () => {
+test("failed Git reads or invalid current archives cannot select the legacy fallback", () => {
+  const setup = fixture();
+  gitStore(setup);
+  expect(run("Restore Git session snapshot", setup, { SESSION_GIT_REMOTE: join(setup.dir, "absent.git") }).exitCode).not.toBe(0);
+  expect(existsSync(join(setup.dir, "session-state.json"))).toBe(false);
+  // Reset the private Git directory after the intentionally different source.
+  rmSync(setup.env.SESSION_GIT_DIR, { recursive: true, force: true });
+  saveGitSnapshot(setup, "not a valid snapshot archive");
+  expect(run("Restore Git session snapshot", setup).exitCode).toBe(0);
+  expect(output(setup).found).toBe("true");
+  expect(run("Extract codex session", setup).exitCode).not.toBe(0);
+  expect(step("Find codex session snapshot").if).toContain("steps.git-session.outputs.found == 'false'");
+  expect(step("Find the session to fork").if).toContain("steps.git-fork.outputs.found == 'false'");
+  expect(step("Restore legacy session cache").if).toContain("steps.snapshot.outcome == 'success'");
+  expect(step("Restore the legacy session to fork").if).toContain("steps.fork-snapshot.outcome == 'success'");
+});
+
+test("snapshot save failure restores the previous checkpoint and replays newer activity", () => {
   const setup = fixture();
   executable(setup.dir, "gh", "#!/bin/sh\nprintf 'write\\n'\n");
   writeFileSync(join(setup.dir, "sessions/.github-deliveries.json"), "[]");
@@ -635,7 +672,7 @@ test("snapshot upload failure restores the previous checkpoint and replays newer
   writeFileSync(join(setup.dir, "injected-deliveries.log"), delivery + "\n");
   expect(run("Checkpoint published review", setup).exitCode).toBe(0);
   expect(gate(setup)).toContain("SKIP=true");
-  // A failed upload leaves the previous cache intact; a later runner restores only that snapshot.
+  // A failed save leaves the previous snapshot intact; a later runner restores only that snapshot.
   rmSync(join(setup.dir, "sessions"), { recursive: true });
   cpSync(join(setup.dir, "saved"), join(setup.dir, "sessions"), { recursive: true });
   expect(gate(setup)).not.toContain("SKIP=true");
@@ -875,7 +912,7 @@ esac
   expect(run("Resolve the review target", setup, { GITHUB_EVENT_NAME: "push", GITHUB_REF_NAME: "main" }).exitCode).toBe(0);
   // The current session restores its own pending draft before the new snapshot is saved.
   writeFileSync(join(setup.dir, "sessions/.github-pending-drafts"), `${base}/9\n`);
-  expect(run("Mark forked PRs ready", setup, { SNAPSHOT_ID: "27" }).exitCode).toBe(0);
+  expect(run("Mark forked PRs ready", setup, { SESSION_SNAPSHOT: saveGitSnapshot(setup) }).exitCode).toBe(0);
   expect(readFileSync(join(setup.dir, "ready"), "utf8")).toBe(`${base}/9\n`);
 });
 
@@ -884,7 +921,7 @@ test("a failed publication releases only drafts an earlier run left pending", ()
   writeFileSync(join(setup.dir, "forked-prs"), "https://github.com/owner/repo/pull/8\n");
   writeFileSync(join(setup.dir, "sessions/.github-pending-drafts"), "https://github.com/owner/repo/pull/9\n");
   executable(setup.dir, "gh", '#!/bin/sh\ncase "$1 $2" in\n  "pr view") echo true ;;\n  "pr ready") echo "$3" >> "$RUNNER_TEMP/ready" ;;\n  *) exit 1 ;;\nesac\n');
-  const result = run("Mark forked PRs ready", setup, { SNAPSHOT_ID: "" });
+  const result = run("Mark forked PRs ready", setup, { SESSION_SNAPSHOT: "" });
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toContain("stay draft");
   expect(readFileSync(join(setup.dir, "ready"), "utf8")).toBe("https://github.com/owner/repo/pull/9\n");
@@ -893,9 +930,9 @@ test("a failed publication releases only drafts an earlier run left pending", ()
 });
 
 test.each([
-  ["", { SNAPSHOT_ID: "" }, false],
-  ["forked-prs", { SNAPSHOT_ID: "27" }, true],
-  ["sessions/.github-pending-drafts", { SNAPSHOT_ID: "" }, true],
+  ["", { SESSION_SNAPSHOT: "" }, false],
+  ["forked-prs", { SESSION_SNAPSHOT: "save" }, true],
+  ["sessions/.github-pending-drafts", { SESSION_SNAPSHOT: "" }, true],
 ])("draft release accepts optional lists: %s", (file, extra, released) => {
   const setup = fixture(), url = "https://github.com/owner/repo/pull/8";
   if (file) writeFileSync(join(setup.dir, file), `${url}\n`);
@@ -907,6 +944,7 @@ case "$*" in
   *) exit 1 ;;
 esac
 `);
+  if (extra.SESSION_SNAPSHOT === "save") extra = { SESSION_SNAPSHOT: saveGitSnapshot(setup) };
   expect(run("Mark forked PRs ready", setup, extra as Record<string, string>).exitCode).toBe(0);
   expect(existsSync(join(setup.dir, "ready"))).toBe(released);
 });
@@ -925,7 +963,7 @@ case "$*" in
   *) exit 1 ;;
 esac
 `);
-  expect(run("Mark forked PRs ready", setup, { SNAPSHOT_ID: "27" }).exitCode).toBe(0);
+  expect(run("Mark forked PRs ready", setup, { SESSION_SNAPSHOT: saveGitSnapshot(setup) }).exitCode).toBe(0);
   expect(readFileSync(join(setup.dir, "ready"), "utf8")).toBe("https://github.com/owner/repo/pull/8\nhttps://github.com/owner/repo/pull/9\n");
 });
 
@@ -937,13 +975,15 @@ test("a consumed retry still releases its cached pending drafts", () => {
   writeFileSync(join(setup.dir, "sessions/.github-pending-drafts"), "https://github.com/owner/repo/pull/8\n");
   expect(gate(setup)).toContain("SKIP=true");
   expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always())");
-  expect(run("Mark forked PRs ready", setup, { SKIP: "true", SNAPSHOT_ID: "" }).exitCode).toBe(0);
+  expect(run("Mark forked PRs ready", setup, { SKIP: "true", SESSION_SNAPSHOT: "" }).exitCode).toBe(0);
   expect(readFileSync(join(setup.dir, "ready"), "utf8")).toBe("https://github.com/owner/repo/pull/8\n");
 });
 
-test("a draft stays draft when the saved session is not listed", () => {
+test("a draft stays draft when the saved Git session has been superseded", () => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "forked-prs"), "https://github.com/owner/repo/pull/8\n");
+  const snapshot = saveGitSnapshot(setup, "first snapshot");
+  saveGitSnapshot(setup, "newer snapshot");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *actions/artifacts/27*) echo false ;;
@@ -951,15 +991,16 @@ case "$*" in
   *) exit 1 ;;
 esac
 `);
-  expect(run("Mark forked PRs ready", setup, { SNAPSHOT_ID: "27" }).exitCode).toBe(0);
+  expect(run("Mark forked PRs ready", setup, { SESSION_SNAPSHOT: snapshot }).exitCode).toBe(0);
   expect(existsSync(join(setup.dir, "ready"))).toBe(false);
   expect(readFileSync(join(setup.dir, "forked-prs"), "utf8")).toBe("https://github.com/owner/repo/pull/8\n");
 });
 
-test("draft release checks the exact snapshot with the job token and keeps the App token for readiness", () => {
+test("draft release verifies Git with the job token and keeps the App token for readiness", () => {
   const setup = fixture(), url = "https://github.com/owner/repo/pull/8";
   writeFileSync(join(setup.dir, "forked-prs"), `${url}\n`);
-  executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+  const snapshot = saveGitSnapshot(setup), git = Bun.which("git")!;
+  executable(setup.dir, "git", `#!/bin/sh\n[ "$GH_TOKEN" = token ] || exit 31\nexec '${git}' "$@"\n`);
   executable(setup.dir, "gh", `#!/bin/sh
 case "$1 $2" in
   "api repos/owner/repo/actions/artifacts/27") [ "$GH_TOKEN" = token ] && echo true ;;
@@ -968,7 +1009,7 @@ case "$1 $2" in
   *) exit 1 ;;
 esac
 `);
-  expect(run("Mark forked PRs ready", setup, { SNAPSHOT_ID: "27", GH_TOKEN: "" }).exitCode).toBe(0);
+  expect(run("Mark forked PRs ready", setup, { SESSION_SNAPSHOT: snapshot, GH_TOKEN: "" }).exitCode).toBe(0);
   expect(readFileSync(join(setup.dir, "ready"), "utf8")).toBe(`${url}\n`);
 });
 
@@ -983,7 +1024,7 @@ case "$*" in
   *) exit 1 ;;
 esac
 `);
-  expect(run("Mark forked PRs ready", setup, { SNAPSHOT_ID: "" }).exitCode).toBe(0);
+  expect(run("Mark forked PRs ready", setup, { SESSION_SNAPSHOT: "" }).exitCode).toBe(0);
   expect(readFileSync(join(setup.dir, "ready"), "utf8")).toBe(`${base}/8\n`);
   expect(existsSync(join(setup.dir, "sessions/.github-pending-drafts"))).toBe(false);
 });
@@ -1004,4 +1045,100 @@ exit 23
   expect(result.exitCode).toBe(1);
   expect(existsSync(join(setup.dir, "clean-at-start"))).toBe(true);
   expect(readFileSync(join(setup.dir, "sessions", ".github-published-head"), "utf8")).toBe("recorded head");
+});
+
+test.each([
+  { GITHUB_REF: "refs/heads/agent-sessions", body: {} },
+  { GITHUB_REF: "refs/heads/main", body: { ref: "refs/heads/agent-sessions" } },
+  { GITHUB_REF: "refs/heads/main", body: { client_payload: { ref: "refs/heads/agent-sessions" } } },
+  { GITHUB_REF: "refs/heads/main", body: { client_payload: { branch: "agent-sessions" } } },
+  { GITHUB_REF: "refs/heads/main", body: { pull_request: { head: { ref: "agent-sessions" } } } },
+  { GITHUB_REF: "refs/heads/main", body: { pull_request: { base: { ref: "agent-sessions" } } } },
+  { GITHUB_REF: "refs/heads/main", body: { repository: { default_branch: "agent-sessions" } } },
+])("reserved storage refs stop before OIDC or App-token requests (%j)", ({ GITHUB_REF, body }) => {
+  const setup = fixture(body), app = steps.find((entry: any) => entry.id === "app-token");
+  executable(setup.dir, "curl", '#!/bin/sh\ntouch "$RUNNER_TEMP/asked-for-token"\nexit 1\n');
+  const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", app.run], {
+    env: { ...setup.env, GITHUB_REF, ACTIONS_ID_TOKEN_REQUEST_URL: "" },
+  });
+  expect(result.exitCode).toBe(0);
+  expect(output(setup).skip).toBe("true");
+  expect(existsSync(join(setup.dir, "asked-for-token"))).toBe(false);
+});
+
+test.each(["head", "base"] as const)("resolved PR %s cannot select the storage branch", side => {
+  const setup = fixture({}), pr = { number: 7, user: writer, head: { sha: "a".repeat(40), ref: "feature", repo: { full_name: "owner/repo" } }, base: { ref: "main" } };
+  pr[side].ref = "agent-sessions";
+  executable(setup.dir, "gh", `#!/bin/sh\nprintf '%s' '${JSON.stringify(pr)}'\n`);
+  expect(run("Resolve the review target", setup, { DISPATCHED_PR: "7" }).exitCode).toBe(0);
+  expect(readFileSync(setup.env.GITHUB_ENV, "utf8")).toContain("SKIP=true");
+});
+
+test("a dispatched PR resolves its current head without reading an obsolete payload SHA", () => {
+  const setup = fixture({ client_payload: { pr: 7, sha: "obsolete" } });
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  "api repos/owner/repo/pulls/7") echo '{"number":7,"user":{"login":"writer"},"head":{"sha":"current","ref":"feature","repo":{"full_name":"owner/repo"}},"base":{"ref":"main"}}' ;;
+  *) echo "$*" > "$RUNNER_TEMP/unexpected-api"; exit 1 ;;
+esac
+`);
+  expect(run("Resolve the review target", setup, { DISPATCHED_PR: "7", DISPATCHED_SHA: "obsolete" }).exitCode).toBe(0);
+  expect(readFileSync(setup.env.GITHUB_ENV, "utf8")).toContain("HEAD_SHA=current");
+  expect(existsSync(join(setup.dir, "unexpected-api"))).toBe(false);
+});
+
+test.each(["storage", "code-with-marker", "ordinary-parent"])("SHA-only dispatch distinguishes storage from %s", kind => {
+  const setup = fixture({ client_payload: { sha: "a".repeat(40) } });
+  const marker = Bun.spawnSync(["git", "hash-object", "--stdin"], { stdin: Buffer.from("code-review-session-store-v1\n") }).stdout.toString().trim();
+  const tree = { truncated: false, tree: [
+    { path: "session-store-version", mode: "100644", type: "blob", sha: marker },
+    { path: "b".repeat(64), mode: "040000", type: "tree", sha: "c".repeat(40) },
+    ...(kind === "code-with-marker" ? [{ path: "code.ts", mode: "100644", type: "blob", sha: "d".repeat(40) }] : []),
+  ] };
+  const commit = { parents: kind === "ordinary-parent" ? [{ sha: "e".repeat(40) }] : [], tree: { sha: "f".repeat(40) } };
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *git/commits/*) printf '%s' '${JSON.stringify(commit)}' ;;
+  *git/trees/*) printf '%s' '${JSON.stringify(tree)}' ;;
+  *) exit 1 ;;
+esac
+`);
+  const result = run("Resolve the review target", setup, { GITHUB_EVENT_NAME: "repository_dispatch", GITHUB_REF_NAME: "main", DISPATCHED_SHA: "a".repeat(40) });
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(setup.env.GITHUB_ENV, "utf8").includes("SKIP=true")).toBe(kind === "storage");
+  expect(steps.indexOf(step("Resolve the review target"))).toBeLessThan(steps.indexOf(steps.find((entry: any) => entry.uses?.startsWith("actions/checkout"))));
+});
+
+test("code checkout and later fetches omit the session branch while retaining complete review history", () => {
+  const setup = fixture(), source = checkout({ "code.ts": "initial\n" });
+  gitStore(setup);
+  saveGitSnapshot(setup);
+  const git = (cwd: string, ...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-C", cwd, "-c", "user.name=fixture", "-c", "user.email=fixture@example.com", ...args]);
+    expect(result.exitCode).toBe(0);
+    return result.stdout.toString().trim();
+  };
+  git(source, "branch", "-M", "main");
+  const initial = git(source, "rev-parse", "HEAD");
+  writeFileSync(join(source, "code.ts"), "main\n");
+  git(source, "commit", "-qam", "main change");
+  git(source, "checkout", "-qb", "feature");
+  writeFileSync(join(source, "code.ts"), "feature\n");
+  git(source, "commit", "-qam", "feature change");
+  const head = git(source, "rev-parse", "HEAD");
+  git(source, "push", setup.env.SESSION_GIT_REMOTE, "main", "feature");
+  const target = join(setup.dir, "checkout");
+  git(setup.dir, "clone", "--quiet", "--depth=1", "--single-branch", "--branch", "feature", `file://${setup.env.SESSION_GIT_REMOTE}`, target);
+  const storedBlob = git(source, "--git-dir", setup.env.SESSION_GIT_REMOTE, "ls-tree", "-r", "agent-sessions").split("\n").find(line => line.endsWith("/000000"))!.split(/\s+/)[2];
+  const checkoutStep = steps.find((entry: any) => entry.uses?.startsWith("actions/checkout"));
+  expect(checkoutStep.with["fetch-depth"]).toBe(1);
+  const result = run("Fetch review history", setup, { HEAD_SHA: head, BASE: "main", DEFAULT_BRANCH: "main" }, target);
+  expect(result.stderr.toString()).not.toContain("fatal:");
+  expect(result.exitCode).toBe(0);
+  expect(git(target, "rev-parse", "--is-shallow-repository")).toBe("false");
+  expect(git(target, "rev-parse", `${initial}^{commit}`)).toBe(initial);
+  expect(git(target, "rev-parse", "origin/main")).toBe(git(source, "rev-parse", "main"));
+  git(target, "fetch", "origin");
+  expect(git(target, "for-each-ref", "--format=%(refname)")).not.toContain("agent-sessions");
+  expect(Bun.spawnSync(["git", "-C", target, "cat-file", "-e", storedBlob]).exitCode).not.toBe(0);
 });

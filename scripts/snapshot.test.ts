@@ -73,7 +73,7 @@ test("save encrypts the session and load restores it", async () => {
   expect(existsSync(archive)).toBe(false);
 });
 
-test.each(["false", "true"])("save prunes only obsolete reasoning in the archive (encryption=%s)", async encryption => {
+test.each(["false", "true"])("save preserves every byte before and after compaction (encryption=%s)", async encryption => {
   const id = "11111111-1111-4111-8111-111111111111";
   const path = `sessions/2026/01/01/rollout-2026-01-01T00-00-00-${id}.jsonl`;
   const row = (type: string, payload: unknown) => JSON.stringify({ timestamp: "2026-01-01T00:00:00Z", type, payload }) + "\n";
@@ -83,13 +83,26 @@ test.each(["false", "true"])("save prunes only obsolete reasoning in the archive
     row("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: "Keep the user's instructions." }] }),
     row("response_item", reasoning("old")),
     row("event_msg", { type: "item_completed", item: { type: "Reasoning", id: "old", summary_text: ["历史摘要"], raw_content: ["old thinking"] } }),
+    row("response_item", { type: "custom_tool_call_output", call_id: "exec-1", output: "grep: 历史工具输出\r\n".repeat(10000) }),
+    row("response_item", { type: "function_call_output", call_id: "exec-2", output: [{ type: "input_text", text: "Keep array output\u0000" }] }),
+    row("event_msg", { type: "item_completed", item: { type: "CommandExecution", aggregated_output: "stdout\nstderr\n" } }),
+    row("event_msg", { type: "item_completed", item: { type: "McpToolCall", result: { content: [{ type: "text", text: "previous lookup" }] } } }),
   ];
   const current = [
     row("compacted", { message: "checkpoint", replacement_history: [], window_number: 1, guardian_history: [reasoning("guardian")] }),
     row("response_item", reasoning("current")),
   ];
-  const original = prefix.concat(current).join("");
-  const source = home({ [path]: original, "last-thread-id": id }), target = home({}), temporary = home({});
+  // Preserve unknown/malformed records, CRLF and an incomplete final line without JSON decoding.
+  const original = prefix.concat(current).join("") + '{"future_kind":"untouched"}\r\nnot JSON\r\n{"partial":';
+  const files = {
+    [path]: original, "last-thread-id": id, "check-runs.jsonl": '{"id":17}\n',
+    "sessions/.github-deliveries.json": '["delivered"]\n',
+    "sessions/.github-published-head": "published-sha\n",
+    "sessions/.github-pending-drafts": "https://github.com/owner/repo/pull/8\n",
+  };
+  const source = home(files), target = home({}), temporary = home({});
+  const binary = Buffer.from([0x00, 0x7f, 0x80, 0xff, 0x0d, 0x0a]);
+  writeFileSync(join(source, "sessions/unknown.bin"), binary);
   utimesSync(join(source, "sessions/2026"), 1_700_000_000, 1_700_000_000);
   const archive = join(home({}), "snapshot.bin");
   const env = { ENCRYPT_SNAPSHOTS: encryption, TMPDIR: temporary };
@@ -98,13 +111,9 @@ test.each(["false", "true"])("save prunes only obsolete reasoning in the archive
   expect(readdirSync(temporary)).toEqual([]);
   expect((await run(["load", archive, target], "23", env)).exitCode).toBe(0);
   expect(statSync(join(target, "sessions/2026")).mtimeMs).toBe(1_700_000_000_000);
-  const restored = readFileSync(join(target, path), "utf8").split(/(?<=\n)/);
-  expect(restored.map(line => Buffer.byteLength(line))).toEqual(prefix.concat(current).map(line => Buffer.byteLength(line)));
-  expect(restored.slice(0, 2)).toEqual(prefix.slice(0, 2));
-  expect(restored.slice(prefix.length)).toEqual(current);
-  expect(JSON.parse(restored[2]).payload).toEqual({ ...reasoning("old"), summary: [], content: null, encrypted_content: null });
-  expect(JSON.parse(restored[3]).payload.item).toEqual({ type: "Reasoning", id: "old", summary_text: [], raw_content: [] });
-  // Even a key failure after cleanup must leave the live session intact.
+  for (const path of Object.keys(files)) expect(readFileSync(join(target, path))).toEqual(readFileSync(join(source, path)));
+  expect(readFileSync(join(target, "sessions/unknown.bin"))).toEqual(binary);
+  // Even a key failure must leave the live session intact.
   if (encryption === "true") {
     expect((await run(["save", archive, source], "broken", env)).exitCode).not.toBe(0);
     expect(existsSync(archive)).toBe(false);
@@ -184,6 +193,19 @@ test("an artifact saved before snapshots became one archive still restores its u
   const target = home({ "sessions/a.jsonl": "{}\n" });
   expect((await run(["load", join(target, "snapshot.bin"), target])).exitCode).toBe(0);
   expect(existsSync(join(target, "sessions/a.jsonl"))).toBe(true);
+});
+
+// Frozen pre-migration archives, produced independently with Python tarfile/gzip/AESGCM.
+// The encrypted fixture uses the test broker's repository-23 key; neither fixture calls today's save.
+test.each([
+  ["CRSNP0", "Q1JTTlAwCh+LCAAAAAAAAgPt1MFqAyEQBmDPgb6DzLlpNXWzsM8SWGS17RaryzoelrDvXhNCD7n00oaW/t9ldBhQcMbscx5TzI/Bv9hheXjLKQbxvVS1N+Ycq+uodNMIbZqdaVtlTnm9060WUokbKJntXK8i/qcj8TJ56mj2eap94PuR/Tvd02SXkKyj7rPiucSBa6/0gw2hT4WnwrXwsugoBSczu7o/zIdI63q3OZ6S1EkpYwlhFfDbBJt5y6+zt247up8546v5V3p/Nf+qecL83+b9z9/+pQM2mAcAAAAAAAAAAAAAAAAAAACAv+YDepPAbQAoAAA="],
+  ["CRSNP1", "Q1JTTlAxCgABAgMEBQYHCAkKC8xj8R9w9NyAfAHZtVgI24zY2/gjvSE0Pq/buWO+NJ94LeTvrzoIa4liCnNLBr4H32Bab3+sbW+wuU41I3sIvGRJfmpq9KddapT+PKkS0Rx7m7WL7x4gdMwIAVRKKaPeeOyOf/UpSwp1cV5rxGf3jRTFWJNcHlQ8VH57Q6cAx5w2y97QDuXHrNN/R1qZU1N7n/h5MGlpyReeE3mMcv3LtqD3WwSY8U2o0xVc8Jbd3+awf9Xg13JzOmNQ8BaLrTI/41BEp9Ikg6hLRxHKvI2xVDaDUhpEpssLXanE3ISTdl50WQf0TMkW4LYOAXe3YfpOCI/jXkqbz3mk+Edcxd5tQqr1"],
+])("loads an existing %s archive without rewriting its bytes", async (_format, base64) => {
+  const target = home({}), archive = join(home({}), "snapshot.bin");
+  writeFileSync(archive, Buffer.from(base64, "base64"));
+  expect((await run(["load", archive, target], "23", { ENCRYPT_SNAPSHOTS: "false" })).exitCode).toBe(0);
+  expect(readFileSync(join(target, "sessions/legacy.jsonl"))).toEqual(Buffer.from('{"type":"response_item","payload":{"type":"function_call_output","output":"old stdout\\r\\n"}}\r\n{"old":   null}'));
+  expect(readFileSync(join(target, "last-thread-id"), "utf8")).toBe("legacy-thread\n");
 });
 
 test("a broker without the endpoint saves nothing, in the clear or otherwise", async () => {

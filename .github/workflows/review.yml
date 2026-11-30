@@ -24,7 +24,7 @@ on:
         type: string
         default: https://cf-webhook-sse-poc.admin-c9f.workers.dev
       encrypt-snapshots:
-        description: Encrypt session and debug artifacts with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
+        description: Encrypt session snapshots and debug artifacts with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
         type: boolean
         default: false
       setup:
@@ -76,6 +76,10 @@ jobs:
       runs-on: ${{ inputs.runs-on }}
 
   agent:
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
     needs: authorize
     # A disabled check admits the run; an enabled one must have found write access.
     # Discussion on a closed target has nothing left to review, while a pull request closing still gets its merge reviewed.
@@ -98,7 +102,6 @@ jobs:
           encrypt-snapshots: ${{ inputs.encrypt-snapshots }}
           shared-uv-cache: ${{ inputs.shared-uv-cache }}
           debug-retention-days: ${{ vars.REVIEW_DEBUG_RETENTION_DAYS }}
-          session-retention-days: ${{ vars.REVIEW_SESSION_RETENTION_DAYS }}
           setup: ${{ inputs.setup }}
           instructions: ${{ inputs.instructions }}
           model-catalog-file: ${{ inputs.model-catalog-file }}

@@ -240,9 +240,12 @@ test("branch comments match HEAD_SHA, and pushes match HEAD_BRANCH for branches 
   expect(output).toContain("keep");
   for (const text of ["ignore", "untrusted", "automation"]) expect(output).not.toContain(text);
   for (const PR_NUMBER of ["", "7"]) {
-    const { output } = runHook(frame("push", { ref: "refs/heads/main", after: "wrong" }, "main") + frame("push", { ref: "refs/heads/feature", after: "next" }, "feature"), { PR_NUMBER });
+    const { output } = runHook(frame("push", { ref: "refs/heads/main", after: "wrong" }, "main")
+      + frame("push", { ref: "refs/heads/agent-sessions", after: "storage-only" }, "storage")
+      + frame("push", { ref: "refs/heads/feature", after: "next" }, "feature"), { PR_NUMBER });
     expect(output).toContain("next");
     expect(output).not.toContain("wrong");
+    expect(output).not.toContain("storage-only");
   }
 });
 
