@@ -93,7 +93,7 @@ if verdict_published; then
 else
   # Only definitive rejections of every request, plus a fresh read of the
   # same unfinished check, makes the ordinary failure cleanup safe again.
-  if [ "$patch_status" = 2 ] && jq -e --arg sha "$HEAD_SHA" '.head_sha == $sha and .status == "in_progress"' <<< "$check" >/dev/null; then
+  if [ "$patch_status" = 2 ] && jq -en --arg sha "$HEAD_SHA" 'input | .head_sha == $sha and .status == "in_progress"' <<< "$check" >/dev/null; then
     rm -f "$RUNNER_TEMP/check-publication-attempted"
     echo "::error::Check run publication rejected; allowing failure cleanup." >&2
   else

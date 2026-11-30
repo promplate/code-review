@@ -80,6 +80,7 @@ else if(args.includes('--input') && args[args.indexOf('--input')+1]==='-') {
 `);
   executable("codex", `#!${process.execPath}
 if(process.argv.includes('--version')) {console.log('codex 0.169.0'); process.exit(0);}
+if(process.env.TEST_PROMPT) await Bun.write(process.env.TEST_PROMPT, process.argv.at(-1));
 const mode=process.env.TEST_MODE, retry=process.argv.includes('resume');
 if(process.env.REVIEW_TRACE_RELAY_URL||process.env.TEST_TRACE_ENV==='true') await Bun.write(process.env.RUNNER_TEMP+'/trace-env.json', JSON.stringify({
   stockEnabled:process.env.TRACE_TO_LANGFUSE, projectKeyPresent:['LANGFUSE_PUBLIC_KEY','LANGFUSE_SECRET_KEY','LANGFUSE_CODEX_PUBLIC_KEY','LANGFUSE_CODEX_SECRET_KEY'].some(key=>!!process.env[key]),
@@ -112,6 +113,40 @@ console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',tex
     REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:""};
   return {head,state,temp,env,bin,checkout, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
 }
+
+test("a restored push keeps its diff base until publication", () => {
+  const f = fixture(), prompt = join(f.temp, "prompt"), restored = join(f.temp, "restored");
+  const base = f.head;
+  writeFileSync(join(f.checkout, "change"), "review this\n");
+  const git = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd: f.checkout });
+  expect(git("add", "change").exitCode).toBe(0);
+  expect(git("commit", "-qm", "change").exitCode).toBe(0);
+  const head = git("rev-parse", "HEAD").stdout.toString().trim();
+  mkdirSync(join(f.state, "sessions"));
+  const env = { ...f.env, PR_NUMBER: "", AGENT: "false", HEAD_SHA: head, HEAD_BRANCH: "main", BASE: "main", BEFORE: base,
+    REVIEW_HOSTED: "", DISPATCHED_SHA: "", FORK_KEY: "", CODEX_RUNTIME: "", CODEX_BIN: join(f.bin, "codex"), CHECK_ID: "10",
+    GITHUB_STEP_SUMMARY: join(f.temp, "summary"), TEST_PROMPT: prompt, ENCRYPT_SNAPSHOTS: "false" };
+  const run = (script: string, args: string[] = []) => {
+    const result = Bun.spawnSync(["bash", join(root, "scripts", script), ...args], { cwd: f.checkout, env, timeout: 5000 });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  };
+  const reviewFrom = (sha: string) => {
+    run("run-review.sh");
+    expect(readFileSync(prompt, "utf8").match(/git diff ([0-9a-f]+)\.\.HEAD/)?.[1]).toBe(sha);
+  };
+  reviewFrom(base);
+  const archive = join(f.temp, "session.bin");
+  run("snapshot.sh", ["save", archive, f.state]);
+  run("snapshot.sh", ["load", archive, restored]);
+  env.CODEX_HOME = restored;
+  reviewFrom(base);
+  expect(git("commit", "--allow-empty", "-qm", "next push").exitCode).toBe(0);
+  env.HEAD_SHA = git("rev-parse", "HEAD").stdout.toString().trim();
+  env.BEFORE = head;
+  reviewFrom(base);
+  run("checkpoint-review.sh");
+  reviewFrom(env.HEAD_SHA);
+});
 
 test("hosted relay disables installed content tracing and installs metadata hooks without storing its token in the session", () => {
   const f = fixture(), now = Date.now();
