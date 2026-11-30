@@ -285,12 +285,38 @@ test("every publication precedes checkpointing and snapshot upload, while merge 
   for (const name of ["Publish check run", "Publish other commit verdicts", "Publish PR review", "Finish PR reactions", "Write review summary"]) expect(index(name)).toBeLessThan(checkpoint);
   expect(checkpoint).toBeLessThan(save);
   expect(save).toBeLessThan(index("Merge PR"));
-  expect(step("Checkpoint published review").if).not.toMatch(/always\(|failure\(/);
-  expect(step("Save codex session").if).not.toMatch(/always\(|failure\(/);
+  expect(step("Checkpoint published review").if).not.toMatch(/always\(|failure\(|cancelled\(/);
+  expect(step("Run codex review").id).toBe("review");
   expect(step("Save codex session")["continue-on-error"]).toBe(true);
   expect(step("Drop older session snapshots").if).toBe("steps.app-token.outputs.skip != 'true' && (steps.save-session.outputs.artifact-id)");
-  // A failed publication skips the snapshot, but earlier saved drafts can still be released.
+  // Draft release depends on a persisted session, including after a publication failure.
   expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always())");
+});
+
+function sessionStepRuns(name: string, { review = "success", archive = "success", cancelled = false, recorded = "", skip = "", failed = true } = {}) {
+  const condition = step(name).if.replace(/steps\.([\w-]+)/g, 'steps["$1"]');
+  // Actions implicitly adds success() unless the expression contains a status-check function.
+  if (failed && !/\b(?:always|cancelled|failure|success)\(/.test(condition)) return false;
+  return Boolean(new Function("steps", "env", "cancelled", `return ${condition}`)(
+    { "app-token": { outputs: { skip } }, review: { outcome: review }, "encrypt-session": { outcome: archive } },
+    { RECORDED_SKIP: recorded }, () => cancelled,
+  ));
+}
+
+test("session saving after publication failure requires a completed review and successful archive", () => {
+  for (const review of ["success", "failure", "skipped", "cancelled"]) {
+    expect(sessionStepRuns("Archive codex session", { review })).toBe(review === "success");
+  }
+  expect(sessionStepRuns("Archive codex session", { review: "skipped", recorded: "true" })).toBe(true);
+  expect(sessionStepRuns("Archive codex session", { cancelled: true })).toBe(false);
+  expect(sessionStepRuns("Archive codex session", { skip: "true" })).toBe(false);
+  for (const archive of ["success", "failure", "skipped"]) {
+    expect(sessionStepRuns("Save codex session", { archive })).toBe(archive === "success");
+  }
+  expect(sessionStepRuns("Save codex session", { cancelled: true })).toBe(false);
+  expect(sessionStepRuns("Save codex session", { skip: "true" })).toBe(false);
+  expect(sessionStepRuns("Checkpoint published review")).toBe(false);
+  expect(sessionStepRuns("Drop older session snapshots")).toBe(false);
 });
 
 function sessionSnapshots() {
@@ -503,7 +529,7 @@ test("hook receipts survive publication and restore from the cached JSON format"
 });
 
 for (const failed of ["Publish check run", "Publish other commit verdicts", "Publish PR review", ""]) {
-  test(`publication ${failed ? `failure in ${failed} stays replayable` : "success checkpoints consumed activity"}`, () => {
+  test(`publication ${failed ? `failure in ${failed} saves the conversation and stays replayable` : "success checkpoints consumed activity"}`, () => {
     const setup = fixture();
     const path = (file: string) => join(setup.dir, file);
     executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
@@ -519,19 +545,38 @@ case "$*" in
 esac
 `);
     writeFileSync(path("review.json"), JSON.stringify({ conclusion: "success", summary: "Reviewed", commits: [{ sha: "head", conclusion: "success" }, { sha: "child", conclusion: "success" }], annotations: [] }));
-    writeFileSync(path("injected-deliveries.log"), delivery + "\n");
+    const rollout = '{"type":"session_meta","payload":{"id":"thread"}}\n{"type":"event_msg","payload":{"type":"task_complete"}}\n';
+    writeFileSync(path("sessions/rollout-thread.jsonl"), rollout);
+    writeFileSync(path("last-thread-id"), "thread\n");
+    writeFileSync(path("sessions/.github-published-head"), "previous-head\n");
+    writeFileSync(path("sessions/.github-deliveries.json"), '["previous-event"]');
+    writeFileSync(path("injected-deliveries.log"), "previous-event\n" + delivery + "\n");
     let completed = true;
     for (const stage of ["Publish check run", "Publish other commit verdicts", "Publish PR review"]) {
       const result = run(stage, setup, { STAGE: stage, FAIL_STAGE: failed });
       if (result.exitCode !== 0) { expect(stage).toBe(failed); completed = false; break; }
     }
+    expect(sessionStepRuns("Checkpoint published review", { failed: !completed })).toBe(completed);
     if (completed) expect(run("Checkpoint published review", setup).exitCode).toBe(0);
     expect(completed).toBe(!failed);
-    expect(existsSync(path("sessions/.github-deliveries.json"))).toBe(!failed);
-    expect(gate(setup).includes("SKIP=true")).toBe(!failed);
+    expect(sessionStepRuns("Archive codex session", { failed: !completed })).toBe(true);
+    expect(run("Archive codex session", setup, { ENCRYPT_SNAPSHOTS: "false" }).exitCode).toBe(0);
+    expect(sessionStepRuns("Save codex session", { failed: !completed })).toBe(true);
+    // Load the actual upload payload into a fresh runner, not the failed runner's live directory.
+    const restored = fixture();
+    cpSync(path("gh"), join(restored.dir, "gh"));
+    const load = Bun.spawnSync(["bash", join(root, "scripts/snapshot.sh"), "load", path("snapshot.bin"), restored.dir], {
+      env: { ...restored.env, ENCRYPT_SNAPSHOTS: "false" }, timeout: 3000,
+    });
+    expect(load.exitCode).toBe(0);
+    expect(readFileSync(join(restored.dir, "sessions/rollout-thread.jsonl"), "utf8")).toBe(rollout);
+    expect(readFileSync(join(restored.dir, "last-thread-id"), "utf8")).toBe("thread\n");
+    expect(readFileSync(join(restored.dir, "sessions/.github-published-head"), "utf8")).toBe(failed ? "previous-head\n" : "head\n");
+    expect(JSON.parse(readFileSync(join(restored.dir, "sessions/.github-deliveries.json"), "utf8"))).toEqual(failed ? ["previous-event"] : ["previous-event", delivery]);
+    expect(gate(restored).includes("SKIP=true")).toBe(!failed);
     if (!failed) {
-      expect(existsSync(path("sessions/.github-cursor"))).toBe(false);
-      expect(gate(setup, { HEAD_SHA: "new" })).not.toContain("SKIP=true");
+      expect(existsSync(join(restored.dir, "sessions/.github-cursor"))).toBe(false);
+      expect(gate(restored, { HEAD_SHA: "new" })).not.toContain("SKIP=true");
     }
   });
 }
@@ -673,6 +718,77 @@ esac
     expect(published.conclusion).toBe("success");
     expect(published.output.title).toBe("Innocent commit");
   }
+});
+
+test.each([false, true])("final check retries depend on whether the PATCH appends annotations (annotated=%s)", annotated => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
+  executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+[ "$*" = 'api repos/owner/repo/check-runs/10 -X PATCH --input - --include --silent' ] || exit 2
+jq -c . >> "$RUNNER_TEMP/patches"
+[ "$(wc -l < "$RUNNER_TEMP/patches")" -gt 1 ] || { echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1; }`);
+  const annotations = annotated ? [{ path: "a.py", line: 1, level: "failure", message: "Fix this" }] : [];
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "Reviewed", commits: [{ sha: "head", conclusion: annotated ? "failure" : "success" }], annotations }));
+  const result = run("Publish check run", setup, { REVIEW_HOSTED: "true", PR_NUMBER: "" });
+  expect(result.exitCode).toBe(annotated ? 1 : 0);
+  const patches = readFileSync(join(setup.dir, "patches"), "utf8").trim().split("\n");
+  expect(JSON.parse(patches[0]).output.annotations).toHaveLength(annotations.length);
+  expect(patches).toEqual(annotated ? [patches[0]] : [patches[0], patches[0]]);
+});
+
+test.each(["applied", "large", "unapplied", "different-annotation", "unreadable", "rejected", "forbidden", "throttled", "throttled-retries", "rejected-completed", "rejected-unreadable", "ambiguous-then-rejected", "spoofed-422"])("final check publication reconciles %s before deciding whether cleanup is safe", mode => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
+  executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  'api repos/owner/repo/check-runs/10 -X PATCH --input - --include --silent')
+    jq -c . >> "$RUNNER_TEMP/patches"
+    case "$MODE" in
+      rejected*) status=422 ;;
+      forbidden) status=403 ;;
+      throttled*) status=429 ;;
+      ambiguous-then-rejected) if [ "$(wc -l < "$RUNNER_TEMP/patches")" -eq 1 ]; then status=502; else status=422; fi ;;
+      *) status=502 ;;
+    esac
+    printf 'HTTP/2.0 %s Fixture\\nContent-Type: application/json\\r\\n\\r\\n' "$status"
+    if [ "$MODE" = spoofed-422 ]; then echo 'gh: Validation Failed (HTTP 422)' >&2
+    else printf 'gh: request failed (HTTP %s)\\n' "$status" >&2; fi
+    exit 1 ;;
+  'api repos/owner/repo/check-runs/10 -X PATCH --input -')
+    jq -c . >> "$RUNNER_TEMP/patches" ;;
+  'api repos/owner/repo/check-runs/10')
+    case "$MODE" in
+      unreadable|rejected-unreadable) echo 'gh: Forbidden (HTTP 403)' >&2; exit 1 ;;
+      unapplied|rejected|forbidden|throttled*|ambiguous-then-rejected|spoofed-422) echo '{"head_sha":"head","status":"in_progress"}' ;;
+      rejected-completed) echo '{"head_sha":"head","status":"completed","conclusion":"failure"}' ;;
+      *) jq 'del(.output.annotations)' "$RUNNER_TEMP/patches" ;;
+    esac ;;
+  'api repos/owner/repo/check-runs/10/annotations --paginate')
+    jq --arg mode "$MODE" '.output.annotations | if $mode == "different-annotation" then map(.message = "Other") else . end' "$RUNNER_TEMP/patches" ;;
+  *) exit 2 ;;
+esac
+`);
+  // The 50 expanded API annotations can exceed Linux's single-argument limit even when the review fits.
+  const count = mode === "large" ? 50 : ["ambiguous-then-rejected", "throttled-retries"].includes(mode) ? 0 : 1, message = mode === "large" ? "x".repeat(2530) : "Fix this";
+  const annotations = Array.from({ length: count }, (_, i) => ({ path: "a.py", line: i + 1, level: "failure", message }));
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({
+    summary: "Fix this", commits: [{ sha: "head", conclusion: "failure" }],
+    annotations,
+  }));
+  const result = run("Publish check run", setup, { REVIEW_HOSTED: "true", PR_NUMBER: "", MODE: mode });
+  expect(result.exitCode).toBe(mode === "applied" || mode === "large" ? 0 : 1);
+  expect(run("Close check run on failure or cancellation", setup, { MODE: mode }).exitCode).toBe(0);
+  const patches = readFileSync(join(setup.dir, "patches"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const cleanup = ["rejected", "forbidden", "throttled", "throttled-retries"].includes(mode);
+  const attempts = mode === "throttled-retries" ? 8 : mode === "ambiguous-then-rejected" ? 2 : 1;
+  expect(patches).toHaveLength(attempts + Number(cleanup));
+  expect(patches[0].conclusion).toBe("failure");
+  expect(patches[0].output.annotations).toHaveLength(count);
+  if (count) expect(patches[0].output.annotations[0].message).toBe(message);
+  if (cleanup) expect(patches[attempts]).toMatchObject({ status: "completed", conclusion: "neutral" });
+  if (mode === "ambiguous-then-rejected") expect(patches[1]).toEqual(patches[0]);
 });
 
 test("a hosted review closes its own check without publishing a verdict", () => {

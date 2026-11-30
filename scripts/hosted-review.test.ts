@@ -45,6 +45,19 @@ else if(path?.includes('/reactions?')) console.log('[]');
 else if(path?.endsWith('/reactions')) console.log('9');
 else if(path?.endsWith('/check-runs') && args.includes('--jq')) console.log('10');
 else if(path?.endsWith('/check-runs/42') && !args.includes('-X')) console.log(process.env.TEST_CHECK_STATUS||'completed');
+else if(path?.endsWith('/check-runs/10') && !args.includes('-X')) {
+ if(mode==='check-reply-rejected'||mode==='check-reply-unapplied') {
+  console.log(JSON.stringify({head_sha:process.env.HEAD_SHA,status:'in_progress'}));
+  process.exit(0);
+ }
+ const check=JSON.parse(readFileSync(temp+'/check.json','utf8'));
+ delete check.output.annotations;
+ console.log(JSON.stringify(check));
+}
+else if(path?.endsWith('/check-runs/10/annotations')) {
+ const check=JSON.parse(readFileSync(temp+'/check.json','utf8'));
+ console.log(JSON.stringify(mode==='check-reply-lost'?check.output.annotations:[]));
+}
 else if(path==='users/reviewer[bot]') {
  if(mode==='retry-identity' && !existsSync(temp+'/identity-retried')) {
   await Bun.write(temp+'/identity-retried','');
@@ -55,11 +68,19 @@ else if(path==='users/reviewer[bot]') {
 }
 else if(args.includes('--input') && args[args.indexOf('--input')+1]==='-') {
  const body=await Bun.stdin.text();
- if(path?.includes('/check-runs/')) await Bun.write(temp+'/check.json',body);
+ if(path?.includes('/check-runs/')) {
+  await Bun.write(temp+'/check.json',body);
+  if(mode.startsWith('check-reply-')) {
+   const status=mode==='check-reply-rejected'?422:502;
+   if(args.includes('--include')) process.stdout.write('HTTP/2.0 '+status+' Fixture\\nContent-Type: application/json\\r\\n\\r\\n');
+   console.error('gh: request failed (HTTP '+status+')'); process.exit(1);
+  }
+ }
 }
 `);
   executable("codex", `#!${process.execPath}
 if(process.argv.includes('--version')) {console.log('codex 0.169.0'); process.exit(0);}
+if(process.env.TEST_PROMPT) await Bun.write(process.env.TEST_PROMPT, process.argv.at(-1));
 const mode=process.env.TEST_MODE, retry=process.argv.includes('resume');
 if(process.env.REVIEW_TRACE_RELAY_URL||process.env.TEST_TRACE_ENV==='true') await Bun.write(process.env.RUNNER_TEMP+'/trace-env.json', JSON.stringify({
   stockEnabled:process.env.TRACE_TO_LANGFUSE, projectKeyPresent:['LANGFUSE_PUBLIC_KEY','LANGFUSE_SECRET_KEY','LANGFUSE_CODEX_PUBLIC_KEY','LANGFUSE_CODEX_SECRET_KEY'].some(key=>!!process.env[key]),
@@ -73,10 +94,11 @@ if(process.env.TEST_TRACE_ENV==='true' && process.env.REVIEW_TRACE_RELAY_URL) {
 if(retry) await Bun.write(process.env.RUNNER_TEMP+'/retried','');
 if(mode==='codex-fails'||(retry&&mode==='moved-on-retry-error')) process.exit(1);
 const invalid=mode==='stale-verdict'||mode==='invalid-verdict'||mode.startsWith('moved-on-retry');
+const blocking=mode.startsWith('check-reply-');
 const commits=invalid
  ? [{sha:process.env.HEAD_SHA,conclusion:'failure'},{sha:'new-head',conclusion:'success'}]
- : [{sha:process.env.HEAD_SHA,conclusion:'success'}];
-const verdict={conclusion:'success',summary:'',reactions:['+1'],commits,merge:mode.startsWith('merge')?{method:'squash',subject:'Fixture',body:''}:null,annotations:[]};
+ : [{sha:process.env.HEAD_SHA,conclusion:blocking?'failure':'success'}];
+const verdict={conclusion:blocking?'failure':'success',summary:blocking?'Fix this':'',reactions:['+1'],commits,merge:mode.startsWith('merge')?{method:'squash',subject:'Fixture',body:''}:null,annotations:blocking?[{path:'a.py',line:1,level:'failure',message:'Fix this'}]:[]};
 await Bun.write(process.argv[process.argv.indexOf('--output-last-message')+1],JSON.stringify(verdict));
 await Bun.write(process.env.CODEX_HOME+'/auth.json',JSON.stringify({tokens:{refresh_token:'refreshed'}}));
 console.log(JSON.stringify({type:'thread.started',thread_id:'test-thread'}));
@@ -91,6 +113,40 @@ console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',tex
     REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:""};
   return {head,state,temp,env,bin,checkout, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
 }
+
+test("a restored push keeps its diff base until publication", () => {
+  const f = fixture(), prompt = join(f.temp, "prompt"), restored = join(f.temp, "restored");
+  const base = f.head;
+  writeFileSync(join(f.checkout, "change"), "review this\n");
+  const git = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd: f.checkout });
+  expect(git("add", "change").exitCode).toBe(0);
+  expect(git("commit", "-qm", "change").exitCode).toBe(0);
+  const head = git("rev-parse", "HEAD").stdout.toString().trim();
+  mkdirSync(join(f.state, "sessions"));
+  const env = { ...f.env, PR_NUMBER: "", AGENT: "false", HEAD_SHA: head, HEAD_BRANCH: "main", BASE: "main", BEFORE: base,
+    REVIEW_HOSTED: "", DISPATCHED_SHA: "", FORK_KEY: "", CODEX_RUNTIME: "", CODEX_BIN: join(f.bin, "codex"), CHECK_ID: "10",
+    GITHUB_STEP_SUMMARY: join(f.temp, "summary"), TEST_PROMPT: prompt, ENCRYPT_SNAPSHOTS: "false" };
+  const run = (script: string, args: string[] = []) => {
+    const result = Bun.spawnSync(["bash", join(root, "scripts", script), ...args], { cwd: f.checkout, env, timeout: 5000 });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  };
+  const reviewFrom = (sha: string) => {
+    run("run-review.sh");
+    expect(readFileSync(prompt, "utf8").match(/git diff ([0-9a-f]+)\.\.HEAD/)?.[1]).toBe(sha);
+  };
+  reviewFrom(base);
+  const archive = join(f.temp, "session.bin");
+  run("snapshot.sh", ["save", archive, f.state]);
+  run("snapshot.sh", ["load", archive, restored]);
+  env.CODEX_HOME = restored;
+  reviewFrom(base);
+  expect(git("commit", "--allow-empty", "-qm", "next push").exitCode).toBe(0);
+  env.HEAD_SHA = git("rev-parse", "HEAD").stdout.toString().trim();
+  env.BEFORE = head;
+  reviewFrom(base);
+  run("checkpoint-review.sh");
+  reviewFrom(env.HEAD_SHA);
+});
 
 test("hosted relay disables installed content tracing and installs metadata hooks without storing its token in the session", () => {
   const f = fixture(), now = Date.now();
@@ -330,6 +386,22 @@ test.each(["codex-fails", "publish-fails"])("hosted %s leaves the publication ch
   if (mode === "codex-fails") expect(readFileSync(join(setup.state,"last-thread-id"),"utf8")).toBe("");
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"failed",published:false});
   expect(Bun.file(join(setup.state,"sessions/.github-published-head")).size).toBe(0);
+});
+
+test.each(["lost", "unverified", "unapplied", "rejected"])("hosted check publication with a %s response", mode => {
+  const confirmed = mode === "lost";
+  const setup = fixture("check-reply-" + mode), result = setup.run();
+  expect(result.exitCode).toBe(confirmed ? 0 : 1);
+  expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8"))).toMatchObject({
+    status: confirmed ? "completed" : "failed", published: confirmed,
+  });
+  const calls = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
+  const patches = calls.filter(args => args[1] === "repos/owner/repo/check-runs/10" && args.includes("PATCH"));
+  expect(patches.filter(args => args.includes("--input"))).toHaveLength(1);
+  expect(patches.some(args => args.includes("conclusion=neutral"))).toBe(mode === "rejected");
+  expect(calls.filter(args => args[1] === "repos/owner/repo/check-runs/10/annotations")).toHaveLength(mode === "lost" || mode === "unverified" ? 1 : 0);
+  if (confirmed) expect(JSON.parse(readFileSync(join(setup.temp, "reviews"), "utf8"))).toMatchObject({ event: "REQUEST_CHANGES", commit_id: setup.head });
+  else expect(existsSync(join(setup.temp, "reviews"))).toBe(false);
 });
 
 test("hosted draft release waits for a persisted session and preserves failed releases", () => {

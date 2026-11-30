@@ -15,9 +15,14 @@ rm -f -- "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/publ
 # Start it in this step so the shell that reports usage can wait for its own child.
 (mkdir -p "$RUNNER_TEMP/prices" && cd "$RUNNER_TEMP/prices" && bun add --silent @pydantic/genai-prices > install.log 2>&1) &
 PRICE_PID=$!
-[ "$AGENT" = true ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH \
+[ "$AGENT" = true ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH \
   -f "output[title]=Reviewing…" -f "output[summary]=Codex is reading the diff." </dev/null > /dev/null
-jq -n --arg sha "$HEAD_SHA" --arg id "$CHECK_ID" '{sha: $sha, id: $id}' >> "$CODEX_HOME/check-runs.jsonl"
+if [ -n "$PR_NUMBER" ] || [ "$AGENT" = true ]; then
+  jq -n --arg sha "$HEAD_SHA" --arg id "$CHECK_ID" '{sha: $sha, id: $id}' >> "$CODEX_HOME/check-runs.jsonl"
+elif [ ! -s "$CODEX_HOME/check-runs.jsonl" ]; then
+  # A failed first publication may be followed by another push. Preserve the original base for both.
+  jq -cn --arg sha "$BEFORE" 'select($sha != "") | {sha: $sha, id: ""}' > "$CODEX_HOME/check-runs.jsonl"
+fi
 # Seed the hook receipts from the restored session before processing new activity.
 if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[]' "$CODEX_HOME/sessions/.github-deliveries.json" > "$RUNNER_TEMP/injected-deliveries.log"; else : > "$RUNNER_TEMP/injected-deliveries.log"; fi
 rm -f "$RUNNER_TEMP/injected.size"
@@ -37,7 +42,7 @@ else
     RANGE="${DISPATCHED_BASE:-$(git rev-parse "$HEAD_SHA^")}..HEAD"
   else
     # Pending runs that newer pushes replace never start, so continue from the last head this session reviewed; new branches and force pushes may leave no such commit.
-    RANGE="$(jq -rs 'map(.sha) | .[-2] // env.BEFORE' "$CODEX_HOME/check-runs.jsonl")..HEAD"
+    RANGE="$(jq -rs 'last.sha // env.BEFORE' "$CODEX_HOME/check-runs.jsonl")..HEAD"
     git cat-file -e "${RANGE%..HEAD}^{commit}" 2>/dev/null || RANGE="origin/$BASE...HEAD"
   fi
   # Nobody owns a branch push, but the default branch is not ours to rewrite either; other branches accept fixes directly.
