@@ -54,7 +54,7 @@ test("clears obsolete tool output bodies in their own wire shapes, preserving ev
   const output = (type: string, value: any, extra: Record<string, unknown> = {}) => row("response_item", { type, call_id: `call-${type}`, output: value }, "\n", extra);
   const item = (kind: string, value: any) => row("event_msg", { type: kind, thread_id: a, turn_id: "turn", started_at_ms: 0, completed_at_ms: 0, item: value });
   const failed = { content: [{ type: "text", text: "protocol error" }], isError: true };
-  const deep = (() => { let value: any = {}; for (let i = 0; i < 130; i++) value = [value]; return value; })();
+  const deep = (() => { let value: any = {}; for (let i = 0; i < 122; i++) value = [value]; return value; })();
   const usage = { input_tokens: 1, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0, total_tokens: 2 };
   const rows = [
     meta(a),
@@ -66,7 +66,7 @@ test("clears obsolete tool output bodies in their own wire shapes, preserving ev
     item("item_completed", { type: "FunctionCallOutput", id: "out-1", name: "exec", output: "tool ".repeat(200) }),
     item("item_completed", { type: "McpToolCall", id: "mcp-2", server: "srv", tool: "js", arguments: {}, status: "failed", result: failed }),
     item("item_completed", { type: "McpToolCall", id: "mcp-3", server: "srv", tool: "js", arguments: {}, status: "completed", result: { content: "invalid" } }),
-    item("item_completed", { type: "DynamicToolCall", id: "dyn-1", tool: "lookup", arguments: {}, status: "completed", content_items: [{ type: "input_text", text: "dyn ".repeat(100) }] }),
+    item("item_completed", { type: "DynamicToolCall", id: "dyn-1", tool: "lookup", arguments: {}, status: "completed", content_items: [{ type: "inputText", text: "dyn ".repeat(100) }, { type: "inputImage", imageUrl: "image" }, { type: "inputAudio", audioUrl: "audio" }] }),
     item("item_completed", { type: "McpToolCall", id: "mcp-4", server: "srv", tool: "js", arguments: {}, status: "completed", result: { content: [{ arbitrary: true }], isError: false, _meta: "x" } }),
     item("item_completed", { type: "McpToolCall", id: "mcp-5", server: "srv", tool: "js", arguments: {}, status: "completed", result: { content: [deep] } }),
     output("function_call_output", [{ type: "input_text", text: 42 }]),
@@ -97,6 +97,17 @@ test("clears obsolete tool output bodies in their own wire shapes, preserving ev
   expect(parsed[14]).toEqual(JSON.parse(rows[14]));
   expect(await pruneSnapshotReasoning(f.directory)).toEqual({ files: 0, records: 0, bytesRemoved: 0 });
   expect(readFileSync(f.file)).toEqual(after);
+});
+
+test.each([
+  { type: "DynamicToolCall", id: "dyn", tool: "lookup", arguments: {}, status: "completed", content_items: [{ type: "input_text", text: "keep" }] },
+  { type: "DynamicToolCall", id: "dyn", tool: "lookup", arguments: {}, status: "completed", content_items: [{ type: "inputImage", imageUrl: 42 }] },
+  { type: "Reasoning", id: "rs", summary_text: [42], raw_content: [] },
+])("preserves an undecodable $type event before the checkpoint", async item => {
+  const event = row("event_msg", { type: "item_started", thread_id: a, turn_id: "turn", started_at_ms: 0, item });
+  const f = fixture(a, [meta(a), event, compact("current")]);
+  expect((await pruneSnapshotReasoning(f.directory)).records).toBe(0);
+  expect(readFileSync(f.file)).toEqual(f.before);
 });
 
 test("clears tool output inside superseded checkpoints while leaving the live one intact", async () => {

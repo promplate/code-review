@@ -14,16 +14,17 @@ const encryptedMark = new TextEncoder().encode("CRSNP1\n"), plainMark = new Text
 const starts = (raw: Uint8Array, mark: Uint8Array) => mark.every((byte, index) => raw[index] === byte);
 let pruned: Awaited<ReturnType<typeof pruneSnapshotReasoning>> | undefined;
 
-function reportSnapshot(tarball: number, archiveBytes: number) {
+function reportSnapshot(tarball: number, archiveBytes: number, session: boolean) {
+  const skipped = pruned?.skippedReason ?? (session && !pruned ? "an unsupported session selection" : undefined);
   const mib = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MiB`;
-  const line = `Snapshot: tar=${mib(tarball)} archive=${mib(archiveBytes)} cleared=${mib(pruned?.bytesRemoved ?? 0)} records=${pruned?.records ?? 0} skipped=${pruned?.skippedReason ?? "none"}`;
+  const line = `Snapshot: tar=${mib(tarball)} archive=${mib(archiveBytes)} cleared=${mib(pruned?.bytesRemoved ?? 0)} records=${pruned?.records ?? 0} skipped=${skipped ?? "none"}`;
   console.log(line);
   try {
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + "\n");
   } catch { /* diagnostics must not fail a save */ }
   // An unpruned archive is how a large session comes back after a Codex format change.
-  if (pruned?.skippedReason && archiveBytes > 32 * 1048576) {
-    console.log(`::warning::Snapshot kept intact (${pruned.skippedReason}); archive is ${mib(archiveBytes)}.`);
+  if (session && !pruned?.records && archiveBytes > 32 * 1048576) {
+    console.log(`::warning::Snapshot kept intact (${skipped ?? "no obsolete records to clear"}); archive is ${mib(archiveBytes)}.`);
   }
 }
 
@@ -80,13 +81,13 @@ async function pack(paths: string[]) {
           // cpSync preserves regular file times, but creating children changes the copied directories' mtimes.
           for (const { path, atime, mtime } of directories) utimesSync(path, atime, mtime);
           source = staging;
-          console.log(`Cleared obsolete reasoning in ${result.records} records across ${result.files} rollouts.`);
+          console.log(`Cleared obsolete reasoning or tool output in ${result.records} records across ${result.files} rollouts.`);
         }
-        if (result.skippedReason) console.log(`Kept snapshot reasoning: ${result.skippedReason}.`);
+        if (result.skippedReason) console.log(`Kept snapshot history: ${result.skippedReason}.`);
       } catch {
         // Cleanup is optional; an unknown or unreadable history must still be saved intact.
         pruned = { files: 0, records: 0, bytesRemoved: 0, skippedReason: "a failed snapshot prune" };
-        console.warn("Could not prune snapshot reasoning; archiving the original session.");
+        console.warn("Could not prune snapshot history; archiving the original session.");
       }
     }
     const tar = Bun.spawn(["tar", "-C", source, "-czf", "-", ...paths], { stdout: "pipe", stderr: "inherit" });
@@ -120,7 +121,7 @@ if (command === "save") {
     const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plain);
     await Bun.write(archive, Buffer.concat([encryptedMark, iv, new Uint8Array(sealed)]));
   }
-  reportSnapshot(plain.length, statSync(archive).size);
+  reportSnapshot(plain.length, statSync(archive).size, present.includes("sessions"));
   console.log(`Saved ${present.join(", ")} into ${archive}`);
 } else if (command === "load") {
   // An artifact saved before snapshots became one archive already unpacked its files.

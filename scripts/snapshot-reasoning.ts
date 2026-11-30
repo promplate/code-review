@@ -50,6 +50,12 @@ function callToolResult(value: any): boolean {
   return object(value) && Array.isArray(value.content) && optional(value.isError, (isError: any) => typeof isError === "boolean");
 }
 
+function reasoningBody(item: Record<string, any>): boolean {
+  return Array.isArray(item.summary)
+    && item.summary.every((part: any) => object(part) && part.type === "summary_text" && string(part.text))
+    && optional(item.content, value => Array.isArray(value) && value.every(part => object(part) && ["reasoning_text", "text"].includes(part.type) && string(part.text)));
+}
+
 function checkpointItem(item: any): boolean {
   if (!object(item) || !string(item.type)) return false;
   if (!optional(item.id, string) || !optional(item.encrypted_content, string)) return false;
@@ -57,9 +63,7 @@ function checkpointItem(item: any): boolean {
   switch (item.type) {
     case "message": return string(item.role) && Array.isArray(item.content) && item.content.every(contentItem)
       && optional(item.status, string) && optional(item.phase, messagePhase);
-    case "reasoning": return Array.isArray(item.summary)
-      && item.summary.every((part: any) => object(part) && part.type === "summary_text" && string(part.text))
-      && optional(item.content, value => Array.isArray(value) && value.every(part => object(part) && ["reasoning_text", "text"].includes(part.type) && string(part.text)));
+    case "reasoning": return reasoningBody(item);
     case "compaction": case "compaction_summary": return string(item.encrypted_content);
     case "function_call": case "custom_tool_call": return string(item.name) && string(item.call_id)
       && string(item.type === "function_call" ? item.arguments : item.input)
@@ -121,6 +125,13 @@ const dynamicFunction = struct({ type: oneOf("function"), name: str, description
 const dynamicNamespace = struct({ type: oneOf("namespace"), name: str, description: str, tools: list(dynamicFunction) },
   ["type", "name", "description", "tools"]);
 const dynamicTool: Check = value => dynamicFunction(value) || dynamicNamespace(value);
+// Dynamic tool events use camelCase tags and fields, unlike response-item tool outputs.
+const dynamicOutput = list(part => object(part) && (
+  part.type === "inputText" && str(part.text)
+  || part.type === "inputImage" && str(part.imageUrl)
+  || part.type === "inputAudio" && str(part.audioUrl)
+));
+const reasoningEventItem = struct({ id: str, summary_text: list(str), raw_content: list(str) }, ["id", "summary_text"]);
 const tokenUsage = struct({
   input_tokens: signed, cached_input_tokens: signed, cache_write_input_tokens: signed,
   output_tokens: signed, reasoning_output_tokens: signed, total_tokens: signed,
@@ -331,17 +342,6 @@ function valueEnd(text: string, start: number) {
   }
   return text.length;
 }
-function withinDepth(text: string, start: number, end: number) {
-  let depth = 0;
-  for (let at = start; at < end; at++) {
-    const char = text[at];
-    if (char === '"') at = valueEnd(text, at) - 1;
-    else if (char === "{" || char === "[") { if (++depth >= 128) return false; }
-    else if (char === "}" || char === "]") depth--;
-  }
-  return true;
-}
-
 function* members(text: string, span: Span): Generator<[string | number, Span]> {
   const isObject = text[span.start] === "{";
   let at = whitespace(text, span.start + 1), index = 0;
@@ -377,7 +377,7 @@ function pruneLine(raw: Buffer): { bytes: Buffer; removed: number } | undefined 
   const root = { start: whitespace(text, 0), end: text.length };
   const payloadSpan = field(text, root, "payload")!;
   // Compacted history is folded into the newest checkpoint, so only its envelope has to survive.
-  // Replace each body with an empty value of the same wire type and pad the rest of the span.
+  // Use a placeholder the field accepts. Padding at the end of the record preserves rollout offsets.
   function output(span: Span, item: Record<string, any> | undefined) {
     // Only touch a body the checkpoint schema already accepts; never turn an invalid record valid.
     if (!object(item) || !toolOutput(item.output)) return;
@@ -397,10 +397,10 @@ function pruneLine(raw: Buffer): { bytes: Buffer; removed: number } | undefined 
         const replacement = value.end - value.start > 4 ? "null" : '""';
         if (value.end - value.start > replacement.length) edits.push({ ...value, value: replacement });
       } else if (item.type === "McpToolCall" && key === "result" && item.status !== "failed" && callToolResult(item.result)
-        && (first === "{" || first === "[") && value.end - value.start > 4 && withinDepth(text, value.start, value.end)) {
+        && first === "{" && value.end - value.start > 4) {
         // A failed MCP call keeps its result: that is where a protocol-level error lives.
         edits.push({ ...value, value: "null" });
-      } else if (item.type === "DynamicToolCall" && key === "content_items" && Array.isArray(item.content_items)
+      } else if (item.type === "DynamicToolCall" && key === "content_items" && dynamicOutput(item.content_items)
         && first === "[" && value.end - value.start > 2) {
         edits.push({ ...value, value: "[]" });
       } else if (item.type === "FunctionCallOutput" && key === "output" && toolOutput(item.output)) {
@@ -409,10 +409,11 @@ function pruneLine(raw: Buffer): { bytes: Buffer; removed: number } | undefined 
       }
     }
   }
-  function reasoning(span: Span, item: Record<string, any>, completed = false) {
+  function reasoning(span: Span, item: Record<string, any>, eventItem = false) {
+    if (eventItem ? !reasoningEventItem(item) : !reasoningBody(item)) return;
     for (const [key, value] of members(text, span)) {
       let replacement: string | undefined;
-      if (completed) {
+      if (eventItem) {
         if ((key === "summary_text" || key === "raw_content") && Array.isArray(item[key]) && item[key].length) replacement = "[]";
       } else if (key === "summary" && Array.isArray(item.summary) && item.summary.length) replacement = "[]";
       else if (key === "content" && Array.isArray(item.content)) replacement = "null";
@@ -443,7 +444,8 @@ function pruneLine(raw: Buffer): { bytes: Buffer; removed: number } | undefined 
       }
     }
   }
-  if (!edits.length) return;
+  // Codex decodes the entire line before projecting its item. Pruning must never make a skipped line readable.
+  if (!edits.length || !withinRolloutLimits(text)) return;
   edits.sort((a, b) => a.start - b.start);
   const pieces: string[] = [];
   let cursor = 0;
