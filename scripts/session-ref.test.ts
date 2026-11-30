@@ -134,3 +134,54 @@ test("refuses to append over a ref that advanced since the restore", () => {
   expect(readFileSync(join(f.root, "stale"), "utf8")).toContain("saved=false");
   expect(git(["--git-dir", f.remote, "rev-list", "--count", f.ref]).stdout.trim()).toBe("2");
 });
+
+test("rejects reserved and invalid ref namespaces before lookup", () => {
+  const f = fixture();
+  for (const prefix of ["heads", "tags", "history.lock", ".private/history"]) {
+    expect(run(["find", "session-1"], { ...f.env, SESSION_REF_PREFIX: prefix }).status).not.toBe(0);
+  }
+});
+
+test("a branch sharing the ref's suffix leaves the session available for its first save", () => {
+  const f = fixture();
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const first = commitIn(f);
+  expect(git(["--git-dir", f.remote, "update-ref", `refs/heads/${f.ref}`, first]).status).toBe(0);
+  expect(git(["--git-dir", f.remote, "update-ref", "-d", f.ref]).status).toBe(0);
+  expect(run(["restore", "session-1", join(f.root, "missing")], f.env).status).not.toBe(0);
+  appendFileSync(f.rollout, "fresh session\n");
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  expect(git(["--git-dir", f.remote, "show-ref", "--verify", f.ref]).status).toBe(0);
+  expect(git(["--git-dir", f.remote, "rev-parse", `refs/heads/${f.ref}`]).stdout.trim()).toBe(first);
+});
+
+test("the restored commit is the base when the ref advanced after lookup", () => {
+  const f = fixture();
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  expect(run(["find", "session-1"], { ...f.env, GITHUB_OUTPUT: join(f.root, "lookup") }).status).toBe(0);
+  appendFileSync(f.rollout, "review from another run\n");
+  const second = { ...f.env, SESSION_REF_BASE: commitIn(f, "lookup"), GITHUB_OUTPUT: join(f.root, "second") };
+  expect(run(["save", "session-1"], second).status).toBe(0);
+  const dir = join(f.root, "restored");
+  expect(run(["restore", "session-1", dir], { ...f.env, GITHUB_OUTPUT: join(f.root, "restore-output") }).status).toBe(0);
+  expect(commitIn(f, "restore-output")).toBe(commitIn(f, "second"));
+  appendFileSync(join(dir, "check-runs.jsonl"), '{"sha":"published"}\n');
+  expect(run(["save", "session-1"], { ...f.env, CODEX_HOME: dir, SESSION_REF_BASE: commitIn(f, "restore-output") }).status).toBe(0);
+  expect(git(["--git-dir", f.remote, "rev-list", "--count", f.ref]).stdout.trim()).toBe("3");
+});
+
+test("global Git settings preserve manifest paths and chunk bytes", () => {
+  const f = fixture();
+  const excludes = join(f.root, "ignore"), attributes = join(f.root, "attributes");
+  writeFileSync(excludes, "manifest.json\n");
+  writeFileSync(attributes, "* text eol=lf\n");
+  const path = "sessions/tool\\output\n";
+  writeFileSync(join(f.home, path), "first\r\nsecond\r\n");
+  const env = {
+    ...f.env, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.excludesFile", GIT_CONFIG_VALUE_0: excludes,
+    GIT_CONFIG_KEY_1: "core.attributesFile", GIT_CONFIG_VALUE_1: attributes,
+  };
+  expect(run(["save", "session-1"], env).status).toBe(0);
+  const dir = restoreTo(f, "restored");
+  expect(readFileSync(join(dir, path))).toEqual(readFileSync(join(f.home, path)));
+});

@@ -289,6 +289,8 @@ test("every publication precedes checkpointing and snapshot upload, while merge 
   expect(step("Save codex session").if).not.toMatch(/always\(|failure\(/);
   expect(step("Save codex session")["continue-on-error"]).toBe(true);
   expect(step("Save the session snapshot to its ref")["continue-on-error"]).toBe(true);
+  const restored = step("Restore the session snapshot from its ref");
+  expect(step("Save the session snapshot to its ref").env.SESSION_REF_BASE).toBe(`\${{ steps.${restored.id}.outputs.commit }}`);
   expect(index("Checkpoint published review")).toBeLessThan(index("Save the session snapshot to its ref"));
   expect(index("Save the session snapshot to its ref")).toBeLessThan(index("Merge PR"));
   expect(step("Drop older session snapshots").if).toBe("steps.app-token.outputs.skip != 'true' && (inputs.session-ref-prefix == '' && steps.save-session.outputs.artifact-id)");

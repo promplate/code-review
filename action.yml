@@ -203,6 +203,7 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" find "$SESSION_KEY"
 
     - name: Restore the session snapshot from its ref
+      id: restore-session-ref
       if: steps.app-token.outputs.skip != 'true' && (steps.ref-snapshot.outputs.commit)
       shell: bash
       env:
@@ -679,7 +680,7 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ inputs.session-ref-prefix }}
-        SESSION_REF_BASE: ${{ steps.ref-snapshot.outputs.commit }}
+        SESSION_REF_BASE: ${{ steps.restore-session-ref.outputs.commit }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" save "$SESSION_KEY"
 
