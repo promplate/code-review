@@ -45,6 +45,11 @@ function toolOutput(value: any): boolean {
     && (part.type === "encrypted_content" ? string(part.encrypted_content) : part.type !== "output_text" && contentItem(part)));
 }
 
+function callToolResult(value: any): boolean {
+  // Content entries and _meta are arbitrary JSON; only the declared container shapes matter.
+  return object(value) && Array.isArray(value.content) && optional(value.isError, (isError: any) => typeof isError === "boolean");
+}
+
 function checkpointItem(item: any): boolean {
   if (!object(item) || !string(item.type)) return false;
   if (!optional(item.id, string) || !optional(item.encrypted_content, string)) return false;
@@ -326,6 +331,17 @@ function valueEnd(text: string, start: number) {
   }
   return text.length;
 }
+function withinDepth(text: string, start: number, end: number) {
+  let depth = 0;
+  for (let at = start; at < end; at++) {
+    const char = text[at];
+    if (char === '"') at = valueEnd(text, at) - 1;
+    else if (char === "{" || char === "[") { if (++depth >= 128) return false; }
+    else if (char === "}" || char === "]") depth--;
+  }
+  return true;
+}
+
 function* members(text: string, span: Span): Generator<[string | number, Span]> {
   const isObject = text[span.start] === "{";
   let at = whitespace(text, span.start + 1), index = 0;
@@ -352,11 +368,47 @@ function field(text: string, span: Span, name: string) {
 
 function pruneLine(raw: Buffer): { bytes: Buffer; removed: number } | undefined {
   const text = decode.decode(raw), record = JSON.parse(text), payload = record.payload;
-  if (record.type !== "compacted" && !(record.type === "response_item" && payload.type === "reasoning")
-    && !(record.type === "event_msg" && payload.type === "item_completed" && payload.item?.type === "Reasoning")) return;
+  const response = record.type === "response_item";
+  const event = record.type === "event_msg" && (payload.type === "item_completed" || payload.type === "item_started");
+  const reasoningItem = response && payload.type === "reasoning" || event && payload.item?.type === "Reasoning";
+  const outputItem = response && (payload.type === "custom_tool_call_output" || payload.type === "function_call_output");
+  if (record.type !== "compacted" && !reasoningItem && !outputItem && !event) return;
   const edits: (Span & { value: string })[] = [];
   const root = { start: whitespace(text, 0), end: text.length };
   const payloadSpan = field(text, root, "payload")!;
+  // Compacted history is folded into the newest checkpoint, so only its envelope has to survive.
+  // Replace each body with an empty value of the same wire type and pad the rest of the span.
+  function output(span: Span, item: Record<string, any> | undefined) {
+    // Only touch a body the checkpoint schema already accepts; never turn an invalid record valid.
+    if (!object(item) || !toolOutput(item.output)) return;
+    for (const [key, value] of members(text, span)) {
+      if (key !== "output") continue;
+      const first = text[value.start];
+      if (first === '"' && value.end - value.start > 2) edits.push({ ...value, value: '""' });
+      else if (first === "[" && value.end - value.start > 2) edits.push({ ...value, value: "[]" });
+    }
+  }
+  function toolResult(span: Span, item: Record<string, any> | undefined) {
+    if (!object(item)) return;
+    for (const [key, value] of members(text, span)) {
+      const first = text[value.start];
+      if (item.type === "CommandExecution" && key === "aggregated_output" && typeof item.aggregated_output === "string" && item.aggregated_output.length) {
+        // Short output cannot fit `null`; `""` is the same Option<String> with no body.
+        const replacement = value.end - value.start > 4 ? "null" : '""';
+        if (value.end - value.start > replacement.length) edits.push({ ...value, value: replacement });
+      } else if (item.type === "McpToolCall" && key === "result" && item.status !== "failed" && callToolResult(item.result)
+        && (first === "{" || first === "[") && value.end - value.start > 4 && withinDepth(text, value.start, value.end)) {
+        // A failed MCP call keeps its result: that is where a protocol-level error lives.
+        edits.push({ ...value, value: "null" });
+      } else if (item.type === "DynamicToolCall" && key === "content_items" && Array.isArray(item.content_items)
+        && first === "[" && value.end - value.start > 2) {
+        edits.push({ ...value, value: "[]" });
+      } else if (item.type === "FunctionCallOutput" && key === "output" && toolOutput(item.output)) {
+        if (first === '"' && value.end - value.start > 2) edits.push({ ...value, value: '""' });
+        else if (first === "[" && value.end - value.start > 2) edits.push({ ...value, value: "[]" });
+      }
+    }
+  }
   function reasoning(span: Span, item: Record<string, any>, completed = false) {
     for (const [key, value] of members(text, span)) {
       let replacement: string | undefined;
@@ -371,14 +423,23 @@ function pruneLine(raw: Buffer): { bytes: Buffer; removed: number } | undefined 
       if (replacement && value.end - value.start > replacement.length) edits.push({ ...value, value: replacement });
     }
   }
-  if (record.type === "response_item") reasoning(payloadSpan, payload);
-  else if (record.type === "event_msg") reasoning(field(text, payloadSpan, "item")!, payload.item, true);
-  else {
+  if (response) {
+    if (payload.type === "reasoning") reasoning(payloadSpan, payload);
+    else output(payloadSpan, payload);
+  } else if (event) {
+    const itemSpan = field(text, payloadSpan, "item");
+    if (!itemSpan) return;
+    if (payload.item?.type === "Reasoning") reasoning(itemSpan, payload.item, true);
+    else toolResult(itemSpan, payload.item);
+  } else {
     for (const name of ["guardian_history", "replacement_history"]) {
       if (!Array.isArray(payload[name])) continue;
       for (const [index, span] of members(text, field(text, payloadSpan, name)!)) {
-        const item = payload[name][index];
-        if (object(item) && item.type === "reasoning") reasoning(span, item);
+        const item = typeof index === "number" ? payload[name][index] : undefined;
+        if (!object(item)) continue;
+        // Old checkpoints are superseded by the newest one, exactly like the records before it.
+        if (item.type === "reasoning") reasoning(span, item);
+        else if (item.type === "custom_tool_call_output" || item.type === "function_call_output") output(span, item);
       }
     }
   }

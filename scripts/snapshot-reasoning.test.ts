@@ -7,7 +7,7 @@ import { pruneSnapshotReasoning } from "./snapshot-reasoning";
 const directories: string[] = [];
 afterEach(() => directories.splice(0).forEach(path => rmSync(path, { recursive: true, force: true })));
 const a = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", b = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", c = "cccccccc-cccc-cccc-cccc-cccccccccccc";
-const row = (type: string, payload: any, ending = "\n") => JSON.stringify({ timestamp: "2026-11-24T00:00:00Z", type, payload }) + ending;
+const row = (type: string, payload: any, ending = "\n", extra: Record<string, unknown> = {}) => JSON.stringify({ timestamp: "2026-11-24T00:00:00Z", type, ...extra, payload }) + ending;
 const meta = (id: string, base?: any) => row("session_meta", { id, history_mode: "paginated", ...(base ? { history_base: base } : {}) });
 const reasoning = (label: string) => ({ type: "reasoning", id: `rs_${label}`, summary: [{ type: "summary_text", text: `summary ${label}` }], content: [{ type: "reasoning_text", text: `body ${label}` }], encrypted_content: `opaque_${label}` });
 const message = { type: "message", role: "user", content: [{ type: "input_text", text: "Continue." }] };
@@ -48,6 +48,72 @@ test("clears only obsolete reasoning bodies, preserving current checkpoints and 
   expect(statSync(f.file).mtimeMs).toBe(times.mtimeMs);
   expect(await pruneSnapshotReasoning(f.directory)).toEqual({ files: 0, records: 0, bytesRemoved: 0 });
   expect(readFileSync(f.file)).toEqual(after);
+});
+
+test("clears obsolete tool output bodies in their own wire shapes, preserving every byte position", async () => {
+  const output = (type: string, value: any, extra: Record<string, unknown> = {}) => row("response_item", { type, call_id: `call-${type}`, output: value }, "\n", extra);
+  const item = (kind: string, value: any) => row("event_msg", { type: kind, thread_id: a, turn_id: "turn", started_at_ms: 0, completed_at_ms: 0, item: value });
+  const failed = { content: [{ type: "text", text: "protocol error" }], isError: true };
+  const deep = (() => { let value: any = {}; for (let i = 0; i < 130; i++) value = [value]; return value; })();
+  const usage = { input_tokens: 1, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0, total_tokens: 2 };
+  const rows = [
+    meta(a),
+    output("custom_tool_call_output", "stdout ".repeat(200), { ordinal: 7 }),
+    output("function_call_output", [{ type: "input_text", text: "result ".repeat(200) }]),
+    item("item_completed", { type: "CommandExecution", id: "exec-1", command: ["echo", "hi"], cwd: "file:///tmp", parsed_cmd: [], source: "agent", status: "completed", aggregated_output: "line\n".repeat(200) }),
+    item("item_completed", { type: "McpToolCall", id: "mcp-1", server: "srv", tool: "js", arguments: {}, status: "completed", result: { content: [{ type: "text", text: "x".repeat(500) }], isError: false } }),
+    item("item_started", { type: "CommandExecution", id: "exec-2", command: ["echo"], cwd: "file:///tmp", parsed_cmd: [], source: "agent", status: "in_progress", aggregated_output: "NO" }),
+    item("item_completed", { type: "FunctionCallOutput", id: "out-1", name: "exec", output: "tool ".repeat(200) }),
+    item("item_completed", { type: "McpToolCall", id: "mcp-2", server: "srv", tool: "js", arguments: {}, status: "failed", result: failed }),
+    item("item_completed", { type: "McpToolCall", id: "mcp-3", server: "srv", tool: "js", arguments: {}, status: "completed", result: { content: "invalid" } }),
+    item("item_completed", { type: "DynamicToolCall", id: "dyn-1", tool: "lookup", arguments: {}, status: "completed", content_items: [{ type: "input_text", text: "dyn ".repeat(100) }] }),
+    item("item_completed", { type: "McpToolCall", id: "mcp-4", server: "srv", tool: "js", arguments: {}, status: "completed", result: { content: [{ arbitrary: true }], isError: false, _meta: "x" } }),
+    item("item_completed", { type: "McpToolCall", id: "mcp-5", server: "srv", tool: "js", arguments: {}, status: "completed", result: { content: [deep] } }),
+    output("function_call_output", [{ type: "input_text", text: 42 }]),
+    item("item_completed", { type: "FutureTool", id: "future", aggregated_output: "keep me" }),
+    row("token_usage_record", { thread_id: a, turn_id: "turn", session_id: a, root_turn_id: "root", response_id: "response", usage, turn_token_usage: usage, thread_token_usage: usage }),
+    compact("current"),
+  ];
+  const f = fixture(a, rows), checkpoint = rows.at(-1)!;
+  const result = await pruneSnapshotReasoning(f.directory), after = readFileSync(f.file), parsed = records(f.file);
+  expect(result).toMatchObject({ files: 1, records: 8 });
+  expect(result.bytesRemoved).toBeGreaterThan(1000);
+  expect(sizes(after)).toEqual(sizes(f.before));
+  expect(after.subarray(-Buffer.byteLength(checkpoint))).toEqual(Buffer.from(checkpoint));
+  expect(parsed[1].payload.output).toBe("");
+  expect(parsed[1].ordinal).toBe(7);
+  expect(parsed[2].payload.output).toEqual([]);
+  expect(parsed[3].payload.item.aggregated_output).toBeNull();
+  expect(parsed[4].payload.item.result).toBeNull();
+  expect(parsed[5].payload.item.aggregated_output).toBe("");
+  expect(parsed[6].payload.item.output).toBe("");
+  expect(parsed[7].payload.item.result).toEqual(failed);
+  expect(parsed[8].payload.item.result).toEqual({ content: "invalid" });
+  expect(parsed[9].payload.item.content_items).toEqual([]);
+  expect(parsed[10].payload.item.result).toBeNull();
+  expect(parsed[11].payload.item.result).toEqual({ content: [deep] });
+  expect(parsed[12].payload.output).toEqual([{ type: "input_text", text: 42 }]);
+  expect(parsed[13].payload.item.aggregated_output).toBe("keep me");
+  expect(parsed[14]).toEqual(JSON.parse(rows[14]));
+  expect(await pruneSnapshotReasoning(f.directory)).toEqual({ files: 0, records: 0, bytesRemoved: 0 });
+  expect(readFileSync(f.file)).toEqual(after);
+});
+
+test("clears tool output inside superseded checkpoints while leaving the live one intact", async () => {
+  const historic = { type: "function_call_output", call_id: "old", output: "old ".repeat(500) };
+  const invalid = { type: "function_call_output", call_id: "bad", output: [{ type: "input_text", text: 42 }] };
+  const current = { type: "custom_tool_call_output", call_id: "live", output: [{ type: "input_text", text: "live" }] };
+  const oldCheckpoint = compact("old", { replacement_history: [message, historic, invalid] });
+  const liveCheckpoint = compact("live", { replacement_history: [message, current] });
+  const f = fixture(a, [meta(a), oldCheckpoint, row("response_item", message), liveCheckpoint]);
+  expect(await pruneSnapshotReasoning(f.directory)).toMatchObject({ files: 1, records: 1 });
+  const parsed = records(f.file), after = readFileSync(f.file);
+  expect(parsed[1].payload.replacement_history[1].output).toBe("");
+  expect(parsed[1].payload.replacement_history[2].output).toEqual([{ type: "input_text", text: 42 }]);
+  expect(parsed[1].payload.guardian_history[0].summary).toEqual([]);
+  expect(parsed[3].payload.replacement_history[1].output).toEqual([{ type: "input_text", text: "live" }]);
+  expect(sizes(after)).toEqual(sizes(f.before));
+  expect(after.subarray(-Buffer.byteLength(liveCheckpoint))).toEqual(Buffer.from(liveCheckpoint));
 });
 
 test("an early fork preserves its parent's earlier checkpoint and suffix, across inherited parents", async () => {
