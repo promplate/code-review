@@ -92,6 +92,7 @@ runs:
       shell: bash
       env:
         ENCRYPT_SNAPSHOTS: ${{ inputs.encrypt-snapshots }}
+        GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: |
         encryption=$(printf '%s' "$ENCRYPT_SNAPSHOTS" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
         case "$encryption" in
@@ -99,6 +100,7 @@ runs:
           false) ;;
           *) echo "::error::encrypt-snapshots must be true or false"; exit 1 ;;
         esac
+        bash "$GITHUB_ACTION_PATH/scripts/require-private-session-repo.sh"
 
     - name: Resolve the review target
       if: steps.app-token.outputs.skip != 'true'
@@ -199,6 +201,8 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ inputs.session-ref-prefix }}
+        SESSION_REF_REMOTE: ''
+        SESSION_REF_TOKEN: ''
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" find "$SESSION_KEY"
 
@@ -208,6 +212,8 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ inputs.session-ref-prefix }}
+        SESSION_REF_REMOTE: ''
+        SESSION_REF_TOKEN: ''
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" restore "$SESSION_KEY" "$CODEX_HOME"
 
@@ -385,6 +391,8 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ inputs.session-ref-prefix }}
+        SESSION_REF_REMOTE: ''
+        SESSION_REF_TOKEN: ''
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         FORK_KEY: ${{ steps.check.outputs.fork-key }}
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" find "$FORK_KEY"
@@ -396,6 +404,8 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ inputs.session-ref-prefix }}
+        SESSION_REF_REMOTE: ''
+        SESSION_REF_TOKEN: ''
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         FORK_KEY: ${{ steps.check.outputs.fork-key }}
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" restore "$FORK_KEY" "$CODEX_HOME/fork"
@@ -680,9 +690,13 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ inputs.session-ref-prefix }}
+        SESSION_REF_REMOTE: ''
+        SESSION_REF_TOKEN: ''
         SESSION_REF_BASE: ${{ steps.restore-session-ref.outputs.commit }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
-      run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" save "$SESSION_KEY"
+      run: |
+        bash "$GITHUB_ACTION_PATH/scripts/require-private-session-repo.sh" &&
+          bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" save "$SESSION_KEY"
 
     - name: Save codex session
       id: save-session
