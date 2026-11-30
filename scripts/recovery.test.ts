@@ -683,8 +683,8 @@ test("a check run that took the verdict keeps it when its reply is lost", () => 
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
-  *'/check-runs/10 -X PATCH'*) printf 'Patch "https://api.github.com/repos/owner/repo/check-runs/10": EOF\\n' >&2; exit 1 ;;
-  *'/check-runs/10 --jq'*) printf '${landed}\\n' ;;
+  *'/check-runs/10 -X PATCH'*) jq -c . >> "$RUNNER_TEMP/patches.jsonl"; printf 'Patch "https://api.github.com/repos/owner/repo/check-runs/10": EOF\\n' >&2; exit 1 ;;
+  *'/check-runs/10 --jq'*) printf '%s\\n' '{"status":"${landed ? "completed" : "in_progress"}"}' | jq -r "$4" ;;
   *) exit 1 ;;
 esac
 `);
@@ -692,7 +692,9 @@ esac
     const result = run("Publish check run", setup, { GH_TOKEN: "" });
     // A lost reply never resends: GitHub appends the annotations a second patch carries.
     expect(result.exitCode).toBe(landed ? 0 : 1);
-    expect(result.stdout.toString()).not.toContain("a.ts");
+    const patches = readFileSync(join(setup.dir, "patches.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(patches).toHaveLength(1);
+    expect(patches[0].output.annotations).toEqual([{ path: "a.ts", start_line: 1, end_line: 1, annotation_level: "warning", message: "Check this" }]);
   }
 });
 
