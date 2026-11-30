@@ -1,0 +1,184 @@
+import { afterEach, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const root = resolve(import.meta.dir, "..");
+const homes: string[] = [];
+const skipStep = Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")).runs.steps
+  .find((step: any) => step.name === "Skip pushes reviewed PRs already cover").run
+  .replaceAll("${{ github.repository }}", "owner/repo");
+
+const review = (state: string, commit_id: string, login = "reviewer[bot]") => ({ state, commit_id, user: { login } });
+
+function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), "covered-push-"));
+  homes.push(dir);
+  const repo = join(dir, "repo"), bin = join(dir, "bin");
+  mkdirSync(repo);
+  mkdirSync(bin);
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.com",
+      "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return result.stdout.toString().trim();
+  };
+  const commit = (source: string, message: string) => {
+    writeFileSync(join(repo, "app.py"), source);
+    git("add", "app.py");
+    git("commit", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q");
+  const base = commit("safe = True\n", "base");
+  const blocker = commit("safe=False\n", "introduce blocker");
+  const tip = commit("safe = False\n", "format only");
+  git("checkout", "-q", "--detach", base);
+  git("merge", "--squash", tip);
+  git("commit", "-qm", "squash");
+  const head = git("rev-parse", "HEAD"), tree = git("rev-parse", "HEAD^{tree}");
+  const write = (name: string, value: unknown) => writeFileSync(join(dir, `${name}.json`), JSON.stringify(value));
+  const reviews = (pages: ReturnType<typeof review>[][]) => {
+    let id = 0;
+    write("reviews", pages.map(page => page.map(entry => ({ id: ++id, ...entry }))));
+  };
+  write("pulls", [[{ number: 7, merged_at: "2026-11-28T20:00:00Z", head: { sha: tip } }]]);
+  write("commit", { tree: { sha: tree } });
+  // This is a commit-level verdict: the formatter introduced no blocker, but the tree still contains one.
+  write("checks", { check_runs: [{ status: "completed", conclusion: "success", app: { slug: "reviewer" } }] });
+  reviews([[review("CHANGES_REQUESTED", tip)]]);
+  writeFileSync(join(dir, "requests"), "");
+  writeFileSync(join(dir, "github-env"), "");
+  writeFileSync(join(bin, "gh"), `#!/bin/bash
+echo "$*" >> "$RUNNER_TEMP/requests"
+case "$2" in
+  repos/owner/repo/commits/*/pulls*) kind=pulls ;;
+  repos/owner/repo/git/commits/*) kind=commit ;;
+  repos/owner/repo/pulls/7/reviews*)
+    [[ " $* " == *" --paginate "* && " $* " == *" --slurp "* ]] || exit 1
+    kind=reviews ;;
+  repos/owner/repo/commits/*/check-runs*) kind=checks ;;
+  repos/owner/repo/check-runs)
+    printf '%s\\n' "$@" > "$RUNNER_TEMP/published-check"
+    echo '{"id":10}'
+    exit 0 ;;
+  *) exit 1 ;;
+esac
+if [[ "$kind" == pulls && " $* " != *" --slurp "* ]]; then
+  jq '.[0]' "$RUNNER_TEMP/$kind.json"
+else
+  cat "$RUNNER_TEMP/$kind.json"
+fi
+# A later page can fail after gh has already printed an older approval.
+[ "$FAIL_API" != "$kind" ]
+`);
+  chmodSync(join(bin, "gh"), 0o755);
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir, CODEX_HOME: join(dir, "session"),
+    GITHUB_ACTION_PATH: root, GITHUB_REPOSITORY: "owner/repo", BOT_LOGIN: "reviewer[bot]",
+    GITHUB_ENV: join(dir, "github-env"), BEFORE: base, HEAD_SHA: head, FAIL_API: "" };
+  const run = (from = base, to = head, extra: Record<string, string> = {}) => Bun.spawnSync(
+    ["bash", join(root, "scripts/covered-push.sh"), from, to], { cwd: repo, env: { ...env, ...extra }, timeout: 3000 });
+  const action = () => Bun.spawnSync(["bash", "-eo", "pipefail", "-c", skipStep], { cwd: repo, env, timeout: 3000 });
+  return { dir, base, blocker, tip, head, tree, git, write, reviews, run, action };
+}
+
+afterEach(() => { for (const dir of homes.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+test("a squash preserves the whole PR's blocker despite the formatter's successful check", () => {
+  const setup = fixture();
+  expect(setup.head).not.toBe(setup.tip);
+  expect(setup.git("rev-parse", `${setup.tip}^{tree}`)).toBe(setup.tree);
+  const result = setup.run();
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toBe(`failure ${setup.tip}\n`);
+  const requests = readFileSync(join(setup.dir, "requests"), "utf8");
+  expect(requests).not.toContain("/check-runs?");
+  expect(requests.trim().split("\n")).toHaveLength(3);
+});
+
+test("a merged PR on a later association page can still cover the push", () => {
+  const setup = fixture();
+  setup.write("pulls", [
+    [{ number: 6, merged_at: null, head: { sha: setup.tip } }],
+    [{ number: 7, merged_at: "2026-11-28T20:00:00Z", head: { sha: setup.tip } }],
+  ]);
+  setup.reviews([[review("APPROVED", setup.tip)]]);
+  const result = setup.run();
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toBe(`success ${setup.tip}\n`);
+});
+
+test.each(["APPROVED", "CHANGES_REQUESTED"])("a paginated %s on the exact PR head safely reuses its tree verdict", state => {
+  const setup = fixture();
+  setup.reviews([
+    [review(state === "APPROVED" ? "CHANGES_REQUESTED" : "APPROVED", setup.tip)],
+    [review(state, setup.tip), review("COMMENTED", setup.tip), review("APPROVED", setup.tip, "another-bot[bot]")],
+  ]);
+  const result = setup.run();
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toBe(`${state === "APPROVED" ? "success" : "failure"} ${setup.tip}\n`);
+});
+
+test.each([
+  "missing", "comment only", "other reviewer", "old head", "dismissed", "pending", "later review of another head", "missing bot",
+])("%s provides no full-tree verdict even with a successful commit check", scenario => {
+  const setup = fixture();
+  let pages: ReturnType<typeof review>[][];
+  switch (scenario) {
+    case "missing": pages = [[]]; break;
+    case "comment only": pages = [[review("COMMENTED", setup.tip)]]; break;
+    case "other reviewer": pages = [[review("APPROVED", setup.tip, "another-bot[bot]")]]; break;
+    case "old head": pages = [[review("APPROVED", setup.blocker)]]; break;
+    case "dismissed": pages = [[review("APPROVED", setup.tip)], [review("DISMISSED", setup.tip)]]; break;
+    case "pending": pages = [[review("APPROVED", setup.tip)], [review("PENDING", setup.tip)]]; break;
+    case "later review of another head": pages = [[review("APPROVED", setup.tip)], [review("CHANGES_REQUESTED", setup.blocker)]]; break;
+    default: pages = [[review("APPROVED", setup.tip)]];
+  }
+  setup.reviews(pages);
+  const result = setup.run(setup.base, setup.head, scenario === "missing bot" ? { BOT_LOGIN: "" } : {});
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toBe("");
+  if (scenario === "missing bot") expect(readFileSync(join(setup.dir, "requests"), "utf8")).toBe("");
+});
+
+test.each(["unmerged", "different tree", "empty base", "unknown base", "rewind"])("%s cannot reuse a PR verdict", scenario => {
+  const setup = fixture();
+  setup.reviews([[review("APPROVED", setup.tip)]]);
+  if (scenario === "unmerged") setup.write("pulls", [[{ number: 7, merged_at: null, head: { sha: setup.tip } }]]);
+  if (scenario === "different tree") setup.write("commit", { tree: { sha: setup.git("rev-parse", `${setup.base}^{tree}`) } });
+  const from = scenario === "empty base" ? "" : scenario === "unknown base" ? "0".repeat(40) : scenario === "rewind" ? setup.head : setup.base;
+  const result = setup.run(from, scenario === "rewind" ? setup.base : setup.head);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toBe("");
+});
+
+test.each(["pulls", "commit", "reviews"])("a failed %s read cannot reuse a partial response", kind => {
+  const setup = fixture();
+  setup.reviews([[review("APPROVED", setup.tip)]]);
+  const result = setup.run(setup.base, setup.head, { FAIL_API: kind });
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toBe("");
+});
+
+test("malformed review data falls back to normal push review", () => {
+  const setup = fixture();
+  writeFileSync(join(setup.dir, "reviews.json"), "[");
+  const result = setup.run();
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toBe("");
+});
+
+test.each([false, true])("the push step records a skip only with a full-tree verdict (covered: %s)", covered => {
+  const setup = fixture();
+  if (!covered) setup.reviews([[]]);
+  expect(setup.action().exitCode).toBe(0);
+  const published = join(setup.dir, "published-check"), history = join(setup.dir, "session/check-runs.jsonl");
+  expect(existsSync(published)).toBe(covered);
+  expect(existsSync(history)).toBe(covered);
+  expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toBe(covered ? "SKIP=true\nRECORDED_SKIP=true\n" : "");
+  if (covered) {
+    expect(readFileSync(published, "utf8")).toContain("conclusion=failure\n");
+    expect(readFileSync(published, "utf8")).toContain(`head_sha=${setup.head}\n`);
+    expect(JSON.parse(readFileSync(history, "utf8"))).toEqual({ sha: setup.head, id: "" });
+  }
+});

@@ -348,7 +348,7 @@ runs:
         BEFORE: ${{ github.event.before }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: |
-        # A squash or rebase merge lands the reviewed PR head's own tree, so a matching tree means the push brings nothing new.
+        # A matching merged PR tree can reuse its head-bound PR verdict; the tip's commit check alone cannot cover it.
         base=$BEFORE
         [ ! -f "$CODEX_HOME/check-runs.jsonl" ] || base=$(jq -rs 'map(.sha) | last // env.BEFORE' "$CODEX_HOME/check-runs.jsonl" 2>/dev/null) || base=$BEFORE
         verdict=$(bash "$GITHUB_ACTION_PATH/scripts/covered-push.sh" "$base" "$HEAD_SHA") || exit 0
