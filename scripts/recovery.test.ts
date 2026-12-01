@@ -38,10 +38,10 @@ function executable(dir: string, name: string, source: string) {
   chmodSync(join(dir, name), 0o755);
 }
 
-function run(name: string, setup: ReturnType<typeof fixture>, extraEnv: Record<string, string> = {}, cwd = root) {
+function run(name: string, setup: ReturnType<typeof fixture>, extraEnv: Record<string, string> = {}, cwd = root, timeout = 3000) {
   const script = step(name).run.replaceAll("${{ github.repository }}", "owner/repo").replaceAll("${{ runner.temp }}", setup.dir)
     .replaceAll("${{ github.event.repository.default_branch }}", "main").replaceAll("${{ steps.check.outputs.id }}", "10").replaceAll("${{ github.token }}", "token").replace(/\$\{\{[^}]+\}\}/g, "");
-  return Bun.spawnSync(["bash", "-eo", "pipefail", "-c", script], { env: { ...setup.env, ...extraEnv }, cwd, timeout: 3000 });
+  return Bun.spawnSync(["bash", "-eo", "pipefail", "-c", script], { env: { ...setup.env, ...extraEnv }, cwd, timeout });
 }
 
 // A checkout of the change under review, so the step can tell a file this branch adds from a path nothing has.
@@ -777,6 +777,45 @@ esac
     expect(published.conclusion).toBe("success");
     expect(published.output.title).toBe("Innocent commit");
   }
+});
+
+test("a lost reply to the check-run create adopts the check it made", () => {
+  const setup = fixture();
+  executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'check-runs&filter=latest'* | *'check-runs?check_name=code-review&filter=latest'*) printf '%s\\n' '{"check_runs":[{"id":42,"status":"in_progress","details_url":"details"}]}' | jq -r "$4" ;;
+  *'/commits/'*'check-runs'*) printf '%s\\n' '{"check_runs":[]}' | jq -r "$4" ;;
+  *'/check-runs -f name=code-review'*) printf 'Post "https://api.github.com/repos/owner/repo/check-runs": EOF\\n' >&2; exit 1 ;;
+  *) exit 1 ;;
+esac
+`);
+  const result = run("Open check run", setup, { DETAILS_URL: "details" });
+  // The create never reported an id, but the listing found the check it made, so no second one is opened.
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toContain("CHECK_ID=42");
+  expect(existsSync(join(setup.dir, "creates"))).toBe(false);
+});
+
+test("a create the head never lists is the only one made", () => {
+  const setup = fixture();
+  executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'filter=latest'*) : ;;
+  *'/commits/'*'check-runs'*) : ;;
+  *'/check-runs -f name=code-review'*)
+    attempts=$(( $(cat "$RUNNER_TEMP/creates" 2>/dev/null || echo 0) + 1 )); echo "$attempts" > "$RUNNER_TEMP/creates"
+    [ "$attempts" -gt 1 ] || { printf 'Post "https://api.github.com/repos/owner/repo/check-runs": EOF\\n' >&2; exit 1; }
+    printf '43\\n' ;;
+  *) exit 1 ;;
+esac
+`);
+  const result = run("Open check run", setup, { DETAILS_URL: "details" }, root, 120000);
+  // A hundred listings found nothing, so the create really did not land and the retry is the first check.
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toContain("CHECK_ID=43");
+  expect(readFileSync(join(setup.dir, "creates"), "utf8").trim()).toBe("2");
 });
 
 test("a check run that took the verdict keeps it when its reply is lost", () => {
