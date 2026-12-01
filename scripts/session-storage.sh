@@ -30,6 +30,8 @@ if [ "$type" = git-refs ]; then
     ''|refs|refs/*|heads|heads/*|tags|tags/*|*'{'*|*'}'*) echo "::error::git-refs requires a plain ref prefix such as agent-sessions" >&2; exit 1 ;;
   esac
   git check-ref-format "refs/$prefix/snapshot" || { echo "::error::Invalid git-refs prefix: $prefix" >&2; exit 1; }
+fi
+if [ "$type" != workflow-artifacts ]; then
   bash "$(dirname "$0")/require-private-session-repo.sh"
 fi
 case "$key_prefix" in
