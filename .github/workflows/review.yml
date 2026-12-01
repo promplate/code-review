@@ -20,9 +20,13 @@ on:
         type: string
         default: ""
       session-data-storage:
-        description: JSON object choosing where session snapshots live; default keeps Actions artifacts, `git-refs` uses `refs/<prefix>/<hash>`, `github-actions-cache` uses the repository cache.
+        description: "Where session snapshots live: `workflow-artifacts` (default), `git-refs`, or `github-actions-cache`."
         type: string
-        default: '{"type":"workflow-artifacts"}'
+        default: workflow-artifacts
+      session-data-storage-prefix:
+        description: "Optional prefix for the selected backend; defaults are `agent-session`, `agent-sessions`, and `code-review`."
+        type: string
+        default: ""
       broker:
         description: Service that exchanges the job's OIDC token for an installation token of the App and relays webhooks.
         type: string
@@ -99,6 +103,7 @@ jobs:
           service-tier: ${{ inputs.service-tier }}
           session-key: ${{ inputs.session-key }}
           session-data-storage: ${{ inputs.session-data-storage }}
+          session-data-storage-prefix: ${{ inputs.session-data-storage-prefix }}
           broker: ${{ inputs.broker }}
           encrypt-snapshots: ${{ inputs.encrypt-snapshots }}
           shared-uv-cache: ${{ inputs.shared-uv-cache }}

@@ -37,10 +37,14 @@ inputs:
     description: Codex session this review continues; one per PR, or per branch for pushes, by default.
   session-data-storage:
     description: >-
-      JSON object choosing where session snapshots live. `{"type":"workflow-artifacts"}` (default) keeps Actions artifacts;
-      `{"type":"git-refs","prefix":"agent-sessions"}` appends them to custom git refs;
-      `{"type":"github-actions-cache","key-prefix":"code-review"}` uses the per-repository Actions cache.
-    default: '{"type":"workflow-artifacts"}'
+      Where session snapshots live: `workflow-artifacts` (default) keeps Actions artifacts,
+      `git-refs` appends them to `refs/<prefix>/<hash>`, and `github-actions-cache` uses the per-repository Actions cache.
+    default: workflow-artifacts
+  session-data-storage-prefix:
+    description: >-
+      Optional prefix for the selected backend. Defaults are `agent-session` for artifacts, `agent-sessions` for git refs,
+      and `code-review` for the Actions cache. See the README for each backend's naming and validation rules.
+    default: ""
   service-tier:
     description: Provider service tier for reviews, such as `ultrafast` where the model advertises it; `default` or empty sends none.
   setup:
@@ -96,6 +100,7 @@ runs:
       shell: bash
       env:
         SESSION_DATA_STORAGE: ${{ inputs.session-data-storage }}
+        SESSION_DATA_STORAGE_PREFIX: ${{ inputs.session-data-storage-prefix }}
         ENCRYPT_SNAPSHOTS: ${{ inputs.encrypt-snapshots }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/session-storage.sh"

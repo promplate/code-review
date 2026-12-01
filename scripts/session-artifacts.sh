@@ -5,8 +5,8 @@ retry() { bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "$@" </dev/null; }
 endpoint="repos/$GITHUB_REPOSITORY/actions/artifacts"
 # An exact-name query works across refs and keeps unrelated workflow artifacts out of the lookup.
 key=$(printf '%s\0%s' "$MODEL_NAME" "$1" | sha256sum | cut -d ' ' -f1)
-prefix=${SESSION_ARTIFACT_PREFIX:-agent-session-}
-name=${prefix}${key}
+prefix=${SESSION_ARTIFACT_PREFIX:-agent-session}
+name=${prefix}-${key}
 lookup() {
   local artifacts
   artifacts=$(
@@ -21,7 +21,7 @@ lookup() {
 # A listing failure must fail the step: every later step reads the snapshot this one reports.
 snapshots=$(lookup "$name") || exit 1
 # Sessions saved before the rename still hold running conversations; the next save moves them to the new name.
-if [ "$snapshots" = "[]" ] && [ "$prefix" = "agent-session-" ]; then snapshots=$(lookup "code-review-session-$key") || exit 1; fi
+if [ "$snapshots" = "[]" ] && [ "$prefix" = "agent-session" ]; then snapshots=$(lookup "code-review-session-$key") || exit 1; fi
 if [ -n "${2:-}" ]; then
   # The successor must be visible to the same lookup used for restore before either slot is pruned.
   jq -c --argjson saved "$2" '

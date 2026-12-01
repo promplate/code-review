@@ -255,7 +255,7 @@ save() {
         export_tree "$work/repo" "$work/base-encrypted"
         base=("$work/base-encrypted")
       fi
-      crypt_tree seal "$tree" "$work/sealed" "$(key_hash "$key")" "${base[@]}"
+      crypt_tree seal "$tree" "$work/sealed" "$(key_hash "$key")" ${base[@]+"${base[@]}"}
       tree=$work/sealed; sealed=true
     fi
     cp -R "$tree"/. "$work/repo"/

@@ -27,60 +27,63 @@ printf '%s\\n' "$SESSION_TEST_VISIBILITY"
 }
 
 test("defaults to workflow artifacts", () => {
-  const { result, output } = run("");
+  const { result, output, visibilityQueried } = run("");
   expect(result.status).toBe(0);
   expect(output()).toContain("type=workflow-artifacts");
-  expect(output()).toContain("prefix=agent-session-");
+  expect(output()).toContain("prefix=agent-session\n");
+  expect(output()).toContain("artifact_prefix=agent-session\n");
   expect(output()).toContain("key_prefix=code-review");
   expect(output()).toContain("encryption=false\n");
+  expect(visibilityQueried()).toBe(false);
 });
 
 test("accepts git refs with a configurable prefix", () => {
-  const { result, output } = run('{"type":"git-refs","prefix":"sessions"}');
+  const { result, output } = run("git-refs", { SESSION_DATA_STORAGE_PREFIX: "sessions" });
   expect(result.status).toBe(0);
   expect(output()).toContain("type=git-refs");
   expect(output()).toContain("prefix=sessions");
-  expect(output()).toContain("artifact_prefix=agent-session-");
+  expect(output()).toContain("artifact_prefix=agent-session\n");
   expect(output()).toContain("key_prefix=code-review");
 });
 
 test("accepts the Actions cache with a key prefix", () => {
-  const { result, output } = run('{"type":"github-actions-cache","key-prefix":"probe"}');
+  const { result, output } = run("github-actions-cache", { SESSION_DATA_STORAGE_PREFIX: "probe" });
   expect(result.status).toBe(0);
   expect(output()).toContain("type=github-actions-cache");
   expect(output()).toContain("key_prefix=probe");
-  expect(output()).toContain("artifact_prefix=agent-session-");
+  expect(output()).toContain("prefix=probe");
+  expect(output()).toContain("artifact_prefix=agent-session\n");
 });
 
 test("accepts a custom artifact prefix", () => {
-  const { result, output } = run('{"type":"workflow-artifacts","prefix":"probe-"}');
+  const { result, output } = run("workflow-artifacts", { SESSION_DATA_STORAGE_PREFIX: "probe" });
   expect(result.status).toBe(0);
   expect(output()).toContain("type=workflow-artifacts");
-  expect(output()).toContain("artifact_prefix=probe-");
+  expect(output()).toContain("artifact_prefix=probe");
   expect(output()).toContain("key_prefix=code-review");
 });
 
-test("rejects unknown types, invalid JSON and encryption in the Actions cache", () => {
-  expect(run('{"type":"nope"}').result.status).not.toBe(0);
-  expect(run("{").result.status).not.toBe(0);
-  expect(run('{"type":"github-actions-cache"}', { ENCRYPT_SNAPSHOTS: "true" }).result.status).not.toBe(0);
-  expect(run('{"type":"workflow-artifacts","prefix":"bad/prefix"}').result.status).not.toBe(0);
+test("rejects unknown types, invalid prefixes and encryption in the Actions cache", () => {
+  expect(run("nope").result.status).not.toBe(0);
+  expect(run("workflow-artifacts", { SESSION_DATA_STORAGE_PREFIX: "bad/prefix" }).result.status).not.toBe(0);
+  expect(run("git-refs", { SESSION_DATA_STORAGE_PREFIX: "heads/hidden" }).result.status).not.toBe(0);
+  expect(run("github-actions-cache", { ENCRYPT_SNAPSHOTS: "true" }).result.status).not.toBe(0);
 });
 
 test("the storage selector accepts the same encryption flags as the snapshot writer", () => {
   for (const type of ["workflow-artifacts", "git-refs"]) {
-    const normalized = run(JSON.stringify({ type }), { ENCRYPT_SNAPSHOTS: " TrUe\t" });
+    const normalized = run(type, { ENCRYPT_SNAPSHOTS: " TrUe\t" });
     expect(normalized.result.status).toBe(0);
     expect(normalized.output()).toContain("encryption=true\n");
-    expect(run(JSON.stringify({ type }), { ENCRYPT_SNAPSHOTS: "\n FaLsE\t" }).output()).toContain("encryption=false\n");
+    expect(run(type, { ENCRYPT_SNAPSHOTS: "\n FaLsE\t" }).output()).toContain("encryption=false\n");
     for (const flag of ["", "f alse", "t\nrue"]) {
-      expect(run(JSON.stringify({ type }), { ENCRYPT_SNAPSHOTS: flag }).result.status).not.toBe(0);
+      expect(run(type, { ENCRYPT_SNAPSHOTS: flag }).result.status).not.toBe(0);
     }
   }
 });
 
 test("encrypted Git snapshots allow public repositories without requiring private visibility", () => {
-  const selected = run('{"type":"git-refs"}', {
+  const selected = run("git-refs", {
     ENCRYPT_SNAPSHOTS: " TrUe\t", SESSION_TEST_VISIBILITY: "public", SESSION_TEST_VISIBILITY_FAILURE: "true",
   });
   expect(selected.result.status).toBe(0);
@@ -90,7 +93,7 @@ test("encrypted Git snapshots allow public repositories without requiring privat
 
 test.each(["git-refs", "github-actions-cache"])("%s still requires verified private visibility for plaintext", (type) => {
   for (const extra of [{ SESSION_TEST_VISIBILITY: "public" }, { SESSION_TEST_VISIBILITY: "internal" }, { SESSION_TEST_VISIBILITY_FAILURE: "true" }]) {
-    const selected = run(JSON.stringify({ type }), { ENCRYPT_SNAPSHOTS: " FaLsE\n", ...extra });
+    const selected = run(type, { ENCRYPT_SNAPSHOTS: " FaLsE\n", ...extra });
     expect(selected.result.status).not.toBe(0);
     expect(selected.visibilityQueried()).toBe(true);
     expect(selected.output).toThrow();
@@ -99,16 +102,13 @@ test.each(["git-refs", "github-actions-cache"])("%s still requires verified priv
 
 test("artifact storage keeps its existing public repository support", () => {
   for (const encryption of ["true", "false"]) {
-    const selected = run("{}", { ENCRYPT_SNAPSHOTS: encryption, SESSION_TEST_VISIBILITY: "public" });
+    const selected = run("workflow-artifacts", { ENCRYPT_SNAPSHOTS: encryption, SESSION_TEST_VISIBILITY: "public" });
     expect(selected.result.status).toBe(0);
     expect(selected.visibilityQueried()).toBe(false);
   }
 });
 
 test("storage options fit individual Actions output records", () => {
-  for (const options of [{ prefix: ["one", "two"] }, { "key-prefix": "first\nsecond" }, { type: false }]) {
-    const parsed = run(JSON.stringify(options));
-    expect(parsed.result.status).not.toBe(0);
-    expect(parsed.output).toThrow();
-  }
+  expect(run("bad\ntype").result.status).not.toBe(0);
+  expect(run("workflow-artifacts", { SESSION_DATA_STORAGE_PREFIX: "first\nsecond" }).result.status).not.toBe(0);
 });

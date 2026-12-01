@@ -1,37 +1,29 @@
 #!/usr/bin/env bash
-# Parse the session-data-storage object and expose the backend this run uses.
+# Resolve where session snapshots live and expose the backend this run uses.
 set -euo pipefail
 
-raw=${SESSION_DATA_STORAGE:-}
-[ -n "$raw" ] || raw='{"type":"workflow-artifacts"}'
-command -v jq >/dev/null || { echo "::error::jq is required"; exit 1; }
-# Step outputs are line-oriented. Validate the JSON strings before the shell reads them.
-jq -se 'length == 1 and (.[0] | type == "object" and
-  all(.type, .prefix, .["key-prefix"]; . == null or (type == "string" and all(explode[]; . >= 32 and . != 127))))' \
-  <<<"$raw" >/dev/null || { echo "::error::session-data-storage must be one JSON object with single-line string options" >&2; exit 1; }
-
-type=$(jq -r '.type // "workflow-artifacts"' <<<"$raw")
+type=${SESSION_DATA_STORAGE:-workflow-artifacts}
 case "$type" in
   workflow-artifacts|git-refs|github-actions-cache) ;;
-  *) echo "::error::Unknown session-data-storage type: $type" >&2; exit 1 ;;
+  *) echo "::error::Unknown session-data-storage: $type" >&2; exit 1 ;;
 esac
-default_prefix() {
-  case "$type" in
-    workflow-artifacts) printf 'agent-session-' ;;
-    git-refs) printf 'agent-sessions' ;;
-    *) printf 'code-review' ;;
-  esac
-}
-prefix=$(jq -r --arg default "$(default_prefix)" 'if .prefix != null then .prefix elif ."key-prefix" != null then ."key-prefix" else $default end' <<<"$raw")
+prefix=${SESSION_DATA_STORAGE_PREFIX:-}
+[ -n "$prefix" ] || case "$type" in
+  workflow-artifacts) prefix=agent-session ;;
+  git-refs) prefix=agent-sessions ;;
+  *) prefix=code-review ;;
+esac
 # Fallback lookups must use the namespace where the previous backend saved the session.
 key_prefix=code-review
-artifact_prefix=agent-session-
+artifact_prefix=agent-session
 case "$type" in
   workflow-artifacts) artifact_prefix=$prefix ;;
   github-actions-cache) key_prefix=$prefix ;;
 esac
 
-encryption=$(jq -nr --arg value "${ENCRYPT_SNAPSHOTS-false}" '$value | gsub("^\\s+|\\s+$"; "") | ascii_downcase')
+encryption=$(printf '%s' "${ENCRYPT_SNAPSHOTS-false}" | tr '[:upper:]' '[:lower:]')
+encryption=${encryption#"${encryption%%[![:space:]]*}"}
+encryption=${encryption%"${encryption##*[![:space:]]}"}
 case "$encryption" in
   true)
     [ "$type" != github-actions-cache ] || { echo "::error::encrypt-snapshots is not supported with github-actions-cache" >&2; exit 1; } ;;
