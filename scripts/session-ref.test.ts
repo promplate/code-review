@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -353,6 +353,16 @@ test("the restored home contains only original files and preserves Unicode, CRLF
   const files = (dir: string): string[] => readdirSync(dir, { recursive: true }).map(String).filter(path => statSync(join(dir, path)).isFile()).sort();
   expect(files(restored)).toEqual(files(f.home));
   for (const path of files(f.home)) expect(readFileSync(join(restored, path))).toEqual(readFileSync(join(f.home, path)));
+});
+
+test.each(["last-thread-id", "sessions/linked.jsonl"])("a symlinked %s is refused instead of publishing its target or vanishing", name => {
+  const f = fixture();
+  const secret = join(f.root, "secret"); writeFileSync(secret, "private material\n");
+  const target = join(f.home, name); rmSync(target, { force: true }); symlinkSync(secret, target);
+  const save = run(["save", "session-1"], f.env);
+  expect(save.status).not.toBe(0);
+  expect(save.stderr).toContain(`Refusing to snapshot a linked or special session file: ${name}`);
+  expect(git(["--git-dir", f.remote, "show-ref", "--verify", f.ref]).status).not.toBe(0);
 });
 
 test("simultaneous writers share cached objects but only one may advance the same session", async () => {
