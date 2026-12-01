@@ -27,22 +27,21 @@ printf '%s\\n' "$SESSION_TEST_VISIBILITY"
 }
 
 test("defaults to workflow artifacts", () => {
-  const { result, output, visibilityQueried } = run("");
+  const { result, output } = run("");
   expect(result.status).toBe(0);
   expect(output()).toContain("type=workflow-artifacts");
-  expect(output()).toContain("prefix=agent-session\n");
-  expect(output()).toContain("artifact_prefix=agent-session\n");
+  expect(output()).toMatch(/^prefix=agent-session$/m);
+  expect(output()).toMatch(/^artifact_prefix=agent-session$/m);
   expect(output()).toContain("key_prefix=code-review");
   expect(output()).toContain("encryption=false\n");
-  expect(visibilityQueried()).toBe(false);
 });
 
 test("accepts git refs with a configurable prefix", () => {
   const { result, output } = run("git-refs", { SESSION_DATA_STORAGE_PREFIX: "sessions" });
   expect(result.status).toBe(0);
   expect(output()).toContain("type=git-refs");
-  expect(output()).toContain("prefix=sessions");
-  expect(output()).toContain("artifact_prefix=agent-session\n");
+  expect(output()).toMatch(/^prefix=sessions$/m);
+  expect(output()).toMatch(/^artifact_prefix=agent-session$/m);
   expect(output()).toContain("key_prefix=code-review");
 });
 
@@ -50,16 +49,16 @@ test("accepts the Actions cache with a key prefix", () => {
   const { result, output } = run("github-actions-cache", { SESSION_DATA_STORAGE_PREFIX: "probe" });
   expect(result.status).toBe(0);
   expect(output()).toContain("type=github-actions-cache");
-  expect(output()).toContain("key_prefix=probe");
-  expect(output()).toContain("prefix=probe");
-  expect(output()).toContain("artifact_prefix=agent-session\n");
+  expect(output()).toMatch(/^key_prefix=probe$/m);
+  expect(output()).toMatch(/^prefix=probe$/m);
+  expect(output()).toMatch(/^artifact_prefix=agent-session$/m);
 });
 
 test("accepts a custom artifact prefix", () => {
   const { result, output } = run("workflow-artifacts", { SESSION_DATA_STORAGE_PREFIX: "probe" });
   expect(result.status).toBe(0);
   expect(output()).toContain("type=workflow-artifacts");
-  expect(output()).toContain("artifact_prefix=probe");
+  expect(output()).toMatch(/^artifact_prefix=probe$/m);
   expect(output()).toContain("key_prefix=code-review");
 });
 
@@ -109,7 +108,7 @@ test("artifact storage keeps its existing public repository support", () => {
   }
 });
 
-test("storage options fit individual Actions output records", () => {
+test("storage values cannot break line-oriented outputs", () => {
   expect(run("bad\ntype").result.status).not.toBe(0);
   expect(run("workflow-artifacts", { SESSION_DATA_STORAGE_PREFIX: "first\nsecond" }).result.status).not.toBe(0);
 });

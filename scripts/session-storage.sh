@@ -8,17 +8,13 @@ case "$type" in
   *) echo "::error::Unknown session-data-storage: $type" >&2; exit 1 ;;
 esac
 prefix=${SESSION_DATA_STORAGE_PREFIX:-}
-[ -n "$prefix" ] || case "$type" in
-  workflow-artifacts) prefix=agent-session ;;
-  git-refs) prefix=agent-sessions ;;
-  *) prefix=code-review ;;
-esac
 # Fallback lookups must use the namespace where the previous backend saved the session.
 key_prefix=code-review
 artifact_prefix=agent-session
 case "$type" in
-  workflow-artifacts) artifact_prefix=$prefix ;;
-  github-actions-cache) key_prefix=$prefix ;;
+  workflow-artifacts) prefix=${prefix:-agent-session}; artifact_prefix=$prefix ;;
+  git-refs) prefix=${prefix:-agent-sessions} ;;
+  *) prefix=${prefix:-code-review}; key_prefix=$prefix ;;
 esac
 
 # Match String.trim() in snapshot.ts independently of the runner's locale.
