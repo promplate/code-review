@@ -11,7 +11,7 @@ if { [ "$REVIEW_HOSTED" = true ] && [ "$current" != "$HEAD_SHA" ]; } || [ "$curr
   exit 0
 fi
 # The review state carries the verdict; its body is optional for approvals. GitHub rejects APPROVE and REQUEST_CHANGES on the App's own PRs.
-REVIEWS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" </dev/null)
+REVIEWS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" --paginate </dev/null | jq -cs 'add // []')
 # The last verdict as a whole, so the state it stands in and the head it judged cannot disagree.
 VERDICT=$(jq -c '[.[] | select(.user.login == env.BOT_LOGIN and .state != "COMMENTED")] | last // {}' <<< "$REVIEWS")
 LAST=$(jq -r '.state // ""' <<< "$VERDICT")
@@ -23,17 +23,17 @@ HUNKS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSI
   --jq '.[] | {(.filename): [.patch // "" | scan("@@ -\\d+(?:,\\d+)? \\+(\\d+)(?:,(\\d+))? @@") | (.[0] | tonumber) as $start | [$start, $start + (.[1] // "1" | tonumber)]]}' </dev/null | jq -cs add)
 # The agent identifies existing discussions by thread ID. Read current state
 # before trusting the reference; legacy verdicts without the field still work.
-THREADS=$(bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null)
-jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUNKS" --argjson threads "$THREADS" \
+bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null > "$RUNNER_TEMP/review-threads.json"
+jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUNKS" --slurpfile threads "$RUNNER_TEMP/review-threads.json" \
   --arg blob "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tree" \
   --argjson verdict "$VERDICT" --arg author "$PR_AUTHOR" --arg last "$LAST" --arg lastComment "$LAST_COMMENT" --arg commit "$current" '
   def in_diff: .line as $line | any($hunks[.path][]?; .[0] <= $line and $line < .[1]);
   def reported: . as $issue |
     if has("thread_id") then
-      ($issue.thread_id != null and any($threads[]; .isResolved == false and .threadId == $issue.thread_id))
+      ($issue.thread_id != null and any($threads[0][]; .isResolved == false and .threadId == $issue.thread_id))
     else
       # Legacy verdicts did not identify discussions explicitly.
-      any($threads[]; .isResolved == false and .firstComment.author == (env.BOT_LOGIN | rtrimstr("[bot]"))
+      any($threads[0][]; .isResolved == false and .firstComment.author == (env.BOT_LOGIN | rtrimstr("[bot]"))
         and .path == $issue.path and .firstComment.body == $issue.message and (.line == null or .line == $issue.line))
     end;
   if $review.conclusion == "failure" then [$review.annotations[] | select(.level == "failure") | select(reported | not)] as $issues
@@ -44,7 +44,10 @@ jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUN
          and ($author == env.BOT_LOGIN or $last == "CHANGES_REQUESTED") then empty
       # Two runs can review one head; a standing change request with nothing new to say is not worth restating.
       elif $last == "CHANGES_REQUESTED" and $inline == 0 and ($issues | length) == 0 and $verdict.commit_id == $commit then empty
-      elif ($issues | length) == 0 and $lastComment != "" and $body == $lastComment then empty
+      # Findings outside the hunks live in the body and have no thread ID to match on the next review.
+      elif $inline == 0 and ($body | test("\\S")) and
+        (if $author == env.BOT_LOGIN then $body == $lastComment
+         else $last == "CHANGES_REQUESTED" and $verdict.commit_id == $commit and $body == $verdict.body end) then empty
       else {
     event: (if $author == env.BOT_LOGIN then "COMMENT" else "REQUEST_CHANGES" end),
     # Restoring a change request still needs a body when every finding already has a thread.

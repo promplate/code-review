@@ -14,16 +14,21 @@ test.each([
 ] as const)("explicit finding reference %j (resolved=%s) only suppresses an existing open discussion", (thread, resolved, expected) => {
   const dir = mkdtempSync(join(tmpdir(),"finding-thread-")); dirs.push(dir);
   writeFileSync(join(dir,"git"), "#!/bin/sh\nprintf 'head\\n'\n");
-  const graph = JSON.stringify({data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[
+  const oldThreads = Array.from({ length: 5 }, (_, i) => ({
+    id: "old-" + i, isResolved: true, path: "a.py", line: 12,
+    comments: { nodes: [{ author: { login: "writer" }, body: "Resolved finding. ".repeat(2000) }] },
+  }));
+  const graph = JSON.stringify({data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[...oldThreads,
     {id:"existing",isResolved:resolved,path:"old.py",line:5,comments:{nodes:[{author:{login:"another-reviewer"},body:"Original wording"}]}}
   ]}}}}});
+  writeFileSync(join(dir, "threads.json"), graph);
   writeFileSync(join(dir,"gh"), [
     "#!/bin/sh",
     'case "$*" in',
     "*'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;",
     "*'/reviews?'*) printf '%s\\n' '[{\"user\":{\"login\":\"reviewer[bot]\"},\"state\":\"CHANGES_REQUESTED\",\"commit_id\":\"head\"}]' ;;",
     "*'/files?'*) printf '%s\\n' '{\"a.py\":[[10,14]]}' ;;",
-    "*'api graphql'*) printf '%s\\n' '" + graph + "' ;;",
+    "*'api graphql'*) cat \"$RUNNER_TEMP/threads.json\" ;;",
     "*'/reviews --input'*) while [ $# -gt 1 ]; do shift; done; cp \"$1\" \"$RUNNER_TEMP/posted.json\" ;;",
     "*) exit 1 ;;",
     "esac",

@@ -80,6 +80,11 @@ export DEFAULT_BRANCH
 export TRIGGER_SENDER="$(jq -r '.sender.login // "unknown"' "$GITHUB_EVENT_PATH")" TRIGGER_TYPE="$(jq -r '.sender.type // "unknown"' "$GITHUB_EVENT_PATH")"
 # The checkout must be exactly the authorized head; a cached worktree cannot silently review another revision.
 [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] || { echo 'Checkout does not match the scheduled head' >&2; exit 1; }
+# Older snapshot checkpoints are still accepted.
+if [ "$(cat "$CODEX_HOME/sessions/.github-published-head" 2>/dev/null || true)" = "$HEAD_SHA" ] && \
+  [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ] && jq -e --arg id "$ACTIVITY_ID" 'index($id)' "$CODEX_HOME/sessions/.github-deliveries.json" >/dev/null; then
+  finish_without_review skipped; exit 0
+fi
 # A published head only consumes repeated pushes or already handled activity.
 # New discussion on the same commit still gets a fresh pass.
 publication="$RUNNER_TEMP/pr-publication.json"
@@ -89,11 +94,6 @@ if [ -s "$publication" ] && jq -e --arg id "$ACTIVITY_ID" '.published and (.deli
   finish_without_review skipped; exit 0
 fi
 if [ -s "$publication" ] && [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$(jq -r '.action // empty' "$GITHUB_EVENT_PATH")" = synchronize ] && jq -e '.published' "$publication" >/dev/null; then
-  finish_without_review skipped; exit 0
-fi
-# Older snapshot checkpoints are still accepted.
-if [ "$(cat "$CODEX_HOME/sessions/.github-published-head" 2>/dev/null || true)" = "$HEAD_SHA" ] && \
-  [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ] && jq -e --arg id "$ACTIVITY_ID" 'index($id)' "$CODEX_HOME/sessions/.github-deliveries.json" >/dev/null; then
   finish_without_review skipped; exit 0
 fi
 step open-check
