@@ -58,17 +58,19 @@ output: {
   annotations: (if $here then [$review.annotations[:50][] | {path, start_line: .line, end_line: .line, annotation_level: .level, message}] else [] end)
 }}')
 if ! printf '%s' "$payload" | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -; then
-  # retry.sh never replays a write whose reply was lost, and it must not here: GitHub appends a
-  # patch's annotations to the ones already on the check run, so a resend would post every finding twice.
-  # A lost reply may still have been applied, so ask the check run — but another attempt can have
-  # completed this same check and annotations are appended, never replaced, so its count and summary
-  # can match a patch that never arrived. Compare what was submitted against what the check holds.
-  actual=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID/annotations?per_page=100" --paginate </dev/null \
-    | jq -s 'add // []') || actual=
-  conclusion=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" </dev/null | jq -r '.conclusion // ""') || conclusion=
-  printf '%s' "$payload" | jq -e --argjson actual "${actual:-[]}" --arg conclusion "$conclusion" '
+  # A dropped reply can follow a successful write. A reused check may also hold an earlier verdict.
+  endpoint="repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID"
+  check=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "$endpoint" </dev/null) || exit 1
+  printf '%s\n' "$payload" "$check" | jq -en '
+    def verdict: [.head_sha, .status, .conclusion, .output.title, .output.summary];
+    (input | verdict) == (input | verdict)' > /dev/null || exit 1
+  if jq -e '.output.annotations == []' <<< "$payload" > /dev/null; then exit 0; fi
+  # GitHub appends annotations across attempts. Read all pages on stdin so their size is independent of argv limits.
+  {
+    printf '%s\n' "$payload"
+    bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "$endpoint/annotations?per_page=100" --paginate </dev/null
+  } | jq -en '
     def identity: [.path, .start_line, .end_line, .annotation_level, .message];
-    (.conclusion == $conclusion) and ([.output.annotations[] | identity] as $want
-      | ($actual | map(identity)) as $have
-      | all($want[]; . as $one | ([$want[] | select(. == $one)] | length) <= ([$have[] | select(. == $one)] | length)))' > /dev/null || exit 1
+    (input.output.annotations | map(identity)) as $want | [inputs[] | identity] as $have
+    | all($want | group_by(.)[]; . as $group | ([$have[] | select(. == $group[0])] | length) >= ($group | length))' > /dev/null || exit 1
 fi
