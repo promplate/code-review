@@ -903,6 +903,8 @@ test.each([
   ["forked-prs", { SNAPSHOT_ID: "", CACHE_HIT: "true" }, true],
   ["forked-prs", { SNAPSHOT_ID: "", CACHE_HIT: "", SAVE_CACHE_OUTCOME: "success" }, false],
   ["sessions/.github-pending-drafts", { SNAPSHOT_ID: "" }, true],
+  ["forked-prs", { SNAPSHOT_ID: "", CACHE_HIT: "true", SESSION_STORAGE_TYPE: "github-actions-cache", GITHUB_REF: "refs/heads/main" }, true],
+  ["forked-prs", { SNAPSHOT_ID: "", CACHE_HIT: "true", SESSION_STORAGE_TYPE: "github-actions-cache", GITHUB_REF: "refs/pull/7/merge" }, false],
 ])("draft release accepts optional lists: %s", (file, extra, released) => {
   const setup = fixture(), url = "https://github.com/owner/repo/pull/8";
   if (file) writeFileSync(join(setup.dir, file), `${url}\n`);
@@ -916,6 +918,18 @@ esac
 `);
   expect(run("Mark forked PRs ready", setup, extra as Record<string, string>).exitCode).toBe(0);
   expect(existsSync(join(setup.dir, "ready"))).toBe(released);
+});
+
+test("a merge-ref session cache leaves every draft pending", () => {
+  const setup = fixture(), url = "https://github.com/owner/repo/pull/8";
+  writeFileSync(join(setup.dir, "forked-prs"), `${url}\n`);
+  writeFileSync(join(setup.dir, "sessions/.github-pending-drafts"), `${url}\n`);
+  executable(setup.dir, "gh", "#!/bin/sh\nexit 1\n");
+  const result = run("Mark forked PRs ready", setup, { SESSION_STORAGE_TYPE: "github-actions-cache", CACHE_HIT: "true", GITHUB_REF: "refs/pull/7/merge" });
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("cannot be restored by another pull request");
+  expect(existsSync(join(setup.dir, "ready"))).toBe(false);
+  expect(readFileSync(join(setup.dir, "sessions/.github-pending-drafts"), "utf8")).toBe(`${url}\n`);
 });
 
 test("new draft handoffs preserve pending drafts restored from the session", () => {

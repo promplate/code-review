@@ -815,8 +815,14 @@ runs:
         SNAPSHOT_ID: ${{ steps.save-session.outputs.artifact-id }}
         SAVED_REF: ${{ steps.save-session-ref.outputs.commit }}
         CACHE_HIT: ${{ steps.saved-cache.outputs.cache-hit }}
+        SESSION_STORAGE_TYPE: ${{ steps.storage.outputs.type }}
       run: |
         [ -n "$CODEX_HOME" ] || exit 0
+        # Cache entries are scoped to the ref that wrote them: another pull request cannot restore this one's merge ref.
+        if [ "$SESSION_STORAGE_TYPE" = github-actions-cache ] && [ "${GITHUB_REF:-}" != "${GITHUB_REF#refs/pull/}" ]; then
+          echo "::warning::Session caches written on a pull-request merge ref cannot be restored by another pull request, so drafts stay draft. Use workflow-artifacts or git-refs to hand a session to a child review."
+          exit 0
+        fi
         opened=$(if [ -f "$RUNNER_TEMP/forked-prs" ]; then cat "$RUNNER_TEMP/forked-prs"; fi) || exit 1
         restored=$(if [ -f "$CODEX_HOME/sessions/.github-pending-drafts" ]; then cat "$CODEX_HOME/sessions/.github-pending-drafts"; fi) || exit 1
         pending=$(printf '%s\n%s\n' "$opened" "$restored" | sed '/^$/d' | sort -u)
