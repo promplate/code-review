@@ -186,6 +186,9 @@ test.each([
   'curl: (22) The requested URL returned error: 503',
   'fatal: unable to access remote: The requested URL returned error: 502',
   'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com: no such host',
+  'Post "https://api.github.com/graphql": net/http: TLS handshake timeout',
+  'Post "https://api.github.com/graphql": dial tcp 192.0.2.1:443: i/o timeout',
+  'Post "https://api.github.com/graphql": dial tcp [2001:db8::1]:443: connect: connection timed out',
   'dial tcp: connect: connection refused',
   'error connecting to api.github.com',
   'fatal: unable to access remote: Could not resolve host: github.com',
@@ -202,7 +205,6 @@ test.each([
 });
 
 test.each([
-  'Get "https://api.github.com": net/http: TLS handshake timeout',
   'Get "https://api.github.com": i/o timeout',
   'curl: (28) Operation timed out after 1000 milliseconds',
   'read tcp: connection reset by peer',

@@ -104,7 +104,9 @@ for attempt in 1 2 3 4 5 6 7 8; do
     [[ "$writes" = false ]] || give_up "$@"
   else
     # A failure that proves the request never reached the server is safe to repeat even for a write.
-    if grep -Eiq 'could not resolve (host|proxy)|could not connect|failed to connect|error connecting to |no such host|temporary failure in name resolution|network is unreachable|connection refused' "$err"; then
+    if grep -Eiq \
+      -e 'could not resolve (host|proxy)|could not connect|failed to connect|error connecting to |no such host|temporary failure in name resolution|network is unreachable|connection refused' \
+      -e 'net/http: TLS handshake timeout$|dial tcp [^[:space:]]+: (i/o timeout|connect: connection timed out)$' "$err"; then
       :
     elif grep -Eiq 'connection (reset|aborted)|i/o timeout|TLS handshake timeout|Client.Timeout|context deadline exceeded|connection timed out|operation timed out' "$err"; then
       # A connection that dropped mid-request may follow a write the server already applied, so a write ends here.
