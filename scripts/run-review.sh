@@ -25,7 +25,7 @@ else
 fi
 # Seed the hook receipts from the restored session before processing new activity.
 if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[]' "$CODEX_HOME/sessions/.github-deliveries.json" > "$RUNNER_TEMP/injected-deliveries.log"; else : > "$RUNNER_TEMP/injected-deliveries.log"; fi
-[ ! -s "$RUNNER_TEMP/pr-publication.json" ] || jq -r '.deliveries[]?' "$RUNNER_TEMP/pr-publication.json" >> "$RUNNER_TEMP/injected-deliveries.log"
+[ ! -s "$RUNNER_TEMP/pr-publication.json" ] || jq -r --arg pr "$PR_NUMBER" --arg head "$HEAD_SHA" 'select(.pr == $pr and .head == $head and .published) | .deliveries[]?' "$RUNNER_TEMP/pr-publication.json" >> "$RUNNER_TEMP/injected-deliveries.log"
 rm -f "$RUNNER_TEMP/injected.size"
 if [ "$AGENT" = true ]; then
   SUBJECT="issue #$ISSUE_NUMBER" MENTION="#$ISSUE_NUMBER" COMMENT="gh issue comment $ISSUE_NUMBER --body-file -"
