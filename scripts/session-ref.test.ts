@@ -236,7 +236,9 @@ test("the restored commit is the base when the ref advanced after lookup", () =>
 
 test("a session ref that vanishes after the restore is recreated instead of dropping the session", () => {
   const f = fixture();
-  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const first = run(["save", "session-1"], f.env);
+  expect(first.status).toBe(0);
+  expect(first.stdout).not.toContain("disappeared");
   const dir = join(f.root, "restored");
   expect(run(["restore", "session-1", dir], { ...f.env, CODEX_HOME: dir, GITHUB_OUTPUT: join(f.root, "restored-at") }).status).toBe(0);
   expect(git(["--git-dir", f.remote, "update-ref", "-d", f.ref]).status).toBe(0);
@@ -244,8 +246,9 @@ test("a session ref that vanishes after the restore is recreated instead of drop
   const out = join(f.root, "saved-after-vanish");
   const saved = run(["save", "session-1"], { ...f.env, CODEX_HOME: dir, SESSION_REF_BASE: commitIn(f, "restored-at"), GITHUB_OUTPUT: out });
   expect(saved.status).toBe(0);
+  expect(saved.stdout).toContain("disappeared");
   expect(readFileSync(out, "utf8")).toContain("saved=true");
-  expect(git(["--git-dir", f.remote, "show-ref", "--verify", f.ref]).status).toBe(0);
+  expect(readFileSync(join(restoreTo(f, "recreated"), "check-runs.jsonl"))).toEqual(readFileSync(join(dir, "check-runs.jsonl")));
 });
 
 test("global Git settings preserve manifest paths and chunk bytes", () => {
