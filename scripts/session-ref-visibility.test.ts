@@ -24,7 +24,7 @@ test("session refs require verified private visibility and the refreshed App cre
         encoding: "utf8",
       });
       expect(result.status).toBe(expected);
-      if (expected) expect(result.stderr).toContain("requires a verified private repository");
+      if (expected) expect(result.stderr).toContain("require a verified private repository");
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

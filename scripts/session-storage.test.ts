@@ -25,7 +25,7 @@ test("defaults to workflow artifacts", () => {
   expect(result.status).toBe(0);
   expect(output()).toContain("type=workflow-artifacts");
   expect(output()).toContain("prefix=agent-session-");
-  expect(output()).toContain("key_prefix=agent-session-");
+  expect(output()).toContain("key_prefix=code-review");
 });
 
 test("accepts git refs with a configurable prefix", () => {
@@ -33,6 +33,8 @@ test("accepts git refs with a configurable prefix", () => {
   expect(result.status).toBe(0);
   expect(output()).toContain("type=git-refs");
   expect(output()).toContain("prefix=sessions");
+  expect(output()).toContain("artifact_prefix=agent-session-");
+  expect(output()).toContain("key_prefix=code-review");
 });
 
 test("accepts the Actions cache with a key prefix", () => {
@@ -40,13 +42,15 @@ test("accepts the Actions cache with a key prefix", () => {
   expect(result.status).toBe(0);
   expect(output()).toContain("type=github-actions-cache");
   expect(output()).toContain("key_prefix=probe");
+  expect(output()).toContain("artifact_prefix=agent-session-");
 });
 
 test("accepts a custom artifact prefix", () => {
   const { result, output } = run('{"type":"workflow-artifacts","prefix":"probe-"}');
   expect(result.status).toBe(0);
   expect(output()).toContain("type=workflow-artifacts");
-  expect(output()).toContain("prefix=probe-");
+  expect(output()).toContain("artifact_prefix=probe-");
+  expect(output()).toContain("key_prefix=code-review");
 });
 
 test("rejects unknown types, invalid JSON and encryption outside artifacts", () => {
@@ -54,4 +58,12 @@ test("rejects unknown types, invalid JSON and encryption outside artifacts", () 
   expect(run("{").result.status).not.toBe(0);
   expect(run('{"type":"git-refs"}', { ENCRYPT_SNAPSHOTS: "true" }).result.status).not.toBe(0);
   expect(run('{"type":"workflow-artifacts","prefix":"bad/prefix"}').result.status).not.toBe(0);
+});
+
+test("storage options fit individual Actions output records", () => {
+  for (const options of [{ prefix: ["one", "two"] }, { "key-prefix": "first\nsecond" }, { type: false }]) {
+    const parsed = run(JSON.stringify(options));
+    expect(parsed.result.status).not.toBe(0);
+    expect(parsed.output).toThrow();
+  }
 });

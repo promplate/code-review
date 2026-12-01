@@ -900,6 +900,8 @@ test("a failed publication releases only drafts an earlier run left pending", ()
 test.each([
   ["", { SNAPSHOT_ID: "" }, false],
   ["forked-prs", { SNAPSHOT_ID: "27" }, true],
+  ["forked-prs", { SNAPSHOT_ID: "", CACHE_HIT: "true" }, true],
+  ["forked-prs", { SNAPSHOT_ID: "", CACHE_HIT: "", SAVE_CACHE_OUTCOME: "success" }, false],
   ["sessions/.github-pending-drafts", { SNAPSHOT_ID: "" }, true],
 ])("draft release accepts optional lists: %s", (file, extra, released) => {
   const setup = fixture(), url = "https://github.com/owner/repo/pull/8";

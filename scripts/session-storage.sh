@@ -5,7 +5,10 @@ set -euo pipefail
 raw=${SESSION_DATA_STORAGE:-}
 [ -n "$raw" ] || raw='{"type":"workflow-artifacts"}'
 command -v jq >/dev/null || { echo "::error::jq is required"; exit 1; }
-jq -e 'type == "object"' <<<"$raw" >/dev/null 2>&1 || { echo "::error::session-data-storage must be a JSON object"; exit 1; }
+# Step outputs are line-oriented. Validate the JSON strings before the shell reads them.
+jq -se 'length == 1 and (.[0] | type == "object" and
+  all(.type, .prefix, .["key-prefix"]; . == null or (type == "string" and all(explode[]; . >= 32 and . != 127))))' \
+  <<<"$raw" >/dev/null || { echo "::error::session-data-storage must be one JSON object with single-line string options" >&2; exit 1; }
 
 type=$(jq -r '.type // "workflow-artifacts"' <<<"$raw")
 case "$type" in
@@ -22,7 +25,13 @@ default_prefix() {
   esac
 }
 prefix=$(jq -r --arg default "$(default_prefix)" 'if .prefix != null then .prefix elif ."key-prefix" != null then ."key-prefix" else $default end' <<<"$raw")
-key_prefix=$prefix
+# Fallback lookups must use the namespace where the previous backend saved the session.
+key_prefix=code-review
+artifact_prefix=agent-session-
+case "$type" in
+  workflow-artifacts) artifact_prefix=$prefix ;;
+  github-actions-cache) key_prefix=$prefix ;;
+esac
 
 encryption=$(printf '%s' "${ENCRYPT_SNAPSHOTS:-false}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
 case "$encryption" in
@@ -44,11 +53,7 @@ esac
 if [ "$type" != workflow-artifacts ]; then
   bash "$(dirname "$0")/require-private-session-repo.sh"
 fi
-if [ "$type" = github-actions-cache ] && [ "${GITHUB_REF:-}" != "${GITHUB_REF#refs/pull/}" ]; then
+if [ "$type" = github-actions-cache ] && [[ ${GITHUB_REF:-} == refs/pull/*/merge ]]; then
   echo "::warning::github-actions-cache is scoped to this pull-request merge ref; other triggers for the same session will not see it." >&2
 fi
-{
-  echo "type=$type"
-  echo "prefix=$prefix"
-  echo "key_prefix=$key_prefix"
-} >> "${GITHUB_OUTPUT:-/dev/stdout}"
+printf 'type=%s\nprefix=%s\nkey_prefix=%s\nartifact_prefix=%s\n' "$type" "$prefix" "$key_prefix" "$artifact_prefix" >> "${GITHUB_OUTPUT:-/dev/stdout}"
