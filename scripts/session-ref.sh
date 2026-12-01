@@ -16,6 +16,9 @@ case "$SESSION_REF_PREFIX" in
 esac
 git check-ref-format "refs/$SESSION_REF_PREFIX/snapshot" || { echo "::error::Invalid session-data-storage git-refs prefix" >&2; exit 1; }
 command -v jq >/dev/null || { echo "::error::jq is required"; exit 1; }
+encryption=$(jq -nr --arg value "${ENCRYPT_SNAPSHOTS-false}" '$value | gsub("^\\s+|\\s+$"; "") | ascii_downcase')
+case "$encryption" in true|false) ;; *) echo "::error::encrypt-snapshots must be true or false" >&2; exit 1 ;; esac
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 
 if [ -n "${GITHUB_REPOSITORY:-}" ]; then
   remote=https://github.com/$GITHUB_REPOSITORY.git
@@ -33,7 +36,8 @@ ref_for() { printf 'refs/%s/%s' "$SESSION_REF_PREFIX" "$(key_hash "$1")"; }
 git_ref() {
   # gh reads the renewed installation token from GH_CONFIG_DIR on each request.
   GH_TOKEN= GITHUB_TOKEN= GIT_TERMINAL_PROMPT=0 command git \
-    -c credential.https://github.com.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' "$@"
+    -c credential.https://github.com.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' \
+    -c gc.auto=0 -c maintenance.auto=false "$@"
 }
 
 digest() {
@@ -60,7 +64,9 @@ build_tree() {
   for name in last-thread-id check-runs.jsonl; do [ ! -f "$codir/$name" ] || files+=("$codir/$name"); done
 
   [ "${#files[@]}" -gt 0 ] || { echo "::error::No session files to save"; return 1; }
-  local entries=() rel hash path_hash size count
+  local entries=() rel hash path_hash size count limit=104857600
+  # Encryption needs headroom for its compression framing, nonce and authentication tag.
+  [ "$encryption" != true ] || limit=16777216
   for file in "${files[@]}"; do
     rel=${file#"$codir"/}
     path_hash=$(printf '%s' "$rel" | hash_stream)
@@ -73,7 +79,7 @@ build_tree() {
       esac
     fi
     # GitHub rejects blobs over 100 MiB. Keep each oversized record's pieces together in tree order.
-    find "$tree/chunks/$path_hash" -type f -size +104857600c -exec sh -ec '
+    find "$tree/chunks/$path_hash" -type f -size +"${limit}"c -exec sh -ec '
       for chunk do
         split -b 16777216 -d -a 8 "$chunk" "$chunk-"
         rm "$chunk"
@@ -116,14 +122,49 @@ require_snapshot_url() {
 
 # Fetch by object ID so a concurrent ref change cannot substitute another commit.
 prepare() {
-  local work=$1 ref=$2 tip
+  local work=$1 ref=$2 tip cache
+  unset GIT_OBJECT_DIRECTORY
   tip=$(lookup_tip "$ref") || return 1
   git_ref init -q --template= "$work" || return 1
   git_ref -C "$work" config core.autocrlf false || return 1
   git_ref -C "$work" remote add origin "$remote" || return 1
-  [ -n "$tip" ] || return 3
   require_snapshot_url -C "$work" remote get-url --all origin || return 1
+  if [ -n "${SESSION_REF_CACHE:-}" ]; then
+    # Only immutable objects are shared. Ref, shallow boundary, index and worktree
+    # remain private to this operation; this directory is never restored into CODEX_HOME.
+    cache=$SESSION_REF_CACHE/$(printf '%s\0%s' "$remote" "$ref" | hash_stream)/objects
+    if mkdir -p "$cache/info" "$cache/pack" && [ -w "$cache" ]; then
+      GIT_OBJECT_DIRECTORY=$(cd "$cache" && pwd); export GIT_OBJECT_DIRECTORY
+    else
+      echo "::warning::Session object cache is unavailable; using a temporary object database." >&2
+    fi
+  fi
+  [ -n "$tip" ] || return 3
+  if [ -n "${GIT_OBJECT_DIRECTORY:-}" ] && git_ref -C "$work" cat-file -e "$tip^{commit}" 2>/dev/null; then
+    # Cached fetches were shallow too. Do not require their unneeded parent history.
+    printf '%s\n' "$tip" > "$work/.git/shallow"
+    if git_ref -C "$work" rev-list --objects --missing=error "$tip" >/dev/null 2>&1; then
+      printf '%s\n' "$tip" > "$work/.git/FETCH_HEAD"
+      return 0
+    fi
+    # A partial cache is only a performance hint, never evidence of a missing ref.
+    echo "::notice::Session object cache is incomplete; fetching into a temporary object database."
+    unset GIT_OBJECT_DIRECTORY
+    rm "$work/.git/shallow"
+  fi
   git_ref -C "$work" fetch -q --no-tags --depth 1 origin "$tip" || return 1
+}
+
+export_tree() {
+  local repo=$1 dest=$2
+  mkdir -p "$dest"
+  GIT_ATTR_NOSYSTEM=1 git_ref -C "$repo" -c core.attributesFile=/dev/null archive --format=tar FETCH_HEAD \
+    | tar -xf - -C "$dest"
+}
+
+crypt_tree() {
+  # Bun must not load a bunfig.toml from the checkout under review.
+  (cd "$cleanup" && bun "$script_dir/session-ref-crypto.ts" "$@")
 }
 
 restore_files() {
@@ -170,7 +211,12 @@ restore() {
   git_ref -C "$work" show FETCH_HEAD:manifest.json > "$work/manifest.json"
   # Verify the whole snapshot in a private tree; a partial restore must not leave receipts beside the session.
   staging=$work/restore; mkdir -p "$staging"
-  restore_files "$work" "$staging"
+  if jq -e '.version == 3' "$work/manifest.json" >/dev/null; then
+    export_tree "$work" "$work/encrypted"
+    crypt_tree open "$work/encrypted" "$staging" "$(key_hash "$key")"
+  else
+    restore_files "$work" "$staging"
+  fi
   [ -e "$staging/sessions" ] || [ -e "$staging/last-thread-id" ] || [ -e "$staging/check-runs.jsonl" ] \
     || { echo "::error::The session snapshot $ref is empty"; return 1; }
   mkdir -p "$dest"; cp -R "$staging"/. "$dest"/
@@ -179,7 +225,7 @@ restore() {
 }
 
 save() {
-  local key=$1 ref tree work attempt expected candidate tip rc
+  local key=$1 ref tree work attempt expected candidate tip rc sealed=false base=()
   ref=$(ref_for "$key"); work=$(tmpdir); tree=$work/tree; mkdir -p "$tree"
   cleanup=$work; trap 'rm -rf "$cleanup"' EXIT
   build_tree "$CODEX_HOME" "$work"
@@ -203,6 +249,14 @@ save() {
         emit "saved=false"; return 0
       fi
       git_ref -C "$work/repo" update-ref HEAD "$tip"
+    fi
+    if [ "$encryption" = true ] && [ "$sealed" = false ]; then
+      if [ "$rc" = 0 ] && git_ref -C "$work/repo" show FETCH_HEAD:manifest.json | jq -e '.version == 3' >/dev/null; then
+        export_tree "$work/repo" "$work/base-encrypted"
+        base=("$work/base-encrypted")
+      fi
+      crypt_tree seal "$tree" "$work/sealed" "$(key_hash "$key")" "${base[@]}"
+      tree=$work/sealed; sealed=true
     fi
     cp -R "$tree"/. "$work/repo"/
     # Stage all snapshot bytes, including paths global ignore rules or clean filters would change.

@@ -6,32 +6,13 @@ import { appendFileSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mk
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pruneSnapshotReasoning } from "./snapshot-reasoning";
+import { fetchSnapshotKey as fetchKey, openSnapshotBytes, sealSnapshotBytes } from "./snapshot-crypto";
 
 const [command, archive, dir, ...paths] = process.argv.slice(2);
 const SESSION_PATHS = ["sessions", "last-thread-id", "check-runs.jsonl"];
 // Each marker identifies a format, so a truncated or foreign file can never be mistaken for a session archive.
 const encryptedMark = new TextEncoder().encode("CRSNP1\n"), plainMark = new TextEncoder().encode("CRSNP0\n");
 const starts = (raw: Uint8Array, mark: Uint8Array) => mark.every((byte, index) => raw[index] === byte);
-
-async function fetchKey() {
-  const broker = process.env.BROKER;
-  if (!broker) throw new Error("BROKER is required to look up session snapshot keys");
-  // Ask for the key per operation, so it is never in the job environment while Codex runs.
-  const oidc = Bun.spawnSync(["bash", join(import.meta.dir, "oidc.sh"), broker]);
-  if (oidc.exitCode) throw new Error(oidc.stderr.toString());
-  // Only a completed transfer may supply the key. Keep failed attempts' bodies out of retry.sh's stdout.
-  const request = Bun.spawnSync(["bash", join(import.meta.dir, "retry.sh"), "bash", "-c", 'reply=$(curl "$@") && printf %s "$reply"', "_",
-    "-fsS", "-w", "%{stderr}\\n%{http_code}\\n", "-X", "POST",
-    "-H", `Authorization: Bearer ${oidc.stdout.toString().trim()}`, `${broker}/snapshot-key`], { stdin: "ignore" });
-  const status = Number(request.stderr.toString().match(/^\d{3}$/gm)?.at(-1));
-  // Without a key there is no way to keep the session out of the artifact, so it is never stored in the clear.
-  if (status === 404) throw new Error("The broker does not provide snapshot keys, so the session cannot be stored or restored encrypted.");
-  if (request.exitCode !== 0 || status !== 200) throw new Error(`Snapshot key request failed: ${status || "no response"}; refusing to continue without one.`);
-  const { key } = JSON.parse(request.stdout.toString()) as { key: string };
-  const bytes = Buffer.from(key, "base64");
-  if (bytes.length !== 32) throw new Error("The broker must return a 256-bit snapshot key");
-  return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
-}
 
 async function unpack(tar: Uint8Array) {
   mkdirSync(dir, { recursive: true });
@@ -100,9 +81,7 @@ if (command === "save") {
       if (process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, "UNENCRYPTED_SNAPSHOT_WARNED=1\n");
     }
   } else {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plain);
-    await Bun.write(archive, Buffer.concat([encryptedMark, iv, new Uint8Array(sealed)]));
+    await Bun.write(archive, Buffer.concat([encryptedMark, await sealSnapshotBytes(plain, key)]));
   }
   console.log(`Saved ${present.join(", ")} into ${archive}`);
 } else if (command === "load") {
@@ -118,12 +97,11 @@ if (command === "save") {
     else if (!starts(raw, encryptedMark)) throw new Error(`${archive} is not a session snapshot`);
     else {
       const key = await fetchKey();
-      const iv = raw.subarray(encryptedMark.length, encryptedMark.length + 12);
-      let plain: ArrayBuffer;
+      let plain: Uint8Array;
       // A wrong key or a modified archive must leave the session empty rather than restore it.
-      try { plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, raw.subarray(encryptedMark.length + 12)); }
+      try { plain = await openSnapshotBytes(raw.subarray(encryptedMark.length), key); }
       catch { throw new Error(`${archive} could not be decrypted; the repository's snapshot key or the archive itself changed.`); }
-      await unpack(new Uint8Array(plain));
+      await unpack(plain);
     }
     rmSync(archive);
   }

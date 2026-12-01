@@ -34,7 +34,7 @@ esac
 encryption=$(jq -nr --arg value "${ENCRYPT_SNAPSHOTS-false}" '$value | gsub("^\\s+|\\s+$"; "") | ascii_downcase')
 case "$encryption" in
   true)
-    [ "$type" = workflow-artifacts ] || { echo "::error::encrypt-snapshots is only supported with workflow-artifacts" >&2; exit 1; } ;;
+    [ "$type" != github-actions-cache ] || { echo "::error::encrypt-snapshots is not supported with github-actions-cache" >&2; exit 1; } ;;
   false) ;;
   *) echo "::error::encrypt-snapshots must be true or false" >&2; exit 1 ;;
 esac
@@ -48,10 +48,10 @@ case "$type" in
     esac
     git check-ref-format "refs/$prefix/snapshot" || { echo "::error::Invalid git-refs prefix: $prefix" >&2; exit 1; } ;;
 esac
-if [ "$type" != workflow-artifacts ]; then
+if [ "$type" = github-actions-cache ] || { [ "$type" = git-refs ] && [ "$encryption" = false ]; }; then
   bash "$(dirname "$0")/require-private-session-repo.sh"
 fi
 if [ "$type" = github-actions-cache ] && [[ ${GITHUB_REF:-} == refs/pull/*/merge ]]; then
   echo "::warning::github-actions-cache is scoped to this pull-request merge ref; other triggers for the same session will not see it." >&2
 fi
-printf 'type=%s\nprefix=%s\nkey_prefix=%s\nartifact_prefix=%s\n' "$type" "$prefix" "$key_prefix" "$artifact_prefix" >> "${GITHUB_OUTPUT:-/dev/stdout}"
+printf 'type=%s\nprefix=%s\nkey_prefix=%s\nartifact_prefix=%s\nencryption=%s\n' "$type" "$prefix" "$key_prefix" "$artifact_prefix" "$encryption" >> "${GITHUB_OUTPUT:-/dev/stdout}"

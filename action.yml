@@ -23,7 +23,7 @@ inputs:
     description: Service that exchanges the job's OIDC token for an installation token of the App and relays webhooks.
     default: https://cf-webhook-sse-poc.admin-c9f.workers.dev
   encrypt-snapshots:
-    description: Encrypt session and debug artifacts with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
+    description: Encrypt session snapshots in artifacts or git refs, and debug artifacts, with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
     default: "false"
   shared-uv-cache:
     description: Share uv's download cache with every job on this runner. Only enable where every job that can write the cache is trusted with this review's credential.
@@ -208,6 +208,9 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
+        SESSION_REF_CACHE: ${{ runner.temp }}/session-ref-cache
+        BROKER: ${{ inputs.broker }}
+        ENCRYPT_SNAPSHOTS: ${{ steps.storage.outputs.encryption }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" restore "$SESSION_KEY" "$CODEX_HOME"
 
@@ -424,6 +427,9 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
+        SESSION_REF_CACHE: ${{ runner.temp }}/session-ref-cache
+        BROKER: ${{ inputs.broker }}
+        ENCRYPT_SNAPSHOTS: ${{ steps.storage.outputs.encryption }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         FORK_KEY: ${{ steps.check.outputs.fork-key }}
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" restore "$FORK_KEY" "$CODEX_HOME/fork"
@@ -725,10 +731,15 @@ runs:
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
         SESSION_REF_BASE: ${{ steps.restore-session-ref.outputs.commit }}
+        SESSION_REF_CACHE: ${{ runner.temp }}/session-ref-cache
+        BROKER: ${{ inputs.broker }}
+        ENCRYPT_SNAPSHOTS: ${{ steps.storage.outputs.encryption }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: |
-        bash "$GITHUB_ACTION_PATH/scripts/require-private-session-repo.sh" &&
-          bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" save "$SESSION_KEY"
+        if [ "$ENCRYPT_SNAPSHOTS" != true ]; then
+          bash "$GITHUB_ACTION_PATH/scripts/require-private-session-repo.sh"
+        fi
+        bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" save "$SESSION_KEY"
 
     - name: Save codex session
       id: save-session
@@ -918,3 +929,9 @@ runs:
       run: |
         [ -n "$CODEX_HOME" ] || exit 0
         rm -rf "$CODEX_HOME/.tmp"
+
+    - name: Drop the session ref cache
+      if: always()
+      shell: bash
+      # Restore and save share objects only within this job; Codex never uses this repository.
+      run: rm -rf -- "${RUNNER_TEMP:?}/session-ref-cache"

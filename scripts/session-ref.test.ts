@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
+import { openSnapshotBytes } from "./snapshot-crypto";
 
 const directories: string[] = [];
 afterEach(() => directories.splice(0).forEach(path => rmSync(path, { recursive: true, force: true })));
@@ -12,6 +14,11 @@ const fixtureEnv = Object.fromEntries(Object.entries(process.env).filter(([name]
 const git = (args: string[], cwd?: string) => spawnSync("git", args, { cwd, env: fixtureEnv, encoding: "utf8" });
 const key = (model: string, session: string) => createHash("sha256").update(`${model}\0${session}`).digest("hex");
 const run = (args: string[], env: Record<string, string>) => spawnSync("bash", [script, ...args], { env: { ...fixtureEnv, ...env }, encoding: "utf8" });
+async function runAsync(args: string[], env: Record<string, string>) {
+  const proc = Bun.spawn(["bash", script, ...args], { env: { ...fixtureEnv, ...env }, stdout: "pipe", stderr: "pipe" });
+  const [status, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  return { status, stdout, stderr };
+}
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "session-ref-")); directories.push(root);
@@ -258,3 +265,199 @@ esac
   expect(save.stderr).toContain("Git resolved a different session snapshot destination");
   expect(git(["--git-dir", f.remote, "for-each-ref", f.ref]).stdout).toBe("");
 });
+
+function instrumentGit(f: ReturnType<typeof fixture>, body: string) {
+  const realGit = Bun.which("git")!;
+  writeFileSync(join(f.root, "git"), `#!/usr/bin/env bash\nset -euo pipefail\n${body}\nexec "$FIXTURE_GIT" "$@"\n`, { mode: 0o700 });
+  return { PATH: `${f.root}:${process.env.PATH}`, FIXTURE_GIT: realGit };
+}
+
+test("restore and save reuse complete cached objects without downloading the snapshot again", () => {
+  const f = fixture(); expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const first = commitIn(f), calls = join(f.root, "fetches"), cache = join(f.root, "cache");
+  const wrapped = instrumentGit(f, `case " $* " in *" fetch "*) printf 'fetch\\n' >> "$FETCH_LOG";; esac`);
+  const env = { ...f.env, ...wrapped, SESSION_REF_CACHE: cache, FETCH_LOG: calls }, restored = join(f.root, "restored");
+  expect(run(["restore", "session-1", restored], env).status).toBe(0);
+  const rollout = f.rollout.slice(f.home.length + 1);
+  appendFileSync(join(restored, rollout), "a new line\n");
+  expect(run(["save", "session-1"], { ...env, CODEX_HOME: restored, SESSION_REF_BASE: first }).status).toBe(0);
+  const next = join(f.root, "next");
+  expect(run(["restore", "session-1", next], env).status).toBe(0);
+  expect(readFileSync(join(next, rollout))).toEqual(readFileSync(join(restored, rollout)));
+  expect(readFileSync(calls, "utf8")).toBe("fetch\n");
+  expect(readdirSync(join(cache, readdirSync(cache)[0]))).toEqual(["objects"]);
+  rmSync(cache, { recursive: true });
+  expect(run(["restore", "session-1", join(f.root, "after-cache-deletion")], env).status).toBe(0);
+  expect(readFileSync(calls, "utf8")).toBe("fetch\nfetch\n");
+});
+
+test("a partial object cache cannot turn a readable remote snapshot into a missing session", () => {
+  const f = fixture(); expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const cache = join(f.root, "cache"), env = { ...f.env, SESSION_REF_CACHE: cache,
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "fetch.unpackLimit", GIT_CONFIG_VALUE_0: "999999" };
+  expect(run(["restore", "session-1", join(f.root, "first")], env).status).toBe(0);
+  const path = f.rollout.slice(f.home.length + 1), hash = createHash("sha256").update(path).digest("hex");
+  const blob = git(["--git-dir", f.remote, "rev-parse", `${f.ref}:chunks/${hash}/00000000`]).stdout.trim();
+  const object = join(cache, readdirSync(cache)[0], "objects", blob.slice(0, 2), blob.slice(2));
+  expect(existsSync(object)).toBe(true); rmSync(object);
+  const restored = join(f.root, "restored"), result = run(["restore", "session-1", restored], env);
+  expect(result.status).toBe(0);
+  expect(readFileSync(join(restored, path))).toEqual(readFileSync(f.rollout));
+});
+
+test("one cache root isolates different repositories and refs", () => {
+  const f = fixture(), other = fixture(), cache = join(f.root, "cache");
+  writeFileSync(other.rollout, "a different repository\n");
+  for (const current of [f, other]) {
+    const env = { ...current.env, SESSION_REF_CACHE: cache };
+    expect(run(["save", "session-1"], env).status).toBe(0);
+    const dest = join(current.root, "restored");
+    expect(run(["restore", "session-1", dest], env).status).toBe(0);
+    expect(readFileSync(join(dest, current.rollout.slice(current.home.length + 1)))).toEqual(readFileSync(current.rollout));
+  }
+  expect(run(["save", "session-2"], { ...f.env, SESSION_REF_CACHE: cache }).status).toBe(0);
+  expect(readdirSync(cache)).toHaveLength(3);
+});
+
+test("the restored home contains only original files and preserves Unicode, CRLF and unfinished records", () => {
+  const f = fixture(), bytes = Buffer.from('{"output":"历史工具输出 🧪"}\r\n{"type":"compacted"}\n{"partial":"尾');
+  writeFileSync(f.rollout, bytes);
+  writeFileSync(join(f.home, "sessions/binary"), Buffer.from([0, 255, 128, 13, 10]));
+  const env = { ...f.env, SESSION_REF_CACHE: join(f.root, "cache") };
+  expect(run(["save", "session-1"], env).status).toBe(0);
+  const restored = join(f.root, "restored"); expect(run(["restore", "session-1", restored], env).status).toBe(0);
+  const files = (dir: string): string[] => readdirSync(dir, { recursive: true }).map(String).filter(path => statSync(join(dir, path)).isFile()).sort();
+  expect(files(restored)).toEqual(files(f.home));
+  for (const path of files(f.home)) expect(readFileSync(join(restored, path))).toEqual(readFileSync(join(f.home, path)));
+});
+
+test("simultaneous writers share cached objects but only one may advance the same session", async () => {
+  const f = fixture(); expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const first = commitIn(f), cache = join(f.root, "cache"), barrier = join(f.root, "barrier"); mkdirSync(barrier);
+  const wrapped = instrumentGit(f, `case " $* " in *" push "*)
+  touch "$BARRIER/$WRITER"
+  for ((waited=0; waited<500; waited++)); do
+    [ -e "$BARRIER/a" ] && [ -e "$BARRIER/b" ] && break
+    sleep 0.01
+  done;; esac`);
+  const writers = ["a", "b"].map(name => {
+    const home = join(f.root, name), output = join(f.root, `${name}-out`);
+    const env = { ...f.env, ...wrapped, SESSION_REF_CACHE: cache, SESSION_REF_BASE: first, CODEX_HOME: home, GITHUB_OUTPUT: output, BARRIER: barrier, WRITER: name };
+    expect(run(["restore", "session-1", home], env).status).toBe(0);
+    appendFileSync(join(home, f.rollout.slice(f.home.length + 1)), `writer ${name}\n`);
+    writeFileSync(output, "");
+    return { env, output, home };
+  });
+  const results = await Promise.all(writers.map(writer => runAsync(["save", "session-1"], writer.env)));
+  expect(results.map(result => result.status)).toEqual([0, 0]);
+  const outputs = writers.map(writer => readFileSync(writer.output, "utf8"));
+  expect(outputs.filter(output => output.includes("saved=true"))).toHaveLength(1);
+  expect(outputs.filter(output => output.includes("saved=false"))).toHaveLength(1);
+  expect(git(["--git-dir", f.remote, "rev-list", "--count", f.ref]).stdout.trim()).toBe("2");
+  const restored = restoreTo(f, "winner"), winner = writers[outputs.findIndex(output => output.includes("saved=true"))];
+  expect(readFileSync(join(restored, f.rollout.slice(f.home.length + 1)))).toEqual(readFileSync(join(winner.home, f.rollout.slice(f.home.length + 1))));
+}, 15_000);
+
+test("a successful push with a lost acknowledgement is confirmed without a duplicate push", () => {
+  const f = fixture(), pushes = join(f.root, "pushes");
+  const wrapped = instrumentGit(f, `case " $* " in *" push "*)
+  printf 'push\\n' >> "$PUSH_LOG"
+  "$FIXTURE_GIT" "$@"
+  echo 'connection closed after the ref update' >&2
+  exit 1;; esac`);
+  const result = run(["save", "session-1"], { ...f.env, ...wrapped, SESSION_REF_CACHE: join(f.root, "cache"), PUSH_LOG: pushes });
+  expect(result.status).toBe(0); expect(readFileSync(f.env.GITHUB_OUTPUT, "utf8")).toContain("saved=true");
+  expect(readFileSync(pushes, "utf8")).toBe("push\n");
+  expect(git(["--git-dir", f.remote, "rev-list", "--count", f.ref]).stdout.trim()).toBe("1");
+  expect(readFileSync(join(restoreTo(f, "restored"), f.rollout.slice(f.home.length + 1)))).toEqual(readFileSync(f.rollout));
+});
+
+test("independent sessions can publish simultaneously through the same cache root", async () => {
+  const f = fixture(), cache = join(f.root, "cache"), barrier = join(f.root, "barrier"); mkdirSync(barrier);
+  const wrapped = instrumentGit(f, `case " $* " in *" push "*)
+  touch "$BARRIER/$WRITER"
+  for ((waited=0; waited<500; waited++)); do
+    [ "$(find "$BARRIER" -type f | wc -l)" -eq 4 ] && break
+    sleep 0.01
+  done;; esac`);
+  const results = await Promise.all([0, 1, 2, 3].map(index => runAsync(["save", `session-${index}`], {
+    ...f.env, ...wrapped, SESSION_REF_CACHE: cache, GITHUB_OUTPUT: join(f.root, `out-${index}`), BARRIER: barrier, WRITER: String(index),
+  })));
+  expect(results.map(result => result.status)).toEqual([0, 0, 0, 0]);
+  expect(readdirSync(cache)).toHaveLength(4);
+  for (let index = 0; index < 4; index++) {
+    expect(readFileSync(join(f.root, `out-${index}`), "utf8")).toContain("saved=true");
+    const dest = join(f.root, `restored-${index}`);
+    expect(run(["restore", `session-${index}`, dest], { ...f.env, SESSION_REF_CACHE: cache }).status).toBe(0);
+    expect(readFileSync(join(dest, f.rollout.slice(f.home.length + 1)))).toEqual(readFileSync(f.rollout));
+  }
+}, 15_000);
+
+function broker() {
+  const keyFor = (repo: string) => createHash("sha256").update(`session-key:${repo}`).digest();
+  const server = Bun.serve({ port: 0, fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/oidc") return Response.json({ value: url.searchParams.get("repo") });
+    if (url.pathname === "/snapshot-key") return Response.json({ key: keyFor(request.headers.get("authorization")!.slice(7)).toString("base64") });
+    return new Response(null, { status: 404 });
+  } });
+  const env = (repo = "23") => ({ ENCRYPT_SNAPSHOTS: "true", BROKER: `http://127.0.0.1:${server.port}`,
+    ACTIONS_ID_TOKEN_REQUEST_URL: `http://127.0.0.1:${server.port}/oidc?repo=${repo}&`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture" });
+  return { env, key: keyFor("23"), stop: () => server.stop(true) };
+}
+
+test("encrypted Git snapshots migrate v2, reuse unchanged ciphertext and restore independently of the save option", async () => {
+  const f = fixture(), provider = broker(), cache = join(f.root, "cache");
+  try {
+    expect(run(["save", "session-1"], f.env).status).toBe(0);
+    const env = { ...f.env, ...provider.env(), SESSION_REF_CACHE: cache, SESSION_REF_BASE: commitIn(f), GITHUB_OUTPUT: join(f.root, "sealed") };
+    const saved = await runAsync(["save", "session-1"], env);
+    expect(saved.stderr).toBe(""); expect(saved.status).toBe(0);
+    const first = commitIn(f, "sealed");
+    expect(JSON.parse(git(["--git-dir", f.remote, "show", `${first}:manifest.json`]).stdout)).toEqual({ version: 3 });
+    const chunks = (commit: string) => git(["--git-dir", f.remote, "ls-tree", "-r", "--name-only", commit, "chunks"]).stdout.trim().split("\n");
+    const previous = chunks(first);
+    expect((await runAsync(["save", "session-1"], { ...env, SESSION_REF_BASE: first, GITHUB_OUTPUT: join(f.root, "same") })).status).toBe(0);
+    expect(commitIn(f, "same")).toBe(first);
+    appendFileSync(f.rollout, "one additional tool result\n");
+    expect((await runAsync(["save", "session-1"], { ...env, SESSION_REF_BASE: first, GITHUB_OUTPUT: join(f.root, "next") })).status).toBe(0);
+    const next = commitIn(f, "next"), latest = chunks(next);
+    expect(latest.filter(path => !previous.includes(path))).toHaveLength(1);
+    expect(previous.every(path => latest.includes(path))).toBe(true);
+    const restored = join(f.root, "restored");
+    expect((await runAsync(["restore", "session-1", restored], { ...env, ENCRYPT_SNAPSHOTS: "false" })).status).toBe(0);
+    expect(readFileSync(join(restored, f.rollout.slice(f.home.length + 1)))).toEqual(readFileSync(f.rollout));
+    expect(readdirSync(restored).sort()).toEqual(["check-runs.jsonl", "last-thread-id", "sessions"]);
+    const wrong = join(f.root, "wrong-key");
+    expect((await runAsync(["restore", "session-1", wrong], { ...env, ...provider.env("other") })).status).not.toBe(0);
+    expect(existsSync(wrong)).toBe(false);
+    expect(git(["--git-dir", f.remote, "rev-parse", f.ref]).stdout.trim()).toBe(next);
+  } finally { provider.stop(); }
+}, 15_000);
+
+test.each(["false", "true"])("a 100 MiB unfinished JSONL record restores through bounded Git blobs (encrypted=%s)", async encryption => {
+  const f = fixture(), provider = broker();
+  try {
+    const original = Buffer.alloc(100 * 1024 * 1024 + 17, 0x64); original[original.length - 1] = 0xff;
+    writeFileSync(f.rollout, original);
+    const env = { ...f.env, ...provider.env(), ENCRYPT_SNAPSHOTS: encryption, SESSION_REF_CACHE: join(f.root, "cache") };
+    const saved = await runAsync(["save", "session-1"], env);
+    expect(saved.stderr).toBe(""); expect(saved.status).toBe(0);
+    const objects = git(["--git-dir", f.remote, "ls-tree", "-r", "-l", f.ref]).stdout.trim().split("\n");
+    expect(objects.every(row => Number(row.trim().split(/\s+/)[3]) <= 100 * 1024 * 1024)).toBe(true);
+    const path = f.rollout.slice(f.home.length + 1), prefix = `chunks/${createHash("sha256").update(path).digest("hex")}/`;
+    if (encryption === "true") {
+      const envelope = spawnSync("git", ["--git-dir", f.remote, "show", `${f.ref}:manifest.bin`], { env: fixtureEnv }).stdout;
+      const cryptoKey = await crypto.subtle.importKey("raw", provider.key, "AES-GCM", false, ["decrypt"]);
+      const manifest = JSON.parse(gunzipSync(await openSnapshotBytes(envelope, cryptoKey, Buffer.from(`code-review-session-ref-v3\0${key("test-model", "session-1")}\0manifest`))).toString());
+      const blocks = manifest.blocks.filter((block: { path: string }) => block.path.startsWith(prefix));
+      expect(blocks.map((block: { size: number }) => block.size)).toEqual([...Array(6).fill(16 * 1024 * 1024), 4 * 1024 * 1024 + 17]);
+    } else {
+      const blocks = objects.filter(row => row.includes(`\t${prefix}`));
+      expect(blocks.map(row => Number(row.trim().split(/\s+/)[3]))).toEqual([...Array(6).fill(16 * 1024 * 1024), 4 * 1024 * 1024 + 17]);
+    }
+    const restored = join(f.root, "restored");
+    expect((await runAsync(["restore", "session-1", restored], env)).status).toBe(0);
+    expect(readFileSync(join(restored, path)).equals(original)).toBe(true);
+  } finally { provider.stop(); }
+}, 30_000);

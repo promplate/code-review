@@ -28,7 +28,7 @@ on:
         type: string
         default: https://cf-webhook-sse-poc.admin-c9f.workers.dev
       encrypt-snapshots:
-        description: Encrypt session and debug artifacts with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
+        description: Encrypt session snapshots in artifacts or git refs, and debug artifacts, with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
         type: boolean
         default: false
       setup:
