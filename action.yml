@@ -231,7 +231,7 @@ runs:
           code-review-default-${{ env.SESSION_KEY }}:
 
     - name: Skip activity another review already handled
-      if: steps.app-token.outputs.skip != 'true' && inputs.prompt == ''
+      if: steps.app-token.outputs.skip != 'true'
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
@@ -537,6 +537,11 @@ runs:
         TASK_PROMPT: ${{ inputs.prompt }}
         TASK_GITHUB_TOKEN: ${{ inputs.task-github-token }}
       run: |
+        # As in run-review.sh, a new Actions shell inherits the job's tracing credentials.
+        if [ -n "${REVIEW_TRACE_RELAY_URL:-}" ]; then
+          export TRACE_TO_LANGFUSE=false
+          unset LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY LANGFUSE_CODEX_PUBLIC_KEY LANGFUSE_CODEX_SECRET_KEY
+        fi
         if [ -n "$TASK_GITHUB_TOKEN" ]; then
           umask 077
           task_gh_dir=$(mktemp -d "$RUNNER_TEMP/task-gh.XXXXXX")
@@ -544,8 +549,10 @@ runs:
           export GH_CONFIG_DIR=$task_gh_dir
           user=$(GH_TOKEN="$TASK_GITHUB_TOKEN" gh api user --jq .login)
           printf 'github.com:\n    user: %s\n    oauth_token: %s\n' "$user" "$TASK_GITHUB_TOKEN" > "$GH_CONFIG_DIR/hosts.yml"
-          unset GH_TOKEN GITHUB_TOKEN TASK_GITHUB_TOKEN
         fi
+        # gh must use the selected config even if the job or checkout's .env supplies a token.
+        export GH_TOKEN= GITHUB_TOKEN=
+        unset TASK_GITHUB_TOKEN
         summary="$CODEX_HOME/task-summary.md"
         # Agent and tool output may contain text that looks like an Actions runner command.
         stop=$(openssl rand -hex 16)

@@ -203,9 +203,12 @@ esac
   if (override) expect(existsSync(join(setup.dir, "requests"))).toBe(false);
 });
 
-test("an attachment task passes its prompt and temporary gh config to Codex", () => {
+test.each([true, false])("a task passes its prompt and selected gh credentials to Codex (user token: %s)", userToken => {
   const setup = fixture();
   const summary = join(setup.dir, "step-summary"), codex = join(setup.dir, "codex"), prompt = "Read the before-and-after skill.";
+  const appDir = join(setup.dir, "app-config");
+  mkdirSync(appDir);
+  writeFileSync(join(appDir, "hosts.yml"), "github.com:\n    user: x-access-token\n    oauth_token: fixture-app\n");
   executable(setup.dir, "gh", `#!/bin/sh
 [ "$*" = "api user --jq .login" ] && [ "$GH_TOKEN" = "fixture-pat" ] || exit 1
 echo writer
@@ -213,15 +216,21 @@ echo writer
   executable(setup.dir, "codex", `#!/bin/sh
 set -e
 [ "$1" = exec ] && [ "$3" = --output-last-message ] || exit 1
-[ -z "$TASK_GITHUB_TOKEN" ] && [ -z "$GH_TOKEN" ] || exit 1
-grep -q 'oauth_token: fixture-pat' "$GH_CONFIG_DIR/hosts.yml"
+[ -z "$TASK_GITHUB_TOKEN$GH_TOKEN$GITHUB_TOKEN" ] || exit 1
+[ -z "$LANGFUSE_PUBLIC_KEY$LANGFUSE_SECRET_KEY$LANGFUSE_CODEX_PUBLIC_KEY$LANGFUSE_CODEX_SECRET_KEY" ] || exit 1
+grep -q 'oauth_token: ${userToken ? "fixture-pat" : "fixture-app"}' "$GH_CONFIG_DIR/hosts.yml"
 printf '%s\n' "$GH_CONFIG_DIR" > "$RUNNER_TEMP/credential-dir"
 printf '%s\n' "$5" > "$4"
 `);
-  const result = run("Run Codex task", setup, { CODEX_BIN: codex, CODEX_RUNTIME: "", TASK_PROMPT: prompt, TASK_GITHUB_TOKEN: "fixture-pat", GITHUB_STEP_SUMMARY: summary, BASE: "main" });
+  const result = run("Run Codex task", setup, {
+    CODEX_BIN: codex, CODEX_RUNTIME: "", TASK_PROMPT: prompt, TASK_GITHUB_TOKEN: userToken ? "fixture-pat" : "", GITHUB_STEP_SUMMARY: summary, BASE: "main",
+    GH_TOKEN: "job-token", GITHUB_TOKEN: "job-token", GH_CONFIG_DIR: appDir,
+    REVIEW_TRACE_RELAY_URL: "https://example.test/trace", LANGFUSE_PUBLIC_KEY: "project", LANGFUSE_SECRET_KEY: "project",
+    LANGFUSE_CODEX_PUBLIC_KEY: "project", LANGFUSE_CODEX_SECRET_KEY: "project",
+  });
   expect(result.exitCode).toBe(0);
   expect(readFileSync(summary, "utf8")).toBe(`Work on owner/repo PR #7 at head head (base: main).\n\n${prompt}\n`);
-  expect(existsSync(readFileSync(join(setup.dir, "credential-dir"), "utf8").trim())).toBe(false);
+  expect(existsSync(readFileSync(join(setup.dir, "credential-dir"), "utf8").trim())).toBe(!userToken);
 });
 
 test("queued PR webhooks resolve the current head while retaining their original activity", () => {

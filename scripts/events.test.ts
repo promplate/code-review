@@ -2081,6 +2081,8 @@ test("the action and the broker derive one id for a webhook, whatever it contain
 });
 
 test("a run skips activity another review consumed, and strangers, but never a new head", () => {
+  // The same gate authorizes discussion-triggered tasks before their prompt runs.
+  expect(step("Skip activity another review already handled").if).toBe("steps.app-token.outputs.skip != 'true'");
   const setup = fixture();
   mkdirSync(join(setup.dir, "sessions"), { recursive: true });
   writeFileSync(join(setup.dir, "event.json"), JSON.stringify({ action: "created", sender: human, issue: { number: 7, pull_request: {} }, comment: { id: 1 } }));
