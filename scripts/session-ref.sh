@@ -238,7 +238,10 @@ save() {
     if prepare "$work/repo" "$ref"; then rc=0; else rc=$?; fi
     [ "$rc" = 3 ] || [ "$rc" = 0 ] || return "$rc"
     if [ "$rc" = 3 ]; then
-      [ -z "$expected" ] || { echo "::warning::The session ref disappeared after it was restored; keeping the saved snapshot."; emit "saved=false"; return 0; }
+      # The ref disappeared after the restore. Recreate it under an absent-ref lease rather than drop
+      # this run's session; a writer that recreated it first still wins the race.
+      echo "::notice::The session ref $ref disappeared after it was restored; saving a fresh one."
+      expected=""
     else
       tip=$(git_ref -C "$work/repo" rev-parse FETCH_HEAD)
       # A push can succeed even when its response is lost; accept our own commit as the new tip.

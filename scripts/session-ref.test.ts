@@ -234,6 +234,20 @@ test("the restored commit is the base when the ref advanced after lookup", () =>
   expect(git(["--git-dir", f.remote, "rev-list", "--count", f.ref]).stdout.trim()).toBe("3");
 });
 
+test("a session ref that vanishes after the restore is recreated instead of dropping the session", () => {
+  const f = fixture();
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const dir = join(f.root, "restored");
+  expect(run(["restore", "session-1", dir], { ...f.env, CODEX_HOME: dir, GITHUB_OUTPUT: join(f.root, "restored-at") }).status).toBe(0);
+  expect(git(["--git-dir", f.remote, "update-ref", "-d", f.ref]).status).toBe(0);
+  appendFileSync(join(dir, "check-runs.jsonl"), '{"sha":"published"}\n');
+  const out = join(f.root, "saved-after-vanish");
+  const saved = run(["save", "session-1"], { ...f.env, CODEX_HOME: dir, SESSION_REF_BASE: commitIn(f, "restored-at"), GITHUB_OUTPUT: out });
+  expect(saved.status).toBe(0);
+  expect(readFileSync(out, "utf8")).toContain("saved=true");
+  expect(git(["--git-dir", f.remote, "show-ref", "--verify", f.ref]).status).toBe(0);
+});
+
 test("global Git settings preserve manifest paths and chunk bytes", () => {
   const f = fixture();
   const excludes = join(f.root, "ignore"), attributes = join(f.root, "attributes");
