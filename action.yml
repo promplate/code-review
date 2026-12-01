@@ -200,7 +200,11 @@ runs:
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
-      run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" find "$SESSION_KEY"
+      run: |
+        if cache=$(mktemp -d "${RUNNER_TEMP:?}/session-ref-cache.XXXXXX"); then
+          printf 'cache=%s\n' "$cache" >> "$GITHUB_OUTPUT"
+        fi
+        bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" find "$SESSION_KEY"
 
     - name: Restore the session snapshot from its ref
       id: restore-session-ref
@@ -208,7 +212,7 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
-        SESSION_REF_CACHE: ${{ runner.temp }}/session-ref-cache
+        SESSION_REF_CACHE: ${{ steps.ref-snapshot.outputs.cache }}
         BROKER: ${{ inputs.broker }}
         ENCRYPT_SNAPSHOTS: ${{ steps.storage.outputs.encryption }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
@@ -427,7 +431,7 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
-        SESSION_REF_CACHE: ${{ runner.temp }}/session-ref-cache
+        SESSION_REF_CACHE: ${{ steps.ref-snapshot.outputs.cache }}
         BROKER: ${{ inputs.broker }}
         ENCRYPT_SNAPSHOTS: ${{ steps.storage.outputs.encryption }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
@@ -731,7 +735,7 @@ runs:
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
         SESSION_REF_BASE: ${{ steps.restore-session-ref.outputs.commit }}
-        SESSION_REF_CACHE: ${{ runner.temp }}/session-ref-cache
+        SESSION_REF_CACHE: ${{ steps.ref-snapshot.outputs.cache }}
         BROKER: ${{ inputs.broker }}
         ENCRYPT_SNAPSHOTS: ${{ steps.storage.outputs.encryption }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
@@ -934,4 +938,7 @@ runs:
       if: always()
       shell: bash
       # Restore and save share objects only within this job; Codex never uses this repository.
-      run: rm -rf -- "${RUNNER_TEMP:?}/session-ref-cache"
+      env:
+        CACHE_DIR: ${{ steps.ref-snapshot.outputs.cache }}
+      run: |
+        if [ -n "$CACHE_DIR" ]; then rm -rf -- "$CACHE_DIR"; fi

@@ -306,7 +306,7 @@ test("every publication precedes checkpointing and snapshot upload, while merge 
 test("Git snapshot objects and encryption settings stay in storage steps, outside the agent environment", () => {
   const transfers = ["Restore the session snapshot from its ref", "Restore the session to fork from its ref", "Save the session snapshot to its ref"];
   for (const name of transfers) {
-    expect(step(name).env.SESSION_REF_CACHE).toBe("${{ runner.temp }}/session-ref-cache");
+    expect(step(name).env.SESSION_REF_CACHE).toBe("${{ steps.ref-snapshot.outputs.cache }}");
     expect(step(name).env.BROKER).toBe("${{ inputs.broker }}");
     expect(step(name).env.ENCRYPT_SNAPSHOTS).toBe("${{ steps.storage.outputs.encryption }}");
   }
@@ -358,17 +358,30 @@ touch "$RUNNER_TEMP/saved"
 });
 
 test("final cache cleanup also runs after failure or skip and preserves the agent's session files", () => {
-  const setup = fixture(), cache = join(setup.dir, "session-ref-cache");
-  mkdirSync(join(cache, "objects"), { recursive: true });
+  const setup = fixture(), callerDir = join(setup.dir, "session-ref-cache");
+  mkdirSync(callerDir);
+  writeFileSync(join(callerDir, "caller-file"), "keep");
+  expect(run("Drop the session ref cache", setup, { CACHE_DIR: "" }).exitCode).toBe(0);
+  expect(readFileSync(join(callerDir, "caller-file"), "utf8")).toBe("keep");
+
+  const scripts = join(setup.dir, "scripts");
+  mkdirSync(scripts);
+  executable(scripts, "session-ref.sh", '#!/bin/sh\n[ "$*" = "find pr-7" ]\n');
+  expect(run("Find the session snapshot ref", setup, { GITHUB_ACTION_PATH: setup.dir }).exitCode).toBe(0);
+  const cache = readFileSync(setup.env.GITHUB_OUTPUT, "utf8").trim().match(/^cache=(.+)$/)![1];
+  expect(dirname(cache)).toBe(setup.dir);
+  mkdirSync(join(cache, "objects"));
   writeFileSync(join(cache, "objects", "blob"), "Git storage object");
   writeFileSync(join(setup.dir, "sessions", "thread.jsonl"), '{"tool_output":"complete"}\n');
   const cleanup = step("Drop the session ref cache");
   expect(cleanup.if).toBe("always()");
+  expect(cleanup.env.CACHE_DIR).toBe("${{ steps.ref-snapshot.outputs.cache }}");
   expect(steps.indexOf(cleanup)).toBe(steps.length - 1);
-  expect(run("Drop the session ref cache", setup, { SKIP: "true", CODEX_HOME: "" }).exitCode).toBe(0);
+  expect(run("Drop the session ref cache", setup, { SKIP: "true", CODEX_HOME: "", CACHE_DIR: cache }).exitCode).toBe(0);
   expect(existsSync(cache)).toBe(false);
   expect(readFileSync(join(setup.dir, "sessions", "thread.jsonl"), "utf8")).toBe('{"tool_output":"complete"}\n');
-  expect(run("Drop the session ref cache", setup).exitCode).toBe(0);
+  expect(run("Drop the session ref cache", setup, { CACHE_DIR: cache }).exitCode).toBe(0);
+  expect(readFileSync(join(callerDir, "caller-file"), "utf8")).toBe("keep");
 });
 
 function sessionSnapshots() {
