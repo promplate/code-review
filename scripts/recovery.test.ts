@@ -779,22 +779,23 @@ esac
   }
 });
 
-test("a lost reply to the check-run create adopts the check it made", () => {
+test.each([true, false])("a lost create reply is reconciled when the check listing succeeds: %s", listed => {
   const setup = fixture();
   executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'check-runs&filter=latest'* | *'check-runs?check_name=code-review&filter=latest'*) printf '%s\\n' '{"check_runs":[{"id":42,"status":"in_progress","details_url":"details"}]}' | jq -r "$4" ;;
+  *'filter=all'*' --paginate'*)
+    printf '%s\\n' '{"check_runs":[{"id":41,"details_url":"other"}]}'
+    ${listed ? `printf '%s\\n' '{"check_runs":[{"id":42,"details_url":"details"}]}'` : `echo 'HTTP 403' >&2; exit 1`} ;;
   *'/commits/'*'check-runs'*) printf '%s\\n' '{"check_runs":[]}' | jq -r "$4" ;;
-  *'/check-runs -f name=code-review'*) printf 'Post "https://api.github.com/repos/owner/repo/check-runs": EOF\\n' >&2; exit 1 ;;
+  *'/check-runs -f name=code-review'*) echo create >> "$RUNNER_TEMP/creates"; printf 'Post "https://api.github.com/repos/owner/repo/check-runs": EOF\\n' >&2; exit 1 ;;
   *) exit 1 ;;
 esac
 `);
   const result = run("Open check run", setup, { DETAILS_URL: "details" });
-  // The create never reported an id, but the listing found the check it made, so no second one is opened.
-  expect(result.exitCode).toBe(0);
-  expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toContain("CHECK_ID=42");
-  expect(existsSync(join(setup.dir, "creates"))).toBe(false);
+  expect(result.exitCode).toBe(listed ? 0 : 1);
+  expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toBe(listed ? "CHECK_ID=42\n" : "");
+  expect(readFileSync(join(setup.dir, "creates"), "utf8")).toBe("create\n");
 });
 
 test("a create the head never lists is the only one made", () => {
@@ -802,7 +803,7 @@ test("a create the head never lists is the only one made", () => {
   executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'filter=latest'*) : ;;
+  *'filter=all'*' --paginate'*) echo '{"check_runs":[]}' ;;
   *'/commits/'*'check-runs'*) : ;;
   *'/check-runs -f name=code-review'*)
     attempts=$(( $(cat "$RUNNER_TEMP/creates" 2>/dev/null || echo 0) + 1 )); echo "$attempts" > "$RUNNER_TEMP/creates"
