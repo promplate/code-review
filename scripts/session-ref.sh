@@ -17,7 +17,6 @@ esac
 git check-ref-format "refs/$SESSION_REF_PREFIX/snapshot" || { echo "::error::Invalid session-data-storage git-refs prefix" >&2; exit 1; }
 command -v jq >/dev/null || { echo "::error::jq is required"; exit 1; }
 
-chunk_bytes=${SESSION_REF_CHUNK_BYTES:-16777216}
 remote=${SESSION_REF_REMOTE:-https://github.com/${GITHUB_REPOSITORY:?}.git}
 hash_stream() {
   if command -v sha256sum >/dev/null; then sha256sum | cut -d' ' -f1
@@ -57,30 +56,29 @@ build_tree() {
   for name in last-thread-id check-runs.jsonl; do [ ! -f "$codir/$name" ] || files+=("$codir/$name"); done
 
   [ "${#files[@]}" -gt 0 ] || { echo "::error::No session files to save"; return 1; }
-  local entries=() rel hash path_hash size chunk chunk_size chunk_hash
+  local entries=() rel hash path_hash size count
   for file in "${files[@]}"; do
     rel=${file#"$codir"/}
     path_hash=$(printf '%s' "$rel" | hash_stream)
     mkdir -p "$tree/chunks/$path_hash"
-    split -b "$chunk_bytes" -d -a 6 "$file" "$tree/chunks/$path_hash/"
-    # Derive the manifest from the captured bytes even if the source changed during the save.
-    local chunks=()
-    size=0
-    for chunk in "$tree/chunks/$path_hash"/*; do
-      [ -f "$chunk" ] || continue
-      chunk_size=$(bytes "$chunk")
-      chunk_hash=$(digest "$chunk")
-      size=$((size + chunk_size))
-      chunks+=("$(printf '{"path":"%s","size":%s,"sha256":"%s"}' "${chunk#"$tree"/}" "$chunk_size" "$chunk_hash")")
-    done
-    if [ "$size" -gt 0 ]; then hash=$(cat "$tree/chunks/$path_hash"/* | hash_stream)
-    else hash=$(hash_stream < /dev/null)
+    # Sessions are append-only JSONL, so each line becomes its own blob; other files stay whole.
+    case "$rel" in
+      *.jsonl) split -l 1 -d -a 8 "$file" "$tree/chunks/$path_hash/" ;;
+      *) [ ! -s "$file" ] || cp "$file" "$tree/chunks/$path_hash/00000000" ;;
+    esac
+    # Derive the manifest from the captured blobs even if the source changed during the save.
+    count=$(find "$tree/chunks/$path_hash" -maxdepth 1 -type f | wc -l | tr -d ' ')
+    if [ "$count" -gt 0 ]; then
+      size=$(find "$tree/chunks/$path_hash" -maxdepth 1 -type f -exec cat {} + | wc -c | tr -d ' ')
+      hash=$(find "$tree/chunks/$path_hash" -maxdepth 1 -type f -print0 | LC_ALL=C sort -z | xargs -0 cat | hash_stream)
+    else
+      size=0; hash=$(hash_stream < /dev/null)
     fi
-    entries+=("$(printf '{"path":%s,"size":%s,"sha256":"%s","chunks":[%s]}' \
-      "$(printf '%s' "$rel" | jq -Rs .)" "$size" "$hash" "$(IFS=,; printf '%s' "${chunks[*]:-}")")")
+    entries+=("$(printf '{"path":%s,"size":%s,"sha256":"%s","chunks":%s}' \
+      "$(printf '%s' "$rel" | jq -Rs .)" "$size" "$hash" "$count")")
   done
   {
-    printf '{"version":1,"model":%s,"files":[' "$(printf '%s' "$MODEL_NAME" | jq -R .)"
+    printf '{"version":2,"model":%s,"files":[' "$(printf '%s' "$MODEL_NAME" | jq -R .)"
     local first=1 entry
     for entry in "${entries[@]}"; do
       [ "$first" = 1 ] || printf ','
@@ -117,15 +115,15 @@ prepare() {
 
 restore_files() {
   local work=$1 dest=$2 manifest=$work/manifest.json
-  local entries entry path hash size chunk chunk_size chunk_hash actual temporary
-  jq -e '.version == 1 and (.files | type == "array")' "$manifest" >/dev/null \
+  local entries entry path hash size count path_hash actual
+  jq -e '.version == 2 and (.files | type == "array")' "$manifest" >/dev/null \
     || { echo "::error::Unsupported session snapshot manifest"; return 1; }
   entries=$(jq -c '.files[]' "$manifest") || { echo "::error::Unreadable session snapshot manifest"; return 1; }
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
     IFS= read -r -d '' path < <(jq -j '.path, "\u0000"' <<<"$entry") || return 1
-    hash=$(jq -r .sha256 <<<"$entry"); size=$(jq -r .size <<<"$entry")
-    if [ "$path" = "null" ] || [ "$hash" = "null" ] || [ "$size" = "null" ]; then
+    hash=$(jq -r .sha256 <<<"$entry"); size=$(jq -r .size <<<"$entry"); count=$(jq -r .chunks <<<"$entry")
+    if [ "$path" = "null" ] || [ "$hash" = "null" ] || [ "$size" = "null" ] || [ "$count" = "null" ]; then
       echo "::error::Malformed session snapshot manifest entry"; return 1
     fi
     # A snapshot may only restore the files Codex itself keeps; config, auth and hooks must not come from it.
@@ -136,24 +134,20 @@ restore_files() {
     case "$path" in
       ""|/*|..|../*|*/../*|*/..) echo "::error::Unsafe session snapshot path: $path"; return 1 ;;
     esac
+    [[ "$size" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] || { echo "::error::Malformed session snapshot manifest entry"; return 1; }
+    # Every line chunk has at least one byte, and a non-empty file has at least one chunk.
+    if [ "$size" -eq 0 ]; then [ "$count" -eq 0 ] || { echo "::error::Malformed session snapshot manifest entry"; return 1; }
+    elif [ "$count" -lt 1 ] || [ "$count" -gt "$size" ]; then echo "::error::Malformed session snapshot manifest entry"; return 1
+    fi
+    path_hash=$(printf '%s' "$path" | hash_stream)
     [[ "$path" != */* ]] || mkdir -p "$dest/${path%/*}"
-    : > "$dest/$path"
-    while IFS=$'\t' read -r chunk chunk_size chunk_hash; do
-      [ -n "$chunk" ] || continue
-      case "$chunk" in
-        chunks/*) ;;
-        *) echo "::error::Unsafe session snapshot chunk: $chunk"; return 1 ;;
-      esac
-      case "$chunk" in *..*) echo "::error::Unsafe session snapshot chunk: $chunk"; return 1 ;; esac
-      temporary=$(mktemp "${work}/chunk.XXXXXX")
-      if ! git_ref -C "$work" cat-file blob "FETCH_HEAD:$chunk" > "$temporary"; then
-        rm -f "$temporary"; echo "::error::Missing session snapshot chunk: $chunk"; return 1
-      fi
-      if [ "$(bytes "$temporary")" != "$chunk_size" ] || [ "$(digest "$temporary")" != "$chunk_hash" ]; then
-        rm -f "$temporary"; echo "::error::Corrupt session snapshot chunk: $chunk"; return 1
-      fi
-      cat "$temporary" >> "$dest/$path"; rm -f "$temporary"
-    done <<< "$(jq -r '.chunks[] | [.path, (.size | tostring), .sha256] | @tsv' <<<"$entry")"
+    # Archive order is Git tree order, so the zero-padded chunk names concatenate back in line order.
+    if [ "$count" -gt 0 ]; then
+      git_ref -C "$work" archive --format=tar FETCH_HEAD "chunks/$path_hash" \
+        | tar -xO -f - > "$dest/$path" || { echo "::error::Missing session snapshot chunks for $path"; return 1; }
+    else
+      : > "$dest/$path"
+    fi
     [ "$(bytes "$dest/$path")" = "$size" ] || { echo "::error::Session snapshot size mismatch for $path"; return 1; }
     actual=$(digest "$dest/$path")
     [ "$actual" = "$hash" ] || { echo "::error::Session snapshot digest mismatch for $path"; return 1; }

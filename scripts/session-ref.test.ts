@@ -26,7 +26,7 @@ function fixture() {
   writeFileSync(join(sessions, "empty.jsonl"), "");
   const env = {
     SESSION_REF_PREFIX: "agent-sessions", MODEL_NAME: "test-model", SESSION_REF_REMOTE: remote,
-    SESSION_REF_CHUNK_BYTES: "8", CODEX_HOME: home, GITHUB_REPOSITORY: "rb-hq/test", GITHUB_OUTPUT: join(root, "out"),
+    CODEX_HOME: home, GITHUB_REPOSITORY: "rb-hq/test", GITHUB_OUTPUT: join(root, "out"),
   };
   return { root, remote, home, rollout, env, ref: `refs/agent-sessions/${key("test-model", "session-1")}` };
 }
@@ -65,9 +65,20 @@ test("appends another commit and keeps the previous history", () => {
   expect(run(["save", "session-1"], f.env).status).toBe(0);
   const first = commitIn(f);
   appendFileSync(f.rollout, "line three\n");
-  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: first }).status).toBe(0);
+  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: first, GITHUB_OUTPUT: join(f.root, "second") }).status).toBe(0);
   const count = git(["--git-dir", f.remote, "rev-list", "--count", f.ref]);
   expect(count.stdout.trim()).toBe("2");
+  const tree = (commit: string) => Object.fromEntries(git(["--git-dir", f.remote, "ls-tree", "-r", commit]).stdout.trim().split("\n").map(line => {
+    const [meta, path] = line.split("\t");
+    return [path, meta.split(" ")[2]];
+  }));
+  const before = tree(first), after = tree(commitIn(f, "second"));
+  const dir = `chunks/${createHash("sha256").update(f.rollout.replace(`${f.home}/`, "")).digest("hex")}/`;
+  // Appending one line adds one blob and reuses both earlier line blobs.
+  expect(after[`${dir}00000000`]).toBe(before[`${dir}00000000`]);
+  expect(after[`${dir}00000001`]).toBe(before[`${dir}00000001`]);
+  expect(before[`${dir}00000002`]).toBeUndefined();
+  expect(after[`${dir}00000002`]).toBeDefined();
   const restored = restoreTo(f, "restore");
   expect(readFileSync(join(restored, "sessions/2026/11/30/rollout-2026-11-30T00-00-00-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl"), "utf8")).toContain("line three");
 });
@@ -107,9 +118,9 @@ test("refuses to restore a path outside the destination", () => {
   const f = fixture();
   const hash = createHash("sha256").update("x").digest("hex");
   publishManifest(f, JSON.stringify({
-    version: 1,
-    files: [{ path: "../escape", size: 1, sha256: hash, chunks: [{ path: "chunks/x/0", size: 1, sha256: hash }] }],
-  }), { "chunks/x/0": "x" });
+    version: 2,
+    files: [{ path: "../escape", size: 1, sha256: hash, chunks: 1 }],
+  }), { "chunks/x/00000000": "x" });
   const destination = join(f.root, "safe");
   mkdirSync(destination, { recursive: true });
   const restore = run(["restore", "session-1", destination], f.env);
