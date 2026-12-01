@@ -21,19 +21,22 @@ LAST_COMMENT=$(jq -r '[.[] | select(.user.login == env.BOT_LOGIN and .state == "
 # Review comments must sit inside diff hunks, so must-fix issues elsewhere go into the body as permalinks, which GitHub renders as snippets.
 HUNKS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
   --jq '.[] | {(.filename): [.patch // "" | scan("@@ -\\d+(?:,\\d+)? \\+(\\d+)(?:,(\\d+))? @@") | (.[0] | tonumber) as $start | [$start, $start + (.[1] // "1" | tonumber)]]}' </dev/null | jq -cs add)
-# A finding an earlier review posted and nobody resolved is already on the pull request; posting it again would open a second thread for one root cause.
-# GraphQL bot logins omit the [bot] suffix used by REST.
-THREADS=$(bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null \
-  | jq -c --arg bot "$BOT_LOGIN" '[.[] | select(.isResolved == false and .firstComment.author == ($bot | rtrimstr("[bot]"))) | {path, line, body: .firstComment.body}]')
+# The agent identifies existing discussions by thread ID. Read current state
+# before trusting the reference; legacy verdicts without the field still work.
+THREADS=$(bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null)
 jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUNKS" --argjson threads "$THREADS" \
   --arg blob "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tree" \
   --argjson verdict "$VERDICT" --arg author "$PR_AUTHOR" --arg last "$LAST" --arg lastComment "$LAST_COMMENT" --arg commit "$current" '
   def in_diff: .line as $line | any($hunks[.path][]?; .[0] <= $line and $line < .[1]);
-  # The same wording on the same path is the same finding; a thread GitHub marked outdated keeps only its path and body to compare.
-  def reported: . as $issue | any($threads[]; .path == $issue.path and .body == $issue.message and (.line == null or .line == $issue.line));
-  if $review.conclusion == "failure" and $last == "CHANGES_REQUESTED"
-     and (env.GITHUB_EVENT_NAME | IN("issue_comment", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "repository_dispatch")) then empty
-  elif $review.conclusion == "failure" then [$review.annotations[] | select(.level == "failure") | select(reported | not)] as $issues
+  def reported: . as $issue |
+    if has("thread_id") then
+      ($issue.thread_id != null and any($threads[]; .isResolved == false and .threadId == $issue.thread_id))
+    else
+      # Legacy verdicts did not identify discussions explicitly.
+      any($threads[]; .isResolved == false and .firstComment.author == (env.BOT_LOGIN | rtrimstr("[bot]"))
+        and .path == $issue.path and .firstComment.body == $issue.message and (.line == null or .line == $issue.line))
+    end;
+  if $review.conclusion == "failure" then [$review.annotations[] | select(.level == "failure") | select(reported | not)] as $issues
     | ([$issues[] | select(in_diff)] | length) as $inline
     | ([$review.summary, ($issues[] | select(in_diff | not) | "\(.message)\n\($blob)/\(.path)#L\(.line)")] | join("\n\n")) as $body
     # Silence only repeats: a new inline finding still publishes even when the body matches, and a human pull request keeps the standing change request only when there is one.
@@ -41,7 +44,7 @@ jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUN
          and ($author == env.BOT_LOGIN or $last == "CHANGES_REQUESTED") then empty
       # Two runs can review one head; a standing change request with nothing new to say is not worth restating.
       elif $last == "CHANGES_REQUESTED" and $inline == 0 and ($issues | length) == 0 and $verdict.commit_id == $commit then empty
-      elif $inline == 0 and $lastComment != "" and $body == $lastComment then empty
+      elif ($issues | length) == 0 and $lastComment != "" and $body == $lastComment then empty
       else {
     event: (if $author == env.BOT_LOGIN then "COMMENT" else "REQUEST_CHANGES" end),
     # Restoring a change request still needs a body when every finding already has a thread.

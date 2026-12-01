@@ -45,9 +45,10 @@
           "path": { "type": "string" },
           "line": { "type": "integer" },
           "level": { "type": "string", "enum": ["notice", "warning", "failure"] },
-          "message": { "type": "string" }
+          "message": { "type": "string" },
+          "thread_id": { "type": ["string", "null"], "description": "Existing unresolved GitHub review thread ID covering this root cause; null for a new finding or branch review." }
         },
-        "required": ["path", "line", "level", "message"],
+        "required": ["path", "line", "level", "message", "thread_id"],
         "additionalProperties": false
       }
     }
