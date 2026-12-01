@@ -35,9 +35,10 @@ ref_for() { printf 'refs/%s/%s' "$SESSION_REF_PREFIX" "$(key_hash "$1")"; }
 
 git_ref() {
   # gh reads the renewed installation token from GH_CONFIG_DIR on each request.
+  # Snapshot commits are machine-written, so a runner's signing or hook config must never abort them.
   GH_TOKEN= GITHUB_TOKEN= GIT_TERMINAL_PROMPT=0 command git \
     -c credential.https://github.com.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' \
-    -c gc.auto=0 -c maintenance.auto=false "$@"
+    -c gc.auto=0 -c maintenance.auto=false -c commit.gpgSign=false -c core.hooksPath=/dev/null "$@"
 }
 
 digest() {

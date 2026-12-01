@@ -251,6 +251,18 @@ test("global Git settings preserve manifest paths and chunk bytes", () => {
   expect(readFileSync(join(dir, path))).toEqual(readFileSync(join(f.home, path)));
 });
 
+test("a runner's commit signing and hooks cannot block the snapshot commit", () => {
+  const f = fixture();
+  const hooks = join(f.root, "hooks"); mkdirSync(hooks);
+  const failing = join(hooks, "pre-commit"); writeFileSync(failing, "#!/bin/sh\nexit 1\n"); chmodSync(failing, 0o755);
+  const env = {
+    ...f.env, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "commit.gpgSign", GIT_CONFIG_VALUE_0: "true",
+    GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: hooks,
+  };
+  expect(run(["save", "session-1"], env).status).toBe(0);
+  expect(readFileSync(join(f.root, "out"), "utf8")).toContain("saved=true");
+});
+
 test("a snapshot save stops when Git reports an additional push destination", () => {
   const f = fixture();
   const realGit = Bun.which("git")!;
