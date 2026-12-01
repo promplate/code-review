@@ -4,13 +4,13 @@
 # Usage: session-ref.sh find <session-key> | restore <session-key> <dir> | save <session-key>
 set -euo pipefail
 
-: "${SESSION_REF_PREFIX:?Set session-ref-prefix to the ref namespace, for example agent-sessions}"
+: "${SESSION_REF_PREFIX:?Set session-data-storage type git-refs with a prefix, for example agent-sessions}"
 : "${MODEL_NAME:?MODEL_NAME is required to key a session ref}"
 case "$SESSION_REF_PREFIX" in
   refs|refs/*|heads|heads/*|tags|tags/*|*'{'*|*'}'*)
-    echo "::error::session-ref-prefix must be a plain ref namespace such as agent-sessions" >&2; exit 1 ;;
+    echo "::error::session-data-storage git-refs prefix must be a plain ref namespace such as agent-sessions" >&2; exit 1 ;;
 esac
-git check-ref-format "refs/$SESSION_REF_PREFIX/snapshot" || { echo "::error::Invalid session-ref-prefix" >&2; exit 1; }
+git check-ref-format "refs/$SESSION_REF_PREFIX/snapshot" || { echo "::error::Invalid session-data-storage git-refs prefix" >&2; exit 1; }
 command -v jq >/dev/null || { echo "::error::jq is required"; exit 1; }
 
 chunk_bytes=${SESSION_REF_CHUNK_BYTES:-16777216}
