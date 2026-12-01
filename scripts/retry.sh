@@ -103,11 +103,16 @@ for attempt in 1 2 3 4 5 6 7 8; do
     # A dropped connection can follow a request the server already applied, so a write never replays it.
     [[ "$writes" = false ]] || give_up "$@"
   else
-    # GraphQL validation, local command errors and unknown failures are terminal.
-    grep -Eiq \
-      -e 'i/o timeout|TLS handshake timeout|Client.Timeout|context deadline exceeded|connection timed out|operation timed out' \
-      -e 'connection (reset|refused|aborted)|could not resolve (host|proxy)|could not connect|failed to connect|error connecting to ' \
-      -e 'no such host|temporary failure in name resolution|network is unreachable' "$err" || give_up "$@"
+    # A failure that proves the request never reached the server is safe to repeat even for a write.
+    if grep -Eiq 'could not resolve (host|proxy)|could not connect|failed to connect|error connecting to |no such host|temporary failure in name resolution|network is unreachable|connection refused' "$err"; then
+      :
+    elif grep -Eiq 'connection (reset|aborted)|i/o timeout|TLS handshake timeout|Client.Timeout|context deadline exceeded|connection timed out|operation timed out' "$err"; then
+      # A connection that dropped mid-request may follow a write the server already applied, so a write ends here.
+      [[ "$writes" = false ]] || give_up "$@"
+    else
+      # GraphQL validation, local command errors and unknown failures are terminal.
+      give_up "$@"
+    fi
   fi
   [ "$attempt" = 8 ] || sleep "$delay"
   delay=$((delay * 2 > max_delay ? max_delay : delay * 2))

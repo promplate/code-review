@@ -798,7 +798,7 @@ esac
   expect(readFileSync(join(setup.dir, "creates"), "utf8")).toBe("create\n");
 });
 
-test("a create the head never lists is the only one made", () => {
+test("a create the head never lists opens no second check", () => {
   const setup = fixture();
   executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
   executable(setup.dir, "gh", `#!/bin/sh
@@ -813,10 +813,10 @@ case "$*" in
 esac
 `);
   const result = run("Open check run", setup, { DETAILS_URL: "details" }, root, 120000);
-  // A hundred listings found nothing, so the create really did not land and the retry is the first check.
-  expect(result.exitCode).toBe(0);
-  expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toContain("CHECK_ID=43");
-  expect(readFileSync(join(setup.dir, "creates"), "utf8").trim()).toBe("2");
+  // An empty listing never proves the create failed, so the step stops instead of opening a second check.
+  expect(result.exitCode).toBe(1);
+  expect(readFileSync(join(setup.dir, "creates"), "utf8").trim()).toBe("1");
+  expect(readFileSync(join(setup.dir, "github-env"), "utf8")).not.toContain("CHECK_ID=");
 });
 
 test("a check run that took the verdict keeps it when its reply is lost", () => {

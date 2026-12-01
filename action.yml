@@ -401,8 +401,9 @@ runs:
               [ -z "$id" ] || break
               sleep 2
             done
-            # The listing has had a hundred chances, so an absent check means the create never landed.
-            [ -n "$id" ] || id=$(create)
+            # A hundred empty listings cannot prove the create never landed, and a replay would open a check
+            # nobody finishes, so this run fails instead: the next attempt adopts the one that did land.
+            [ -n "$id" ] || exit 1
           fi
         fi
         [ -n "$id" ] || exit 1
