@@ -293,7 +293,7 @@ test("every publication precedes checkpointing and snapshot upload, while merge 
   expect(step("Save the session snapshot to its ref").env.SESSION_REF_BASE).toBe(`\${{ steps.${restored.id}.outputs.commit }}`);
   expect(index("Checkpoint published review")).toBeLessThan(index("Save the session snapshot to its ref"));
   expect(index("Save the session snapshot to its ref")).toBeLessThan(index("Merge PR"));
-  expect(step("Drop older session snapshots").if).toBe("steps.app-token.outputs.skip != 'true' && (inputs.session-ref-prefix == '' && steps.save-session.outputs.artifact-id)");
+  expect(step("Drop older session snapshots").if).toBe("steps.app-token.outputs.skip != 'true' && (steps.storage.outputs.type == 'workflow-artifacts' && steps.save-session.outputs.artifact-id)");
   // A failed publication skips the snapshot, but earlier saved drafts can still be released.
   expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always())");
 });
