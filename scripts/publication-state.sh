@@ -6,10 +6,8 @@ set -euo pipefail
 prefix='<!-- promplate-review-publication:v1:'
 api() { bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "$@" </dev/null; }
 checks() { api "repos/$GITHUB_REPOSITORY/commits/$1/check-runs?check_name=code-review&filter=all&per_page=100" --paginate; }
-case "$1" in
-  read)
-    [ -n "${PR_NUMBER:-}" ] || { printf '%s\n' '{"published":false,"deliveries":[]}'; exit 0; }
-    checks "$HEAD_SHA" | jq -cs -L "$GITHUB_ACTION_PATH/scripts" --arg bot "$BOT_LOGIN" --arg pr "$PR_NUMBER" --arg head "$HEAD_SHA" --arg prefix "$prefix" '
+read_head() {
+    checks "$1" | jq -cs -L "$GITHUB_ACTION_PATH/scripts" --arg bot "$BOT_LOGIN" --arg pr "$PR_NUMBER" --arg head "$1" --arg prefix "$prefix" '
       include "checks";
       def marker:
         (.output.text // "" | split("\n")[] | select(startswith($prefix) and endswith(" -->")))
@@ -20,6 +18,23 @@ case "$1" in
       | {pr: $pr, head: $head, published: ($records | length > 0),
          deliveries: (reduce ($records | reverse | .[].deliveries[] | select(type == "string")) as $id
            ([]; map(select(. != $id)) + [$id]) | .[-200:])}'
+}
+case "$1" in
+  read)
+    [ -n "${PR_NUMBER:-}" ] || { printf '%s\n' '{"published":false,"deliveries":[]}'; exit 0; }
+    current=$(read_head "$HEAD_SHA") || exit 1
+    # A synchronize webhook names the preceding head, including when a push rewrites history.
+    # Carry its receipts forward without treating its verdict as publication of the new head.
+    previous=
+    if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "$GITHUB_EVENT_PATH" ]; then
+      previous=$(jq -r --arg head "$HEAD_SHA" 'select(.action == "synchronize" and .after == $head) | .before // empty' "$GITHUB_EVENT_PATH") || exit 1
+    fi
+    if [ -n "$previous" ] && [ "$previous" != "$HEAD_SHA" ]; then
+      prior=$(read_head "$previous") || prior='{"deliveries":[]}'
+      jq -cn --argjson current "$current" --argjson prior "$prior" '$current | .head_deliveries = .deliveries | .deliveries = (reduce ($prior.deliveries[], $current.deliveries[]) as $id ([]; map(select(. != $id)) + [$id]) | .[-200:])'
+    else
+      printf '%s\n' "$current"
+    fi
     ;;
   write)
     head=$2

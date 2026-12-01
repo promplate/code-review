@@ -16,7 +16,8 @@ REVIEWS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPO
 VERDICT=$(jq -c '[.[] | select(.user.login == env.BOT_LOGIN and .state != "COMMENTED")] | last // {}' <<< "$REVIEWS")
 LAST=$(jq -r '.state // ""' <<< "$VERDICT")
 # On the App's own PRs, publish only a nonempty COMMENT review and use its body to avoid repeats.
-LAST_COMMENT=$(jq -r '[.[] | select(.user.login == env.BOT_LOGIN and .state == "COMMENTED")] | last | .body // ""' <<< "$REVIEWS")
+COMMENT_VERDICT=$(jq -c '[.[] | select(.user.login == env.BOT_LOGIN and .state == "COMMENTED" and (.body // "" | test("\\S")))] | last // {}' <<< "$REVIEWS")
+LAST_COMMENT=$(jq -r '.body // ""' <<< "$COMMENT_VERDICT")
 # A comment rarely changes the verdict, and repeating a change request would duplicate its threads.
 # Review comments must sit inside diff hunks, so must-fix issues elsewhere go into the body as permalinks, which GitHub renders as snippets.
 HUNKS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
@@ -26,11 +27,17 @@ HUNKS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSI
 bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null > "$RUNNER_TEMP/review-threads.json"
 jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUNKS" --slurpfile threads "$RUNNER_TEMP/review-threads.json" \
   --arg blob "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tree" \
-  --argjson verdict "$VERDICT" --arg author "$PR_AUTHOR" --arg last "$LAST" --arg lastComment "$LAST_COMMENT" --arg commit "$current" '
+  --argjson verdict "$VERDICT" --argjson commentVerdict "$COMMENT_VERDICT" --arg author "$PR_AUTHOR" --arg last "$LAST" --arg lastComment "$LAST_COMMENT" --arg commit "$current" '
   def in_diff: .line as $line | any($hunks[.path][]?; .[0] <= $line and $line < .[1]);
   def reported: . as $issue |
-    if has("thread_id") then
-      ($issue.thread_id != null and any($threads[0][]; .isResolved == false and .threadId == $issue.thread_id))
+    if $issue.thread_id != null then
+      any($threads[0][]; .isResolved == false and .threadId == $issue.thread_id)
+    elif $issue.review_id != null then
+      # Only an applicable, nonempty review body on this exact head can stand in for an out-of-diff finding.
+      ($issue | in_diff | not) and
+      (if $author == env.BOT_LOGIN then $commentVerdict else $verdict | select(.state == "CHANGES_REQUESTED") end
+        | .commit_id == $commit and (.id | tostring) == $issue.review_id and (.body // "" | test("\\S"))) // false
+    elif has("thread_id") or has("review_id") then false
     else
       # Legacy verdicts did not identify discussions explicitly.
       any($threads[0][]; .isResolved == false and .firstComment.author == (env.BOT_LOGIN | rtrimstr("[bot]"))
@@ -42,6 +49,11 @@ jq -n --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUN
     # Silence only repeats: a new inline finding still publishes even when the body matches, and a human pull request keeps the standing change request only when there is one.
     | if ($inline == 0 and ($issues | length) == 0 and ($review.summary | test("\\S") | not))
          and ($author == env.BOT_LOGIN or $last == "CHANGES_REQUESTED") then empty
+      # A self-review has no standing CHANGE_REQUESTED state. An explicitly referenced body
+      # already includes the failure summary; do not post its summary again by itself.
+      elif $author == env.BOT_LOGIN and ($issues | length) == 0 and
+        any($review.annotations[]; .level == "failure" and .review_id != null and reported) and
+        ($lastComment | startswith($review.summary + "\n\n")) then empty
       # Two runs can review one head; a standing change request with nothing new to say is not worth restating.
       elif $last == "CHANGES_REQUESTED" and $inline == 0 and ($issues | length) == 0 and $verdict.commit_id == $commit then empty
       # Findings outside the hunks live in the body and have no thread ID to match on the next review.

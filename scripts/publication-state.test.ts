@@ -16,6 +16,7 @@ function fixture() {
   writeFileSync(join(dir,"gh"), [
     "#!/bin/sh",
     'case "$*" in',
+    "*'commits/old/check-runs?'*) cat \"$RUNNER_TEMP/prior.json\" ;;",
     "*'commits/'*'/check-runs?'*) cat \"$RUNNER_TEMP/checks.json\" ;;",
     "*'/check-runs/9 -X PATCH'*) cat > \"$RUNNER_TEMP/patch.json\" ;;",
     "*'/check-runs/9'*) cat \"$RUNNER_TEMP/check.json\" ;;",
@@ -65,7 +66,7 @@ test("successful checkpoint preserves check metadata and replaces old local chec
   expect(patch.output.title).toBe(check.output.title);
   expect(patch.output.summary).toBe(check.output.summary);
   expect(patch.output.text.startsWith("Existing details\n")).toBe(true);
-  expect(existsSync(join(f.dir,"sessions/.github-deliveries.json"))).toBe(false);
+  expect(JSON.parse(readFileSync(join(f.dir,"sessions/.github-deliveries.json"),"utf8"))).toEqual(["second","first"]);
   expect(existsSync(join(f.dir,"sessions/.github-published-head"))).toBe(false);
   f.put("checks.json",{check_runs:[{...check,output:patch.output}]});
   expect(JSON.parse(f.run("publication-state.sh","read").stdout.toString()).deliveries).toEqual(["second","first"]);
@@ -85,16 +86,62 @@ test("a failed remote checkpoint retains the legacy files and never patches anot
 test.each([
   ["issue_comment", "created", true, true],
   ["issue_comment", "created", false, false],
-  ["pull_request_target", "synchronize", false, true],
+  ["pull_request_target", "synchronize", false, false],
+  ["pull_request_target", "synchronize", true, true],
 ] as const)("remote publication gates %s %s without a session snapshot", (event, action, consumed, skip) => {
   const f=fixture();
   f.put("event.json",{action,sender:{login:"writer"},comment:{id:1},issue:{number:7,pull_request:{}},pull_request:{number:7,head:{sha:"head"}}});
   // The issue-comment identity includes the current head when the event carries one.
   const delivery=new Bun.CryptoHasher("sha256").update("issue_comment:created:1:head:").digest("hex").slice(0,40);
-  f.put("checks.json",{check_runs:[{...check,output:{...check.output,text:marker("7","head",consumed?[delivery]:[])}}]});
+  f.put("checks.json",{check_runs:[{...check,output:{...check.output,text:marker("7","head",consumed?[event==="pull_request_target"?"sync:12":delivery]:[])}}]});
   const steps=Bun.YAML.parse(readFileSync(join(root,"action.yml"),"utf8")).runs.steps;
   const script=steps.find((entry:any)=>entry.name==="Skip activity another review already handled").run.replaceAll("${{ github.repository }}","owner/repo");
   const result=Bun.spawnSync(["bash","-eo","pipefail","-c",script],{env:{...f.env,GITHUB_EVENT_NAME:event}});
   expect(result.exitCode,result.stderr.toString()).toBe(0);
   expect(readFileSync(f.env.GITHUB_ENV,"utf8").includes("SKIP=true")).toBe(skip);
+});
+
+test("returning to a previously reviewed SHA does not consume the new push", () => {
+  const f=fixture();
+  f.put("event.json",{action:"synchronize",before:"old",after:"head",sender:{login:"writer"},number:7,pull_request:{number:7,head:{sha:"head"}}});
+  const current={...check,output:{...check.output,text:marker("7","head",["sync:10"])}};
+  const prior={...check,head_sha:"old",output:{...check.output,text:marker("7","old",["sync:11","comment-on-old"])}};
+  f.put("checks.json",{check_runs:[current]});
+  f.put("prior.json",{check_runs:[prior]});
+  const steps=Bun.YAML.parse(readFileSync(join(root,"action.yml"),"utf8")).runs.steps;
+  const gate=steps.find((entry:any)=>entry.name==="Skip activity another review already handled").run.replaceAll("${{ github.repository }}","owner/repo");
+  const runGate=()=>Bun.spawnSync(["bash","-eo","pipefail","-c",gate],{env:{...f.env,GITHUB_EVENT_NAME:"pull_request_target"}});
+  expect(runGate().exitCode).toBe(0);
+  expect(readFileSync(f.env.GITHUB_ENV,"utf8")).not.toContain("SKIP=true");
+  const publication=JSON.parse(readFileSync(join(f.dir,"pr-publication.json"),"utf8"));
+  expect(publication.head_deliveries).toEqual(["sync:10"]);
+  expect(publication.deliveries).toContain("comment-on-old");
+  f.put("prior.json",{check_runs:[{...prior,output:{...prior.output,text:marker("7","old",["sync:12"])}}]});
+  writeFileSync(f.env.GITHUB_ENV,"");
+  expect(runGate().exitCode).toBe(0);
+  expect(readFileSync(f.env.GITHUB_ENV,"utf8")).not.toContain("SKIP=true");
+  f.put("checks.json",{check_runs:[{...current,output:{...current.output,text:marker("7","head",["sync:12"])}}]});
+  writeFileSync(f.env.GITHUB_ENV,"");
+  expect(runGate().exitCode).toBe(0);
+  expect(readFileSync(f.env.GITHUB_ENV,"utf8")).toContain("SKIP=true");
+});
+
+test("a new head inherits receipts from the preceding head without inheriting its verdict", () => {
+  const f=fixture();
+  f.put("event.json",{action:"synchronize",before:"old",after:"head"});
+  f.put("checks.json",{check_runs:[check]});
+  f.put("prior.json",{check_runs:[{...check,head_sha:"old",output:{...check.output,text:marker("7","old",["comment-on-old"])}}]});
+  const result=f.run("publication-state.sh","read");
+  expect(result.exitCode,result.stderr.toString()).toBe(0);
+  expect(JSON.parse(result.stdout.toString())).toEqual({pr:"7",head:"head",published:false,head_deliveries:[],deliveries:["comment-on-old"]});
+  writeFileSync(join(f.dir,"pr-publication.json"),result.stdout);
+  const script=readFileSync(join(root,"scripts/run-review.sh"),"utf8");
+  const seed=script.slice(script.indexOf("# Seed the hook receipts"),script.indexOf('rm -f "$RUNNER_TEMP/injected.size"'));
+  expect(Bun.spawnSync(["bash","-eo","pipefail","-c",seed],{env:f.env}).exitCode).toBe(0);
+  writeFileSync(join(f.dir,"published-head"),"head\n");
+  expect(f.run("checkpoint-review.sh").exitCode).toBe(0);
+  const patch=JSON.parse(readFileSync(join(f.dir,"patch.json"),"utf8"));
+  f.put("checks.json",{check_runs:[{...check,output:patch.output}]});
+  f.put("event.json",{action:"created",sender:{login:"writer"}});
+  expect(JSON.parse(f.run("publication-state.sh","read").stdout.toString()).deliveries).toContain("comment-on-old");
 });
