@@ -471,8 +471,9 @@ runs:
 
     - name: Find the session to fork
       id: fork-snapshot
-      # A missing parent ref or cache can still have a session saved as an artifact.
-      if: steps.app-token.outputs.skip != 'true' && (steps.check.outputs.fork-key && !steps.snapshot.outputs.id && !steps.session-cache.outputs.cache-matched-key && !steps.fork-ref-snapshot.outputs.commit && (steps.storage.outputs.type == 'workflow-artifacts' || steps.fork-ref-snapshot.outcome == 'success' || (steps.selected-fork-cache.outcome == 'success' && !steps.selected-fork-cache.outputs.cache-matched-key)) && env.SKIP != 'true')
+      # A missing parent ref or cache can still have a session saved as an artifact. A ref that reports
+      # a commit but cannot be restored is just as missing as one that never existed.
+      if: steps.app-token.outputs.skip != 'true' && (steps.check.outputs.fork-key && !steps.snapshot.outputs.id && !steps.session-cache.outputs.cache-matched-key && !steps.verify-fork-ref.outputs.restored && (steps.storage.outputs.type == 'workflow-artifacts' || steps.fork-ref-snapshot.outcome == 'success' || (steps.selected-fork-cache.outcome == 'success' && !steps.selected-fork-cache.outputs.cache-matched-key)) && env.SKIP != 'true')
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
