@@ -2,8 +2,18 @@
 set -eo pipefail
 # Persist consumption only after every required publication succeeds, so a retry can replay failed delivery.
 mkdir -p "$CODEX_HOME/sessions"
-jq -Rsc 'split("\n") - [""] | reduce .[] as $id ([]; if index($id) then . else . + [$id] end) | .[-200:]' "$RUNNER_TEMP/injected-deliveries.log" > "$CODEX_HOME/sessions/.github-deliveries.json"
-# A successor still needs its own annotated review even if this run published an intermediate commit verdict.
-rm -f "$CODEX_HOME/sessions/.github-published-head"
 head=$(cat "$RUNNER_TEMP/published-head" 2>/dev/null || printf '%s' "$HEAD_SHA")
+# An actual PR publication leaves a head marker. Superseded checks and
+# commit-only verdicts cannot vouch for the PR review.
+if [ -n "$PR_NUMBER" ] && [ "$SUPERSEDED" != true ] && [ -s "$RUNNER_TEMP/published-head" ]; then
+  if bash "$GITHUB_ACTION_PATH/scripts/publication-state.sh" write "$head"; then
+    rm -f "$CODEX_HOME/sessions/.github-deliveries.json" "$CODEX_HOME/sessions/.github-published-head"
+    exit 0
+  fi
+  echo "::warning::Could not record the PR publication on GitHub; keeping a legacy session checkpoint."
+fi
+# Older snapshots, branch/issue sessions and interrupted marker writes remain
+# readable. A missing marker never implies that a commit or event was handled.
+jq -Rsc 'split("\n") - [""] | reduce .[] as $id ([]; if index($id) then . else . + [$id] end) | .[-200:]' "$RUNNER_TEMP/injected-deliveries.log" > "$CODEX_HOME/sessions/.github-deliveries.json"
+rm -f "$CODEX_HOME/sessions/.github-published-head"
 [ "$SUPERSEDED" = true ] || printf '%s\n' "$head" > "$CODEX_HOME/sessions/.github-published-head"

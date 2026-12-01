@@ -25,6 +25,7 @@ else
 fi
 # Seed the hook receipts from the restored session before processing new activity.
 if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[]' "$CODEX_HOME/sessions/.github-deliveries.json" > "$RUNNER_TEMP/injected-deliveries.log"; else : > "$RUNNER_TEMP/injected-deliveries.log"; fi
+[ ! -s "$RUNNER_TEMP/pr-publication.json" ] || jq -r '.deliveries[]?' "$RUNNER_TEMP/pr-publication.json" >> "$RUNNER_TEMP/injected-deliveries.log"
 rm -f "$RUNNER_TEMP/injected.size"
 if [ "$AGENT" = true ]; then
   SUBJECT="issue #$ISSUE_NUMBER" MENTION="#$ISSUE_NUMBER" COMMENT="gh issue comment $ISSUE_NUMBER --body-file -"
@@ -128,7 +129,7 @@ if [ -n "$FORK_KEY" ]; then
   [ ! -d "$CODEX_HOME/fork" ] || fork=$CODEX_HOME/fork
   cp -R "$fork/sessions" "$fork/last-thread-id" "$CODEX_HOME/"
   # The conversation transfers, but events filtered for the source PR were never consumed for this one.
-  rm -f "$CODEX_HOME/sessions/.github-deliveries.json" "$CODEX_HOME/sessions/.github-published-head"
+  rm -f "$CODEX_HOME/sessions/.github-deliveries.json" "$CODEX_HOME/sessions/.github-published-head" "$CODEX_HOME/sessions/.github-pending-drafts"
   ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec fork --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
     --output-schema "$GITHUB_ACTION_PATH/review-schema.json" \
     --output-last-message "$RUNNER_TEMP/review.json" \
