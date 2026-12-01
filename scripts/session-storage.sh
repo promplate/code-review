@@ -12,9 +12,7 @@ jq -se 'length == 1 and (.[0] | type == "object" and
 
 type=$(jq -r '.type // "workflow-artifacts"' <<<"$raw")
 case "$type" in
-  workflow-artifacts|artifacts|github-artifacts) type=workflow-artifacts ;;
-  github-actions-cache|actions-cache|cache) type=github-actions-cache ;;
-  git-refs) type=git-refs ;;
+  workflow-artifacts|git-refs|github-actions-cache) ;;
   *) echo "::error::Unknown session-data-storage type: $type" >&2; exit 1 ;;
 esac
 default_prefix() {

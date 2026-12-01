@@ -199,8 +199,6 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
-        SESSION_REF_REMOTE: ''
-        SESSION_REF_TOKEN: ''
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" find "$SESSION_KEY"
 
@@ -210,8 +208,6 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
-        SESSION_REF_REMOTE: ''
-        SESSION_REF_TOKEN: ''
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" restore "$SESSION_KEY" "$CODEX_HOME"
 
@@ -417,8 +413,6 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
-        SESSION_REF_REMOTE: ''
-        SESSION_REF_TOKEN: ''
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         FORK_KEY: ${{ steps.check.outputs.fork-key }}
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" find "$FORK_KEY"
@@ -430,8 +424,6 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
-        SESSION_REF_REMOTE: ''
-        SESSION_REF_TOKEN: ''
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         FORK_KEY: ${{ steps.check.outputs.fork-key }}
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" restore "$FORK_KEY" "$CODEX_HOME/fork"
@@ -732,8 +724,6 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
-        SESSION_REF_REMOTE: ''
-        SESSION_REF_TOKEN: ''
         SESSION_REF_BASE: ${{ steps.restore-session-ref.outputs.commit }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: |

@@ -76,15 +76,15 @@ build_tree() {
       done
     ' sh {} +
     # Derive the manifest from the captured blobs even if the source changed during the save.
-    count=$(cd "$tree/chunks/$path_hash" && find . -type f | wc -l | tr -d ' ')
+    count=$(find "$tree/chunks/$path_hash" -maxdepth 1 -type f | wc -l | tr -d ' ')
     if [ "$count" -gt 0 ]; then
       size=$(find "$tree/chunks/$path_hash" -maxdepth 1 -type f -exec cat {} + | wc -c | tr -d ' ')
       hash=$(find "$tree/chunks/$path_hash" -maxdepth 1 -type f -print0 | LC_ALL=C sort -z | xargs -0 cat | hash_stream)
     else
       size=0; hash=$(hash_stream < /dev/null)
     fi
-    entries+=("$(printf '{"path":%s,"size":%s,"sha256":"%s","chunks":%s}' \
-      "$(printf '%s' "$rel" | jq -Rs .)" "$size" "$hash" "$count")")
+    entries+=("$(printf '{"path":%s,"size":%s,"sha256":"%s"}' \
+      "$(printf '%s' "$rel" | jq -Rs .)" "$size" "$hash")")
   done
   {
     printf '{"version":2,"model":%s,"files":[' "$(printf '%s' "$MODEL_NAME" | jq -R .)"
@@ -124,20 +124,15 @@ prepare() {
 
 restore_files() {
   local work=$1 dest=$2 manifest=$work/manifest.json
-  local entries entry path hash size count path_hash actual
+  local entries entry path hash size path_hash actual
   jq -e '(.version == 1 or .version == 2) and (.files | type == "array")' "$manifest" >/dev/null \
     || { echo "::error::Unsupported session snapshot manifest"; return 1; }
-  # Both layouts use numbered blobs in the path's directory. Version 1 listed them individually.
-  entries=$(jq -c '.version as $version | .files[] | if $version == 1 then
-    .chunks |= (if type == "array" then length else error("Invalid chunk list") end)
-    else . end' "$manifest") || { echo "::error::Unreadable session snapshot manifest"; return 1; }
+  # Older manifests listed their chunks; both layouts use numbered blobs in the path's directory.
+  entries=$(jq -c '.files[]' "$manifest") || { echo "::error::Unreadable session snapshot manifest"; return 1; }
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
-    IFS= read -r -d '' path < <(jq -j '.path, "\u0000"' <<<"$entry") || return 1
-    hash=$(jq -r .sha256 <<<"$entry"); size=$(jq -r .size <<<"$entry"); count=$(jq -r .chunks <<<"$entry")
-    if [ "$path" = "null" ] || [ "$hash" = "null" ] || [ "$size" = "null" ] || [ "$count" = "null" ]; then
-      echo "::error::Malformed session snapshot manifest entry"; return 1
-    fi
+    { IFS= read -r -d '' path && IFS= read -r -d '' hash && IFS= read -r -d '' size; } \
+      < <(jq -j '.path, "\u0000", .sha256, "\u0000", .size, "\u0000"' <<<"$entry") || return 1
     # A snapshot may only restore the files Codex itself keeps; config, auth and hooks must not come from it.
     case "$path" in
       sessions/*|last-thread-id|check-runs.jsonl) ;;
@@ -146,15 +141,11 @@ restore_files() {
     case "$path" in
       ""|/*|..|../*|*/../*|*/..) echo "::error::Unsafe session snapshot path: $path"; return 1 ;;
     esac
-    [[ "$size" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] || { echo "::error::Malformed session snapshot manifest entry"; return 1; }
-    # Some split implementations wrote one zero-byte blob for an empty input.
-    if [ "$size" -eq 0 ]; then [ "$count" -le 1 ] || { echo "::error::Malformed session snapshot manifest entry"; return 1; }
-    elif [ "$count" -lt 1 ] || [ "$count" -gt "$size" ]; then echo "::error::Malformed session snapshot manifest entry"; return 1
-    fi
+    [[ "$size" =~ ^[0-9]+$ ]] || { echo "::error::Malformed session snapshot manifest entry"; return 1; }
     path_hash=$(printf '%s' "$path" | hash_stream)
     [[ "$path" != */* ]] || mkdir -p "$dest/${path%/*}"
     # Archive order is Git tree order, so the zero-padded chunk names concatenate back in line order.
-    if [ "$count" -gt 0 ]; then
+    if [ "$size" -gt 0 ]; then
       GIT_ATTR_NOSYSTEM=1 git_ref -C "$work" -c core.attributesFile=/dev/null archive --format=tar FETCH_HEAD "chunks/$path_hash" \
         | tar -xO -f - > "$dest/$path" || { echo "::error::Missing session snapshot chunks for $path"; return 1; }
     else

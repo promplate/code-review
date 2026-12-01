@@ -143,7 +143,7 @@ test("refuses to restore a path outside the destination", () => {
   const hash = createHash("sha256").update("x").digest("hex");
   publishManifest(f, JSON.stringify({
     version: 2,
-    files: [{ path: "../escape", size: 1, sha256: hash, chunks: 1 }],
+    files: [{ path: "../escape", size: 1, sha256: hash }],
   }), { "chunks/x/00000000": "x" });
   const destination = join(f.root, "safe");
   mkdirSync(destination, { recursive: true });
