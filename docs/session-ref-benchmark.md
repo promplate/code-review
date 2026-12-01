@@ -82,10 +82,15 @@ The cache does not change the plaintext storage representation. The tiny byte
 differences between plaintext runs come from independently created commits and
 packs, not reduced session contents.
 
-Encryption has a measurable cost. Unchanged chunks keep their original
-ciphertext, while changed chunks and the complete changed manifest receive
-fresh randomized encryption. In the 10 MiB, eleven-snapshot case, encrypted
-objects occupy 6.883 MiB after local GC versus 4.096 MiB for plaintext. At
+Each measured series appends to one session. Git can also delta-compress
+similar plaintext blobs across refs when packing, even if the commits have no
+common parent. The benchmark does not measure packed sizes across forks.
+
+Within a session, unchanged chunks at the same path keep their original
+ciphertext. A fork encrypts inherited chunks again on its first save, so
+they occupy separate Git objects. Changed chunks and the complete changed
+manifest receive fresh randomized encryption. In the 10 MiB, eleven-snapshot
+case, encrypted objects occupy 6.883 MiB after local GC versus 4.096 MiB for plaintext. At
 100 MiB and four snapshots, the corresponding totals are 51.930 and 38.563 MiB.
 Ciphertext does not retain plaintext's cross-object compression opportunities,
 and each changed encrypted manifest remains in history.
