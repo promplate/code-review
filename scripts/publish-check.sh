@@ -61,9 +61,14 @@ if ! printf '%s' "$payload" | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api
   # retry.sh never replays a write whose reply was lost, and it must not here: GitHub appends a
   # patch's annotations to the ones already on the check run, so a resend would post every finding twice.
   # A lost reply may still have been applied, so ask the check run — but another attempt can have
-  # completed this same check, so only this verdict, whole, counts as the patch having landed.
-  expected=$(printf '%s' "$payload" | jq -c '{conclusion, title: .output.title, summary: .output.summary, annotations: (.output.annotations | length)}')
-  actual=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" </dev/null \
-    | jq -c '{conclusion, title: .output.title, summary: .output.summary, annotations: (.output.annotations_count // 0)}') || actual=
-  [ "$actual" = "$expected" ] || exit 1
+  # completed this same check and annotations are appended, never replaced, so its count and summary
+  # can match a patch that never arrived. Compare what was submitted against what the check holds.
+  actual=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID/annotations?per_page=100" --paginate </dev/null \
+    | jq -s 'add // []') || actual=
+  conclusion=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" </dev/null | jq -r '.conclusion // ""') || conclusion=
+  printf '%s' "$payload" | jq -e --argjson actual "${actual:-[]}" --arg conclusion "$conclusion" '
+    def identity: [.path, .start_line, .end_line, .annotation_level, .message];
+    (.conclusion == $conclusion) and ([.output.annotations[] | identity] as $want
+      | ($actual | map(identity)) as $have
+      | all($want[]; . as $one | ([$want[] | select(. == $one)] | length) <= ([$have[] | select(. == $one)] | length)))' > /dev/null || exit 1
 fi

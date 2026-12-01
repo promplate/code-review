@@ -678,10 +678,14 @@ esac
 test("a check run that took the verdict keeps it when its reply is lost", () => {
   // A lost reply never resends, because GitHub appends the annotations a second patch carries.
   // Only the whole verdict counts as applied: another attempt can have completed the same check.
-  const cases = {
-    taken: `tail -1 "$RUNNER_TEMP/patches.jsonl" | jq -c '{status: "completed", conclusion, output: {title: .output.title, summary: .output.summary, annotations_count: (.output.annotations | length)}}'`,
-    foreign: `printf '%s' '{"status":"completed","conclusion":"neutral","output":{"title":"Review failed","summary":"Codex failed before posting a verdict.","annotations_count":0}}'`,
-    running: `printf '%s' '{"status":"in_progress","conclusion":null,"output":{"title":"","summary":"","annotations_count":0}}'`,
+  // Annotations are appended, so a reused check holds earlier findings and a count proves nothing.
+  const elsewhere = `{"path":"b.ts","start_line":2,"end_line":2,"annotation_level":"failure","message":"Elsewhere"}`;
+  const cases: Record<string, { annotations: string; conclusion: string; ok: boolean }> = {
+    taken: { annotations: `tail -1 "$RUNNER_TEMP/patches.jsonl" | jq -c '.output.annotations'`, conclusion: `tail -1 "$RUNNER_TEMP/patches.jsonl" | jq -c '{conclusion}'`, ok: true },
+    earlier: { annotations: `printf '%s' '[${elsewhere},{"path":"a.ts","start_line":1,"end_line":1,"annotation_level":"warning","message":"Check this"}]'`, conclusion: `printf '%s' '{"conclusion":"success"}'`, ok: true },
+    foreign: { annotations: `printf '%s' '[${elsewhere}]'`, conclusion: `printf '%s' '{"conclusion":"neutral"}'`, ok: false },
+    sameCount: { annotations: `printf '%s' '[{"path":"b.ts","start_line":2,"end_line":2,"annotation_level":"warning","message":"Check this"}]'`, conclusion: `printf '%s' '{"conclusion":"success"}'`, ok: false },
+    running: { annotations: `printf '%s' '[]'`, conclusion: `printf '%s' '{"conclusion":""}'`, ok: false },
   };
   for (const [kind, reply] of Object.entries(cases)) {
     const setup = fixture();
@@ -691,13 +695,14 @@ test("a check run that took the verdict keeps it when its reply is lost", () => 
 case "$*" in
   *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
   *'/check-runs/10 -X PATCH'*) jq -c . >> "$RUNNER_TEMP/patches.jsonl"; printf 'Patch "https://api.github.com/repos/owner/repo/check-runs/10": EOF\\n' >&2; exit 1 ;;
-  *'/check-runs/10'*) ${reply} ;;
+  *'/check-runs/10/annotations'*) ${reply.annotations} ;;
+  *'/check-runs/10'*) ${reply.conclusion} ;;
   *) exit 1 ;;
 esac
 `);
     writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "Reviewed", commits: [{ sha: "head", conclusion: "success" }], annotations: [{ path: "a.ts", line: 1, level: "warning", message: "Check this" }] }));
     const result = run("Publish check run", setup, { GH_TOKEN: "" });
-    expect([kind, result.exitCode]).toEqual([kind, kind === "taken" ? 0 : 1]);
+    expect([kind, result.exitCode]).toEqual([kind, reply.ok ? 0 : 1]);
     const patches = readFileSync(join(setup.dir, "patches.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
     expect(patches).toHaveLength(1);
     expect(patches[0].output.annotations).toEqual([{ path: "a.ts", start_line: 1, end_line: 1, annotation_level: "warning", message: "Check this" }]);
