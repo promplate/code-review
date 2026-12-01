@@ -76,7 +76,8 @@ test("the storage selector accepts the same encryption flags as the snapshot wri
     expect(normalized.result.status).toBe(0);
     expect(normalized.output()).toContain("encryption=true\n");
     expect(run(type, { ENCRYPT_SNAPSHOTS: "\n FaLsE\t" }).output()).toContain("encryption=false\n");
-    for (const flag of ["", "f alse", "t\nrue"]) {
+    expect(run(type, { ENCRYPT_SNAPSHOTS: "\u00a0TrUe\ufeff", LC_ALL: "C" }).output()).toContain("encryption=true\n");
+    for (const flag of ["", "f alse", "t\nrue", "\u0085true"]) {
       expect(run(type, { ENCRYPT_SNAPSHOTS: flag }).result.status).not.toBe(0);
     }
   }

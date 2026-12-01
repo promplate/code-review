@@ -21,9 +21,10 @@ case "$type" in
   github-actions-cache) key_prefix=$prefix ;;
 esac
 
-encryption=$(printf '%s' "${ENCRYPT_SNAPSHOTS-false}" | tr '[:upper:]' '[:lower:]')
-encryption=${encryption#"${encryption%%[![:space:]]*}"}
-encryption=${encryption%"${encryption##*[![:space:]]}"}
+# Match String.trim() in snapshot.ts independently of the runner's locale.
+encryption=$(jq -nr --arg value "${ENCRYPT_SNAPSHOTS-false}" '
+  "[\\p{Zs}\t-\r\u2028\u2029\uFEFF]" as $space |
+  $value | gsub("\\A\($space)+|\($space)+\\z"; "") | ascii_downcase')
 case "$encryption" in
   true)
     [ "$type" != github-actions-cache ] || { echo "::error::encrypt-snapshots is not supported with github-actions-cache" >&2; exit 1; } ;;
