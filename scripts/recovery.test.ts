@@ -905,6 +905,9 @@ test.each([
   ["sessions/.github-pending-drafts", { SNAPSHOT_ID: "" }, true],
   ["forked-prs", { SNAPSHOT_ID: "", CACHE_HIT: "true", SESSION_STORAGE_TYPE: "github-actions-cache", GITHUB_REF: "refs/heads/main" }, true],
   ["forked-prs", { SNAPSHOT_ID: "", CACHE_HIT: "true", SESSION_STORAGE_TYPE: "github-actions-cache", GITHUB_REF: "refs/pull/7/merge" }, false],
+  ["sessions/.github-pending-drafts", { CACHE_HIT: "true", SESSION_STORAGE_TYPE: "github-actions-cache", GITHUB_REF: "refs/heads/main" }, true],
+  ["sessions/.github-pending-drafts", { CACHE_HIT: "true", SESSION_STORAGE_TYPE: "github-actions-cache", GITHUB_REF: "refs/heads/other" }, false],
+  ["sessions/.github-pending-drafts", { CACHE_HIT: "", SESSION_STORAGE_TYPE: "github-actions-cache", GITHUB_REF: "refs/heads/main" }, false],
 ])("draft release accepts optional lists: %s", (file, extra, released) => {
   const setup = fixture(), url = "https://github.com/owner/repo/pull/8";
   if (file) writeFileSync(join(setup.dir, file), `${url}\n`);

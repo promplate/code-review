@@ -761,7 +761,11 @@ runs:
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
-      run: bash "$GITHUB_ACTION_PATH/scripts/require-private-session-repo.sh"
+      run: |
+        bash "$GITHUB_ACTION_PATH/scripts/require-private-session-repo.sh"
+        if [ -s "$RUNNER_TEMP/forked-prs" ] || [ -s "$CODEX_HOME/sessions/.github-pending-drafts" ]; then
+          echo "handoff=true" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Save the session snapshot to the Actions cache
       id: save-session-cache
@@ -776,9 +780,9 @@ runs:
           ${{ env.CODEX_HOME }}/check-runs.jsonl
         key: ${{ steps.storage.outputs.key_prefix }}-${{ env.MODEL_NAME }}-${{ env.SESSION_KEY }}:${{ github.run_id }}-${{ github.run_attempt }}
 
-    - name: Verify the cached snapshot for newly opened drafts
+    - name: Verify the cached snapshot for draft handoffs
       id: saved-cache
-      if: steps.app-token.outputs.skip != 'true' && (steps.save-session-cache.outcome == 'success' && env.FORKED_PRS == 'true')
+      if: steps.app-token.outputs.skip != 'true' && (steps.save-session-cache.outcome == 'success' && steps.private-cache-repo.outputs.handoff == 'true')
       continue-on-error: true
       uses: actions/cache/restore@v6
       with:
@@ -816,17 +820,24 @@ runs:
         SAVED_REF: ${{ steps.save-session-ref.outputs.commit }}
         CACHE_HIT: ${{ steps.saved-cache.outputs.cache-hit }}
         SESSION_STORAGE_TYPE: ${{ steps.storage.outputs.type }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         [ -n "$CODEX_HOME" ] || exit 0
-        # Cache entries are scoped to the ref that wrote them: another pull request cannot restore this one's merge ref.
-        if [ "$SESSION_STORAGE_TYPE" = github-actions-cache ] && [ "${GITHUB_REF:-}" != "${GITHUB_REF#refs/pull/}" ]; then
-          echo "::warning::Session caches written on a pull-request merge ref cannot be restored by another pull request, so drafts stay draft. Use workflow-artifacts or git-refs to hand a session to a child review."
-          exit 0
-        fi
         opened=$(if [ -f "$RUNNER_TEMP/forked-prs" ]; then cat "$RUNNER_TEMP/forked-prs"; fi) || exit 1
         restored=$(if [ -f "$CODEX_HOME/sessions/.github-pending-drafts" ]; then cat "$CODEX_HOME/sessions/.github-pending-drafts"; fi) || exit 1
         pending=$(printf '%s\n%s\n' "$opened" "$restored" | sed '/^$/d' | sort -u)
         [ -n "$pending" ] || exit 0
+        if [ "$SESSION_STORAGE_TYPE" = github-actions-cache ]; then
+          # Only the default branch is shared regardless of the child's base or trigger.
+          if [ -z "$DEFAULT_BRANCH" ] || [ "${GITHUB_REF:-}" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::warning::This session cache cannot be restored by another pull request reliably, so drafts stay draft. Use workflow-artifacts or git-refs for this handoff."
+            exit 0
+          fi
+          if [ "$CACHE_HIT" != true ]; then
+            echo "::warning::The newly saved session cache could not be verified, so drafts stay draft."
+            exit 0
+          fi
+        fi
         # A draft this run opened can only fork the session it was written into; drafts an earlier run left pending were already waiting after a save.
         if [ -n "$(printf '%s' "$opened" | sed '/^$/d')" ]; then
           listed=false
