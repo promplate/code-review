@@ -41,6 +41,16 @@ git_ref() {
     -c gc.auto=0 -c maintenance.auto=false -c commit.gpgSign=false -c core.hooksPath=/dev/null "$@"
 }
 
+# ls-remote and fetch only read, so replaying one cannot corrupt a snapshot.
+retry_read() {
+  local attempt out
+  for attempt in 1 2 3 4; do
+    if out=$(git_ref "$@"); then printf '%s\n' "$out"; return 0; fi
+    [ "$attempt" = 4 ] || { echo "::notice::Retrying a session snapshot read after a transient failure." >&2; sleep $((attempt * 2)); }
+  done
+  return 1
+}
+
 digest() {
   hash_stream < "$1"
 }
@@ -111,7 +121,7 @@ build_tree() {
 # ls-remote patterns also match suffixes. Only an exact match identifies this session.
 lookup_tip() {
   require_snapshot_url ls-remote --get-url "$remote" || return 1
-  git_ref ls-remote "$remote" "$1" | awk -v want="$1" '$2 == want { print $1 }'
+  retry_read ls-remote "$remote" "$1" | awk -v want="$1" '$2 == want { print $1 }'
 }
 
 # Git can inherit URL rewrites and additional push destinations on a self-hosted runner.
@@ -153,7 +163,7 @@ prepare() {
     unset GIT_OBJECT_DIRECTORY
     rm "$work/.git/shallow"
   fi
-  git_ref -C "$work" fetch -q --no-tags --depth 1 origin "$tip" || return 1
+  retry_read -C "$work" fetch -q --no-tags --depth 1 origin "$tip" || return 1
 }
 
 export_tree() {

@@ -284,6 +284,18 @@ function instrumentGit(f: ReturnType<typeof fixture>, body: string) {
   return { PATH: `${f.root}:${process.env.PATH}`, FIXTURE_GIT: realGit };
 }
 
+test("a transient session ref lookup failure is retried instead of ending the review", () => {
+  const f = fixture();
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const state = join(f.root, "flaked");
+  const wrapped = instrumentGit(f, `case " $* " in *" --get-url "*) ;; *" ls-remote "*)
+  if [ ! -e "$FLAKY_STATE" ]; then : > "$FLAKY_STATE"; echo 'the remote end hung up unexpectedly' >&2; exit 128; fi;; esac`);
+  const found = join(f.root, "find");
+  const find = run(["find", "session-1"], { ...f.env, ...wrapped, FLAKY_STATE: state, GITHUB_OUTPUT: found });
+  expect(find.status).toBe(0);
+  expect(readFileSync(found, "utf8")).toContain(`ref=${f.ref}`);
+});
+
 test("restore and save reuse complete cached objects without downloading the snapshot again", () => {
   const f = fixture(); expect(run(["save", "session-1"], f.env).status).toBe(0);
   const first = commitIn(f), calls = join(f.root, "fetches"), cache = join(f.root, "cache");
