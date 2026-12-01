@@ -1009,12 +1009,17 @@ esac
   expect(readFileSync(join(setup.dir, "ready"), "utf8")).toBe(`${base}/9\n`);
 });
 
-test("a failed publication releases only drafts an earlier run left pending", () => {
+test("a cache match counts for draft release on ordinary runs as well as retries", () => {
+  expect(step("Mark forked PRs ready").env.RESTORED_CACHE).toBe("${{ steps.selected-cache.outputs.cache-matched-key != '' }}");
+});
+
+test.each(["workflow-artifacts", "github-actions-cache"])("a failed publication releases only drafts an earlier run left pending (%s)", storage => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "forked-prs"), "https://github.com/owner/repo/pull/8\n");
   writeFileSync(join(setup.dir, "sessions/.github-pending-drafts"), "https://github.com/owner/repo/pull/9\n");
   executable(setup.dir, "gh", '#!/bin/sh\ncase "$1 $2" in\n  "pr view") echo true ;;\n  "pr ready") echo "$3" >> "$RUNNER_TEMP/ready" ;;\n  *) exit 1 ;;\nesac\n');
-  const result = run("Mark forked PRs ready", setup, { SNAPSHOT_ID: "" });
+  const result = run("Mark forked PRs ready", setup, { SESSION_STORAGE_TYPE: storage, GITHUB_REF: "refs/heads/main",
+    RESTORED_CACHE: String(storage === "github-actions-cache"), CACHE_HIT: "", SNAPSHOT_ID: "" });
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toContain("stay draft");
   expect(readFileSync(join(setup.dir, "ready"), "utf8")).toBe("https://github.com/owner/repo/pull/9\n");
