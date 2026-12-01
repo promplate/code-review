@@ -14,8 +14,15 @@ case "$type" in
   git-refs) type=git-refs ;;
   *) echo "::error::Unknown session-data-storage type: $type" >&2; exit 1 ;;
 esac
-prefix=$(jq -r '.prefix // "agent-sessions"' <<<"$raw")
-key_prefix=$(jq -r '."key-prefix" // "code-review"' <<<"$raw")
+default_prefix() {
+  case "$type" in
+    workflow-artifacts) printf 'agent-session-' ;;
+    git-refs) printf 'agent-sessions' ;;
+    *) printf 'code-review' ;;
+  esac
+}
+prefix=$(jq -r --arg default "$(default_prefix)" 'if .prefix != null then .prefix elif ."key-prefix" != null then ."key-prefix" else $default end' <<<"$raw")
+key_prefix=$prefix
 
 encryption=$(printf '%s' "${ENCRYPT_SNAPSHOTS:-false}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
 case "$encryption" in
@@ -25,19 +32,18 @@ case "$encryption" in
   *) echo "::error::encrypt-snapshots must be true or false" >&2; exit 1 ;;
 esac
 
-if [ "$type" = git-refs ]; then
-  case "$prefix" in
-    ''|refs|refs/*|heads|heads/*|tags|tags/*|*'{'*|*'}'*) echo "::error::git-refs requires a plain ref prefix such as agent-sessions" >&2; exit 1 ;;
-  esac
-  git check-ref-format "refs/$prefix/snapshot" || { echo "::error::Invalid git-refs prefix: $prefix" >&2; exit 1; }
-fi
+case "$type" in
+  workflow-artifacts|github-actions-cache)
+    [[ "$prefix" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::$type prefix must contain only letters, digits, dots, underscores or hyphens" >&2; exit 1; } ;;
+  git-refs)
+    case "$prefix" in
+      ''|refs|refs/*|heads|heads/*|tags|tags/*|*'{'*|*'}'*) echo "::error::git-refs requires a plain ref prefix such as agent-sessions" >&2; exit 1 ;;
+    esac
+    git check-ref-format "refs/$prefix/snapshot" || { echo "::error::Invalid git-refs prefix: $prefix" >&2; exit 1; } ;;
+esac
 if [ "$type" != workflow-artifacts ]; then
   bash "$(dirname "$0")/require-private-session-repo.sh"
 fi
-case "$key_prefix" in
-  ''|*' '*|*'/'*) echo "::error::github-actions-cache key-prefix must be a non-empty token" >&2; exit 1 ;;
-esac
-
 if [ "$type" = github-actions-cache ] && [ "${GITHUB_REF:-}" != "${GITHUB_REF#refs/pull/}" ]; then
   echo "::warning::github-actions-cache is scoped to this pull-request merge ref; other triggers for the same session will not see it." >&2
 fi

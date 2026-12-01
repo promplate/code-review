@@ -24,8 +24,8 @@ test("defaults to workflow artifacts", () => {
   const { result, output } = run("");
   expect(result.status).toBe(0);
   expect(output()).toContain("type=workflow-artifacts");
-  expect(output()).toContain("prefix=agent-sessions");
-  expect(output()).toContain("key_prefix=code-review");
+  expect(output()).toContain("prefix=agent-session-");
+  expect(output()).toContain("key_prefix=agent-session-");
 });
 
 test("accepts git refs with a configurable prefix", () => {
@@ -42,8 +42,16 @@ test("accepts the Actions cache with a key prefix", () => {
   expect(output()).toContain("key_prefix=probe");
 });
 
+test("accepts a custom artifact prefix", () => {
+  const { result, output } = run('{"type":"workflow-artifacts","prefix":"probe-"}');
+  expect(result.status).toBe(0);
+  expect(output()).toContain("type=workflow-artifacts");
+  expect(output()).toContain("prefix=probe-");
+});
+
 test("rejects unknown types, invalid JSON and encryption outside artifacts", () => {
   expect(run('{"type":"nope"}').result.status).not.toBe(0);
   expect(run("{").result.status).not.toBe(0);
   expect(run('{"type":"git-refs"}', { ENCRYPT_SNAPSHOTS: "true" }).result.status).not.toBe(0);
+  expect(run('{"type":"workflow-artifacts","prefix":"bad/prefix"}').result.status).not.toBe(0);
 });

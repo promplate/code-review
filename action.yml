@@ -222,6 +222,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        SESSION_ARTIFACT_PREFIX: ${{ steps.storage.outputs.prefix }}
       run: bash "$GITHUB_ACTION_PATH/scripts/session-artifacts.sh" "$SESSION_KEY"
 
     - name: Restore codex session
@@ -427,6 +428,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        SESSION_ARTIFACT_PREFIX: ${{ steps.storage.outputs.prefix }}
         FORK_KEY: ${{ steps.check.outputs.fork-key }}
       run: bash "$GITHUB_ACTION_PATH/scripts/session-artifacts.sh" "$FORK_KEY"
 
@@ -447,6 +449,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        SESSION_ARTIFACT_PREFIX: ${{ steps.storage.outputs.prefix }}
         FORK_KEY: ${{ steps.check.outputs.fork-key }}
         REPLACE_SNAPSHOT_ID: ${{ steps.fork-snapshot.outputs.id }}
       run: |
@@ -730,6 +733,7 @@ runs:
       env:
         BROKER: ${{ inputs.broker }}
         GH_TOKEN: ${{ github.token }}
+        SESSION_ARTIFACT_PREFIX: ${{ steps.storage.outputs.prefix }}
         SNAPSHOT_ID: ${{ steps.save-session.outputs.artifact-id }}
       run: |
         older=$(bash "$GITHUB_ACTION_PATH/scripts/session-artifacts.sh" "$SESSION_KEY" "$SNAPSHOT_ID")
