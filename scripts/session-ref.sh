@@ -62,12 +62,21 @@ build_tree() {
     path_hash=$(printf '%s' "$rel" | hash_stream)
     mkdir -p "$tree/chunks/$path_hash"
     # Sessions are append-only JSONL, so each line becomes its own blob; other files stay whole.
-    case "$rel" in
-      *.jsonl) split -l 1 -d -a 8 "$file" "$tree/chunks/$path_hash/" ;;
-      *) [ ! -s "$file" ] || cp "$file" "$tree/chunks/$path_hash/00000000" ;;
-    esac
+    if [ -s "$file" ]; then
+      case "$rel" in
+        *.jsonl) split -l 1 -d -a 8 "$file" "$tree/chunks/$path_hash/" ;;
+        *) cat "$file" > "$tree/chunks/$path_hash/00000000" ;;
+      esac
+    fi
+    # GitHub rejects blobs over 100 MiB. Keep each oversized record's pieces together in tree order.
+    find "$tree/chunks/$path_hash" -type f -size +104857600c -exec sh -ec '
+      for chunk do
+        split -b 16777216 -d -a 8 "$chunk" "$chunk-"
+        rm "$chunk"
+      done
+    ' sh {} +
     # Derive the manifest from the captured blobs even if the source changed during the save.
-    count=$(find "$tree/chunks/$path_hash" -maxdepth 1 -type f | wc -l | tr -d ' ')
+    count=$(cd "$tree/chunks/$path_hash" && find . -type f | wc -l | tr -d ' ')
     if [ "$count" -gt 0 ]; then
       size=$(find "$tree/chunks/$path_hash" -maxdepth 1 -type f -exec cat {} + | wc -c | tr -d ' ')
       hash=$(find "$tree/chunks/$path_hash" -maxdepth 1 -type f -print0 | LC_ALL=C sort -z | xargs -0 cat | hash_stream)
@@ -116,9 +125,12 @@ prepare() {
 restore_files() {
   local work=$1 dest=$2 manifest=$work/manifest.json
   local entries entry path hash size count path_hash actual
-  jq -e '.version == 2 and (.files | type == "array")' "$manifest" >/dev/null \
+  jq -e '(.version == 1 or .version == 2) and (.files | type == "array")' "$manifest" >/dev/null \
     || { echo "::error::Unsupported session snapshot manifest"; return 1; }
-  entries=$(jq -c '.files[]' "$manifest") || { echo "::error::Unreadable session snapshot manifest"; return 1; }
+  # Both layouts use numbered blobs in the path's directory. Version 1 listed them individually.
+  entries=$(jq -c '.version as $version | .files[] | if $version == 1 then
+    .chunks |= (if type == "array" then length else error("Invalid chunk list") end)
+    else . end' "$manifest") || { echo "::error::Unreadable session snapshot manifest"; return 1; }
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
     IFS= read -r -d '' path < <(jq -j '.path, "\u0000"' <<<"$entry") || return 1
@@ -135,15 +147,15 @@ restore_files() {
       ""|/*|..|../*|*/../*|*/..) echo "::error::Unsafe session snapshot path: $path"; return 1 ;;
     esac
     [[ "$size" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] || { echo "::error::Malformed session snapshot manifest entry"; return 1; }
-    # Every line chunk has at least one byte, and a non-empty file has at least one chunk.
-    if [ "$size" -eq 0 ]; then [ "$count" -eq 0 ] || { echo "::error::Malformed session snapshot manifest entry"; return 1; }
+    # Some split implementations wrote one zero-byte blob for an empty input.
+    if [ "$size" -eq 0 ]; then [ "$count" -le 1 ] || { echo "::error::Malformed session snapshot manifest entry"; return 1; }
     elif [ "$count" -lt 1 ] || [ "$count" -gt "$size" ]; then echo "::error::Malformed session snapshot manifest entry"; return 1
     fi
     path_hash=$(printf '%s' "$path" | hash_stream)
     [[ "$path" != */* ]] || mkdir -p "$dest/${path%/*}"
     # Archive order is Git tree order, so the zero-padded chunk names concatenate back in line order.
     if [ "$count" -gt 0 ]; then
-      git_ref -C "$work" archive --format=tar FETCH_HEAD "chunks/$path_hash" \
+      GIT_ATTR_NOSYSTEM=1 git_ref -C "$work" -c core.attributesFile=/dev/null archive --format=tar FETCH_HEAD "chunks/$path_hash" \
         | tar -xO -f - > "$dest/$path" || { echo "::error::Missing session snapshot chunks for $path"; return 1; }
     else
       : > "$dest/$path"

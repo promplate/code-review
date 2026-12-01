@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -75,8 +75,10 @@ test("appends another commit and keeps the previous history", () => {
   const before = tree(first), after = tree(commitIn(f, "second"));
   const dir = `chunks/${createHash("sha256").update(f.rollout.replace(`${f.home}/`, "")).digest("hex")}/`;
   // Appending one line adds one blob and reuses both earlier line blobs.
-  expect(after[`${dir}00000000`]).toBe(before[`${dir}00000000`]);
-  expect(after[`${dir}00000001`]).toBe(before[`${dir}00000001`]);
+  for (const chunk of ["00000000", "00000001"]) {
+    expect(before[dir + chunk]).toBeDefined();
+    expect(after[dir + chunk]).toBe(before[dir + chunk]);
+  }
   expect(before[`${dir}00000002`]).toBeUndefined();
   expect(after[`${dir}00000002`]).toBeDefined();
   const restored = restoreTo(f, "restore");
@@ -87,7 +89,10 @@ test("does not append a commit when the snapshot is unchanged", () => {
   const f = fixture();
   expect(run(["save", "session-1"], f.env).status).toBe(0);
   const first = commitIn(f);
-  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: first }).status).toBe(0);
+  chmodSync(join(f.home, "last-thread-id"), 0o755);
+  const temp = join(f.root, "temp\nroot");
+  mkdirSync(temp);
+  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: first, TMPDIR: temp }).status).toBe(0);
   const count = git(["--git-dir", f.remote, "rev-list", "--count", f.ref]);
   expect(count.stdout.trim()).toBe("1");
 });
@@ -113,6 +118,25 @@ function publishManifest(f: ReturnType<typeof fixture>, manifest: string, chunks
   expect(git(["-c", "user.name=probe", "-c", "user.email=probe@example.com", "commit", "-q", "-m", "probe"], work).status).toBe(0);
   expect(git(["push", "-q", "origin", `HEAD:${f.ref}`], work).status).toBe(0);
 }
+
+test.each([1, 2])("restores numbered blobs and a saved empty blob from manifest version %i", version => {
+  const f = fixture();
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const blobs: Record<string, string> = {};
+  const files = [["sessions/rows.jsonl", ["one\n", "two"]], ["sessions/empty.jsonl", [""]]] as const;
+  const entries = files.map(([path, parts]) => {
+    const bytes = parts.join("");
+    const chunks = parts.map((part, index) => {
+      const name = `chunks/${hash(path)}/${String(index).padStart(version === 1 ? 6 : 8, "0")}`;
+      blobs[name] = part;
+      return { path: name, size: part.length, sha256: hash(part) };
+    });
+    return { path, size: bytes.length, sha256: hash(bytes), chunks: version === 1 ? chunks : chunks.length };
+  });
+  publishManifest(f, JSON.stringify({ version, files: entries }), blobs);
+  const restored = restoreTo(f, "restore");
+  for (const [path, parts] of files) expect(readFileSync(join(restored, path), "utf8")).toBe(parts.join(""));
+});
 
 test("refuses to restore a path outside the destination", () => {
   const f = fixture();
@@ -188,7 +212,7 @@ test("global Git settings preserve manifest paths and chunk bytes", () => {
   const f = fixture();
   const excludes = join(f.root, "ignore"), attributes = join(f.root, "attributes");
   writeFileSync(excludes, "manifest.json\n");
-  writeFileSync(attributes, "* text eol=lf\n");
+  writeFileSync(attributes, "* text eol=lf\n00000000 export-ignore\n");
   const path = "sessions/tool\\output\n";
   writeFileSync(join(f.home, path), "first\r\nsecond\r\n");
   const env = {
@@ -196,7 +220,8 @@ test("global Git settings preserve manifest paths and chunk bytes", () => {
     GIT_CONFIG_KEY_1: "core.attributesFile", GIT_CONFIG_VALUE_1: attributes,
   };
   expect(run(["save", "session-1"], env).status).toBe(0);
-  const dir = restoreTo(f, "restored");
+  const dir = join(f.root, "restored");
+  expect(run(["restore", "session-1", dir], env).status).toBe(0);
   expect(readFileSync(join(dir, path))).toEqual(readFileSync(join(f.home, path)));
 });
 
