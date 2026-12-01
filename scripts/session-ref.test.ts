@@ -355,14 +355,31 @@ test("the restored home contains only original files and preserves Unicode, CRLF
   for (const path of files(f.home)) expect(readFileSync(join(restored, path))).toEqual(readFileSync(join(f.home, path)));
 });
 
-test.each(["last-thread-id", "sessions/linked.jsonl"])("a symlinked %s is refused instead of publishing its target or vanishing", name => {
+test.each([
+  ["last-thread-id", "last-thread-id"],
+  ["sessions/linked.jsonl", "sessions/linked.jsonl"],
+  ["sessions/line%0A\r\nbreak", "sessions/line%250A%0D%0Abreak"],
+])("a symlinked %s is refused instead of publishing its target or vanishing", (name, reported) => {
   const f = fixture();
   const secret = join(f.root, "secret"); writeFileSync(secret, "private material\n");
   const target = join(f.home, name); rmSync(target, { force: true }); symlinkSync(secret, target);
   const save = run(["save", "session-1"], f.env);
   expect(save.status).not.toBe(0);
-  expect(save.stderr).toContain(`Refusing to snapshot a linked or special session file: ${name}`);
+  expect(save.stderr).toContain(`Refusing to snapshot a linked or special session file: ${reported}`);
   expect(git(["--git-dir", f.remote, "show-ref", "--verify", f.ref]).status).not.toBe(0);
+});
+
+test("a missing sessions directory permits a metadata-only save, but a dangling link preserves the previous ref", () => {
+  const f = fixture(), sessions = join(f.home, "sessions");
+  rmSync(sessions, { recursive: true });
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const previous = commitIn(f);
+  symlinkSync(join(f.root, "missing"), sessions);
+  appendFileSync(join(f.home, "check-runs.jsonl"), '{"sha":"next"}\n');
+  const save = run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: previous });
+  expect(save.status).not.toBe(0);
+  expect(save.stderr).toContain("Expected a directory at sessions");
+  expect(git(["--git-dir", f.remote, "rev-parse", f.ref]).stdout.trim()).toBe(previous);
 });
 
 test("simultaneous writers share cached objects but only one may advance the same session", async () => {
