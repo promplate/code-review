@@ -3,21 +3,21 @@ set -eo pipefail
 jq -c --arg head "$HEAD_SHA" '.commits[] | select(.sha != $head)' "$RUNNER_TEMP/review.json" | while read -r verdict; do
   sha=$(jq -r .sha <<< "$verdict")
   conclusion=$(jq -r .conclusion <<< "$verdict")
-  id=$(jq -rs --arg sha "$sha" 'map(select(.sha == $sha)) | last | .id // empty' "$CODEX_HOME/check-runs.jsonl")
-  # The newer review covers reviewed heads and commits with their own runs, but not commits CI pushed during this one.
-  if [ "$SUPERSEDED" = true ]; then [ -z "$id" ] && [ "$(GH_TOKEN=$REVIEW_ACTIONS_TOKEN bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha" \
-    --jq 'any(.workflow_runs[]; .name == env.GITHUB_WORKFLOW)' </dev/null)" != true ] || continue; fi
-  # A superseded review may have already posted verdicts for commits CI pushed during it.
-  # A check another app happens to name the same is not a verdict; only this App's completed conclusion counts.
-  if [ -z "$id" ]; then
-    count=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=code-review&filter=all&per_page=100" --paginate </dev/null \
-      | jq -s -L "$GITHUB_ACTION_PATH/scripts" --arg bot "$BOT_LOGIN" 'include "checks"; [.[].check_runs[] | select(our_verdict($bot))] | length') || exit 1
-    [ "$count" = 0 ] || continue
+  # GitHub, not the restored session's history, owns per-commit verdicts.
+  # Do not overwrite another run's check (or trust an old local check ID).
+  checks=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=code-review&filter=all&per_page=100" --paginate </dev/null \
+    | jq -cs '[.[].check_runs[]?]') || exit 1
+  if jq -e -L "$GITHUB_ACTION_PATH/scripts" --arg bot "$BOT_LOGIN" 'include "checks"; any(.[]; our_verdict($bot))' <<< "$checks" >/dev/null; then continue; fi
+  # A newer review owns its own runs, but not intermediate commits CI pushed during this one.
+  if [ "$SUPERSEDED" = true ]; then
+    if jq -e --arg bot "$BOT_LOGIN" 'any(.[]; .app.slug == ($bot | rtrimstr("[bot]")) and .status != "completed")' <<< "$checks" >/dev/null; then continue; fi
+    runs=$(GH_TOKEN=$REVIEW_ACTIONS_TOKEN bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha" \
+      --jq 'any(.workflow_runs[]; .name == env.GITHUB_WORKFLOW)' </dev/null) || exit 1
+    [ "$runs" != true ] || continue
   fi
-  # A commit verdict stands on its own: the pull request review carries the findings, so this check names the conclusion only.
+  # A commit verdict stands on its own: the pull request review carries the findings.
   jq -n -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$sha" --arg conclusion "$conclusion" --arg details "${DETAILS_URL:-$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID}" 'include "summary"; {name: "code-review", head_sha: $sha, status: "completed", conclusion: $conclusion, details_url: $details, output: {
     title: commit_title($conclusion),
     summary: commit_summary($conclusion)}}' \
-    | if [ -n "$id" ]; then jq 'del(.head_sha)' | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$id -X PATCH --input -
-      else bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs --input - > /dev/null; fi
+    | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/check-runs" --input - > /dev/null
 done

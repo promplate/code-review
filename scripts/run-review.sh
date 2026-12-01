@@ -17,9 +17,15 @@ rm -f -- "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/publ
 PRICE_PID=$!
 [ "$AGENT" = true ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH \
   -f "output[title]=Reviewing…" -f "output[summary]=Codex is reading the diff." </dev/null > /dev/null
-jq -n --arg sha "$HEAD_SHA" --arg id "$CHECK_ID" '{sha: $sha, id: $id}' >> "$CODEX_HOME/check-runs.jsonl"
+# Only branch reviews need this range cursor; PR commit verdicts live on GitHub.
+if [ -z "$PR_NUMBER" ] && [ "$AGENT" != true ]; then
+  jq -n --arg sha "$HEAD_SHA" --arg id "$CHECK_ID" '{sha: $sha, id: $id}' >> "$CODEX_HOME/check-runs.jsonl"
+else
+  rm -f "$CODEX_HOME/check-runs.jsonl"
+fi
 # Seed the hook receipts from the restored session before processing new activity.
 if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[]' "$CODEX_HOME/sessions/.github-deliveries.json" > "$RUNNER_TEMP/injected-deliveries.log"; else : > "$RUNNER_TEMP/injected-deliveries.log"; fi
+[ ! -s "$RUNNER_TEMP/pr-publication.json" ] || jq -r --arg pr "$PR_NUMBER" --arg head "$HEAD_SHA" 'select(.pr == $pr and .head == $head) | .deliveries[]?' "$RUNNER_TEMP/pr-publication.json" >> "$RUNNER_TEMP/injected-deliveries.log"
 rm -f "$RUNNER_TEMP/injected.size"
 if [ "$AGENT" = true ]; then
   SUBJECT="issue #$ISSUE_NUMBER" MENTION="#$ISSUE_NUMBER" COMMENT="gh issue comment $ISSUE_NUMBER --body-file -"
@@ -123,7 +129,7 @@ if [ -n "$FORK_KEY" ]; then
   [ ! -d "$CODEX_HOME/fork" ] || fork=$CODEX_HOME/fork
   cp -R "$fork/sessions" "$fork/last-thread-id" "$CODEX_HOME/"
   # The conversation transfers, but events filtered for the source PR were never consumed for this one.
-  rm -f "$CODEX_HOME/sessions/.github-deliveries.json" "$CODEX_HOME/sessions/.github-published-head"
+  rm -f "$CODEX_HOME/sessions/.github-deliveries.json" "$CODEX_HOME/sessions/.github-published-head" "$CODEX_HOME/sessions/.github-pending-drafts"
   ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec fork --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
     --output-schema "$GITHUB_ACTION_PATH/review-schema.json" \
     --output-last-message "$RUNNER_TEMP/review.json" \

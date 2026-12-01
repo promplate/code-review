@@ -455,3 +455,28 @@ function runIndexed(setup: ReturnType<typeof fixture>, env = setup.env) {
     closeSync(fd);
   }
 }
+
+test("a lost hosted sandbox before durable session persistence does not consume a requested merge", () => {
+  const setup=fixture("merge");
+  expect(setup.run().exitCode).toBe(0);
+  expect(existsSync(join(setup.temp,"deferred-publication"))).toBe(true);
+  expect(existsSync(join(setup.state,"sessions/.github-published-head"))).toBe(false);
+  expect(setup.run().exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed",published:true});
+  const finish=Bun.spawnSync(["bash",join(root,"scripts/finish-hosted-review.sh")],{env:setup.env});
+  expect(finish.exitCode,finish.stderr.toString()).toBe(0);
+  expect(readFileSync(join(setup.temp,"calls"),"utf8")).toContain('"pr","merge"');
+  expect(existsSync(join(setup.temp,"deferred-publication"))).toBe(false);
+});
+
+test("hosted synchronize with a new run identity cannot reuse a historical checkpoint", () => {
+  const setup=fixture();
+  writeFileSync(setup.env.GITHUB_EVENT_PATH,JSON.stringify({action:"synchronize",before:"old",after:setup.head,sender:{login:"author"},pull_request:{number:7,head:{sha:setup.head}}}));
+  mkdirSync(join(setup.state,"sessions"));
+  writeFileSync(join(setup.state,"sessions/.github-published-head"),setup.head+"\n");
+  writeFileSync(join(setup.state,"sessions/.github-deliveries.json"),'["delivery","sync:previous-run"]');
+  expect(setup.run({REVIEW_RUN_ID:"new-run"}).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed",published:true});
+  expect(setup.run({REVIEW_RUN_ID:"new-run"}).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"skipped"});
+});

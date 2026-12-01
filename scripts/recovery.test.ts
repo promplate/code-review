@@ -270,12 +270,14 @@ test("successive edits on an unchanged head get distinct activity ids", () => {
   expect(idFor("A", "T1")).toBe(idFor("A", "T1"));
 });
 
-test("a synchronize retry requires a published checkpoint, including for older caches", () => {
+test("a synchronize retry requires a receipt for that invocation, including for older caches", () => {
   const setup = fixture({ action: "synchronize", pull_request: { number: 7, head: { sha: "old" } } });
   expect(gate(setup, { GITHUB_EVENT_NAME: "pull_request_target" })).not.toContain("SKIP=true");
   writeFileSync(join(setup.dir, "sessions/.github-published-head"), "old\n");
   expect(gate(setup, { GITHUB_EVENT_NAME: "pull_request_target" })).not.toContain("SKIP=true");
   writeFileSync(join(setup.dir, "sessions/.github-published-head"), "head\n");
+  expect(gate(setup, { GITHUB_EVENT_NAME: "pull_request_target" })).not.toContain("SKIP=true");
+  writeFileSync(join(setup.dir, "sessions/.github-deliveries.json"), '["sync:12"]');
   expect(gate(setup, { GITHUB_EVENT_NAME: "pull_request_target" })).toContain("SKIP=true");
 });
 
@@ -608,6 +610,47 @@ esac
   }
 });
 
+test("an explicitly referenced out-of-diff finding reuses the existing review body, but an independent finding does not", () => {
+  const setup = fixture();
+  const review = { conclusion: "failure", commits: [{ sha: "head", conclusion: "failure" }], summary: "Missing fallback",
+    annotations: [{ path: "a.py", line: 2, level: "failure", message: "Fallback fails.", thread_id: null, review_id: null as string | null }] };
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify(review));
+  executable(setup.dir, "git", "#!/bin/sh\necho head\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .head.sha'*) echo head ;;
+  *'/reviews?'*) echo '[]'; case "$*" in *--paginate*) cat "$RUNNER_TEMP/last-page" ;; esac ;;
+  *'/files?'*) echo '{"a.py":[[10,14]]}' ;;
+  *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
+  *'/reviews --input'*) while [ $# -gt 1 ]; do shift; done; cp "$1" "$RUNNER_TEMP/posted" ;;
+  *) exit 1 ;;
+esac
+`);
+  const last = join(setup.dir, "last-page"), posted = join(setup.dir, "posted");
+  for (const author of ["writer", setup.env.BOT_LOGIN]) {
+    review.annotations[0].message = "Fallback fails.";
+    review.annotations[0].review_id = null;
+    writeFileSync(join(setup.dir, "review.json"), JSON.stringify(review));
+    writeFileSync(last, "[]");
+    expect(run("Publish PR review", setup, { PR_AUTHOR: author }).exitCode).toBe(0);
+    const { body, commit_id } = JSON.parse(readFileSync(posted, "utf8"));
+    expect(body).toContain("/a.py#L2");
+    rmSync(posted);
+    writeFileSync(last, JSON.stringify([{ id: 55, body, commit_id, user: { login: setup.env.BOT_LOGIN },
+      state: author === "writer" ? "CHANGES_REQUESTED" : "COMMENTED" }]));
+    review.annotations[0].message = "The fallback does not work.";
+    review.annotations[0].review_id = "55";
+    writeFileSync(join(setup.dir, "review.json"), JSON.stringify(review));
+    expect(run("Publish PR review", setup, { PR_AUTHOR: author }).exitCode).toBe(0);
+    expect(existsSync(posted)).toBe(false);
+    review.annotations[0].review_id = null;
+    writeFileSync(join(setup.dir, "review.json"), JSON.stringify(review));
+    expect(run("Publish PR review", setup, { PR_AUTHOR: author }).exitCode).toBe(0);
+    expect(existsSync(posted)).toBe(true);
+    rmSync(posted);
+  }
+});
+
 test.each([["", true], ["7", true], ["07", true], ["0", false], ["0.5", false], ["7days", false]] as const)("debug retention %j controls whether the log is archived", (days, saved) => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "codex.jsonl"), "{}\n");
@@ -827,6 +870,24 @@ test("a published PR head checkpoints the tree it judged", () => {
   writeFileSync(join(setup.dir, "published-head"), "fix\n");
   expect(run("Checkpoint published review", setup).exitCode).toBe(0);
   expect(readFileSync(join(setup.dir, "sessions/.github-published-head"), "utf8")).toBe("fix\n");
+});
+
+test("merge uses the published CI fix after its remote checkpoint removes the session marker", () => {
+  const setup = fixture();
+  writeFileSync(join(setup.dir, "published-head"), "fix\n");
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "success", merge: { method: "squash", subject: "Fix", body: "" } }));
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  api*) echo "open $LIVE_HEAD" ;;
+  'pr merge '*) echo "$*" > "$RUNNER_TEMP/merge" ;;
+  *) exit 1 ;;
+esac
+`);
+  const merged = join(setup.dir, "merge");
+  expect(run("Merge PR", setup, { LIVE_HEAD: "head" }).exitCode).toBe(0);
+  expect(existsSync(merged)).toBe(false);
+  expect(run("Merge PR", setup, { LIVE_HEAD: "fix" }).exitCode).toBe(0);
+  expect(readFileSync(merged, "utf8")).toContain("--match-head-commit fix");
 });
 
 test("a hosted review lets the scheduler keep a head it did not select", () => {

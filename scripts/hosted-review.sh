@@ -19,7 +19,7 @@ export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary.md"
 export UV_CACHE_DIR="$RUNNER_TEMP/uv/cache" UV_TOOL_DIR="$RUNNER_TEMP/uv/tools" UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/uv/python"
 mkdir -p "$CODEX_HOME/sessions" "$RUNNER_TEMP"
 umask 077
-rm -f "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/result.json"
+rm -f "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/result.json" "$RUNNER_TEMP/deferred-publication"
 SSE_PID= review_started=false published=false check_published=false check_started=false
 # Optional progress index for callers that redirect stdout and stderr to a file. The
 # newline makes each boundary safe for line-oriented readers and credential masking.
@@ -80,10 +80,30 @@ export DEFAULT_BRANCH
 export TRIGGER_SENDER="$(jq -r '.sender.login // "unknown"' "$GITHUB_EVENT_PATH")" TRIGGER_TYPE="$(jq -r '.sender.type // "unknown"' "$GITHUB_EVENT_PATH")"
 # The checkout must be exactly the authorized head; a cached worktree cannot silently review another revision.
 [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] || { echo 'Checkout does not match the scheduled head' >&2; exit 1; }
-# A matching checkpoint only consumes a repeated delivery; new discussion still gets a fresh pass.
-if [ "$(cat "$CODEX_HOME/sessions/.github-published-head" 2>/dev/null || true)" = "$HEAD_SHA" ] && \
-  [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ] && jq -e --arg id "$ACTIVITY_ID" 'index($id)' "$CODEX_HOME/sessions/.github-deliveries.json" >/dev/null; then
+# A new synchronize invocation can return to an old SHA. Use the stable scheduler run
+# identity, not a historical publication or the old after-only activity identity.
+receipt=$ACTIVITY_ID
+export SYNC_RECEIPT=
+if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$(jq -r '.action // empty' "$GITHUB_EVENT_PATH")" = synchronize ]; then
+  receipt=
+  if [ -n "${REVIEW_RUN_ID:-}" ]; then receipt="sync:$REVIEW_RUN_ID"; export SYNC_RECEIPT=$receipt; fi
+fi
+receipts="$CODEX_HOME/sessions/.github-deliveries.json"
+# Older snapshot checkpoints are still accepted for actual consumed activity.
+if [ -n "$receipt" ] && [ "$(cat "$CODEX_HOME/sessions/.github-published-head" 2>/dev/null || true)" = "$HEAD_SHA" ] && \
+  [ -f "$receipts" ] && jq -e --arg id "$receipt" 'index($id) != null' "$receipts" >/dev/null; then
   finish_without_review skipped; exit 0
+fi
+# New discussion and new head transitions still get a fresh pass.
+publication="$RUNNER_TEMP/pr-publication.json"
+rm -f "$publication"
+if ! bash "$GITHUB_ACTION_PATH/scripts/publication-state.sh" read > "$publication"; then rm -f "$publication"; fi
+if [ -n "$receipt" ] && [ -s "$publication" ] && jq -e '.published' "$publication" >/dev/null; then
+  if [ -n "$SYNC_RECEIPT" ]; then
+    if jq -e --arg id "$receipt" '(.head_deliveries // .deliveries) | index($id) != null' "$publication" >/dev/null; then finish_without_review skipped; exit 0; fi
+  elif jq -e --arg id "$receipt" '.deliveries | index($id) != null' "$publication" >/dev/null || { [ -f "$receipts" ] && jq -e --arg id "$receipt" 'index($id) != null' "$receipts" >/dev/null; }; then
+    finish_without_review skipped; exit 0
+  fi
 fi
 step open-check
 if [ -z "${CHECK_ID:-}" ]; then
@@ -126,6 +146,13 @@ bash "$GITHUB_ACTION_PATH/scripts/finish-reactions.sh"
 EYES_REACTION_ID= EYES_REACTION_PATH=
 # Opened/reopened events are already in the initial prompt and are filtered by live hooks.
 printf '%s\n' "$ACTIVITY_ID" >> "$RUNNER_TEMP/injected-deliveries.log"
-bash "$GITHUB_ACTION_PATH/scripts/checkpoint-review.sh"
+# A merge depends on the coordinator's durable session save and finalizer.
+# Do not consume its trigger while those steps can still be lost with the sandbox.
+if jq -e '.conclusion == "success" and .merge != null' "$RUNNER_TEMP/review.json" >/dev/null && [ "$PR_AUTHOR" != "$BOT_LOGIN" ]; then
+  rm -f "$CODEX_HOME/sessions/.github-published-head"
+  printf '%s\n' "$SYNC_RECEIPT" > "$RUNNER_TEMP/deferred-publication"
+else
+  bash "$GITHUB_ACTION_PATH/scripts/checkpoint-review.sh"
+fi
 published=true
 result completed

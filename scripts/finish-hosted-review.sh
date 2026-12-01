@@ -19,6 +19,15 @@ if [ -s "$pending" ]; then
 fi
 # Merge has the same durable-session boundary as draft release. A refusal leaves the completed review intact.
 if [ -f "${RUNNER_TEMP:-}/result.json" ] && jq -e '.status == "completed" and .published == true' "$RUNNER_TEMP/result.json" >/dev/null; then
-  PR_AUTHOR=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .user.login </dev/null) &&
-    { [ "$PR_AUTHOR" = "$BOT_LOGIN" ] || bash "$GITHUB_ACTION_PATH/scripts/merge-review.sh"; } || echo '::warning::The review was published, but its merge could not be completed.'
+  if PR_AUTHOR=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .user.login </dev/null) &&
+    { [ "$PR_AUTHOR" = "$BOT_LOGIN" ] || bash "$GITHUB_ACTION_PATH/scripts/merge-review.sh"; }; then
+    if [ -f "$RUNNER_TEMP/deferred-publication" ]; then
+      export CHECK_ID=$(jq -r .checkId "$RUNNER_TEMP/result.json")
+      export SYNC_RECEIPT=$(cat "$RUNNER_TEMP/deferred-publication")
+      bash "$GITHUB_ACTION_PATH/scripts/checkpoint-review.sh"
+      rm -f "$RUNNER_TEMP/deferred-publication"
+    fi
+  else
+    echo '::warning::The review was published, but its merge could not be completed.'
+  fi
 fi
