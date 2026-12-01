@@ -1,0 +1,51 @@
+name: before and after
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to capture.
+        type: number
+        required: true
+
+permissions:
+  actions: read
+  id-token: write
+
+jobs:
+  capture:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    concurrency:
+      group: before-and-after-${{ inputs.pr }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check attachment credentials
+        shell: bash
+        env:
+          HAS_ATTACHMENT_TOKEN: ${{ secrets.BEFORE_AND_AFTER_GH_TOKEN != '' }}
+        run: |
+          [ "$HAS_ATTACHMENT_TOKEN" = true ] || { echo "::error::Set the BEFORE_AND_AFTER_GH_TOKEN secret to a GitHub user token with write access."; exit 1; }
+      - uses: $/
+        with:
+          codex-config: ${{ secrets.CODEX_CONFIG }}
+          codex-auth: ${{ secrets.CODEX_AUTH }}
+          task-github-token: ${{ secrets.BEFORE_AND_AFTER_GH_TOKEN }}
+          setup: |
+            work=$(mktemp -d "$RUNNER_TEMP/before-and-after.XXXXXX")
+            cd "$work"
+            export BUN_INSTALL_CACHE_DIR="$work/bun-cache"
+            # Project installs keep both .agents/skills and the lockfile under this directory.
+            DISABLE_TELEMETRY=1 bunx --bun skills@1.9.1 add 'vercel-labs/before-and-after#8306d34f459b6704e08e6adb5829fcddb0dc3557' --skill before-and-after --agent codex --copy -y
+            skill="$work/.agents/skills/before-and-after"
+            test -s "$skill/SKILL.md" && test -s "$skill/scripts/format.mjs" || exit 1
+            bun add --silent agent-browser@0.45.0
+            echo "$work/node_modules/.bin" >> "$GITHUB_PATH"
+            chrome=$(command -v google-chrome)
+            echo "BEFORE_AND_AFTER_SKILL=$skill/SKILL.md" >> "$GITHUB_ENV"
+            echo "AGENT_BROWSER_EXECUTABLE_PATH=$chrome" >> "$GITHUB_ENV"
+            grep -q -- '--attach' <<< "$(gh pr edit --help)" || { echo "::error::GitHub CLI 2.99 or newer is required."; exit 1; }
+          prompt: |-
+            Use the before-and-after skill. Read the SKILL.md at the exact path in BEFORE_AND_AFTER_SKILL and follow it, including its formatter and publishing instructions.
+            Read the current PR, diff and preview deployments. Use agent-browser to capture the same user-visible state before and after the change. Use an after-only Preview for a new surface. Skip publishing and explain why in your final summary if the PR has no visual changes or you cannot reach the relevant states.
+            Before uploading media, check that the PR is still open and its head matches the supplied SHA. Read the latest body before updating the skill's marked block. Write the formatted body beside the captures/ directory so gh can resolve relative media paths, then verify the uploaded media in the PR. Use this PR as the only publication target. Leave the source branch, title and review status alone.
+            Keep browser sessions named and close them at the end. Summarize the evidence you published or the blocker in your final message.

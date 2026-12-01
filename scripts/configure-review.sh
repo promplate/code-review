@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Source this file to keep the selected executable and runtime in the calling shell.
-[ "$AGENT" = true ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH \
+[ "$AGENT" = true ] || [ "${PR_TASK:-}" = true ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH \
   -f "output[title]=Setting up Codex…" -f "output[summary]=Installing Codex and the review hooks." </dev/null > /dev/null
 # The checkout keeps no credentials, so git fetches with the refreshed token as well; the empty helper skips credentials the runner's own helpers hold.
 # Reused checkouts already have both helpers; a plain set refuses to overwrite multiple values.
@@ -37,7 +37,8 @@ printf '%s\n' "$CODEX_CONFIG" > "$CODEX_HOME/config.toml"
 [ -n "$CODEX_AUTH" ] || [ -z "$CODEX_AUTH_FILE" ] || CODEX_AUTH=$(cat "$CODEX_AUTH_FILE")
 [ -z "$CODEX_AUTH" ] || printf '%s' "$CODEX_AUTH" > "$CODEX_HOME/auth.json"
 # A PostToolUse hook delivers the round's activity once its tools finish, before the model writes the next message; blocking Stop alone would only deliver it after the verdict. It must run synchronously: an async hook's context is drained after the turn and can be dropped when the session ends. The check-run label keeps its own entry so a slow PATCH cannot delay delivery.
-cat >> "$CODEX_HOME/config.toml" <<EOF
+if [ "${PR_TASK:-}" != true ]; then
+  cat >> "$CODEX_HOME/config.toml" <<EOF
 [[hooks.PreToolUse]]
 matcher = ".*"
 [[hooks.PreToolUse.hooks]]
@@ -53,6 +54,7 @@ command = "bash $GITHUB_ACTION_PATH/scripts/review-hook.sh"
 type = "command"
 command = "bash $GITHUB_ACTION_PATH/scripts/review-hook.sh"
 EOF
+fi
 # gh-mcp shells out to gh, so it needs the config dir whose hosts.yml the token loop keeps fresh.
 # A codex-config that already names this server keeps its own definition; one that writes mcp_servers as an inline value cannot be extended by a table.
 "$GITHUB_ACTION_PATH/scripts/review-bun.sh" -e '

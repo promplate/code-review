@@ -203,6 +203,27 @@ esac
   if (override) expect(existsSync(join(setup.dir, "requests"))).toBe(false);
 });
 
+test("an attachment task passes its prompt and temporary gh config to Codex", () => {
+  const setup = fixture();
+  const summary = join(setup.dir, "step-summary"), codex = join(setup.dir, "codex"), prompt = "Read the before-and-after skill.";
+  executable(setup.dir, "gh", `#!/bin/sh
+[ "$*" = "api user --jq .login" ] && [ "$GH_TOKEN" = "fixture-pat" ] || exit 1
+echo writer
+`);
+  executable(setup.dir, "codex", `#!/bin/sh
+set -e
+[ "$1" = exec ] && [ "$3" = --output-last-message ] || exit 1
+[ -z "$TASK_GITHUB_TOKEN" ] && [ -z "$GH_TOKEN" ] || exit 1
+grep -q 'oauth_token: fixture-pat' "$GH_CONFIG_DIR/hosts.yml"
+printf '%s\n' "$GH_CONFIG_DIR" > "$RUNNER_TEMP/credential-dir"
+printf '%s\n' "$5" > "$4"
+`);
+  const result = run("Run Codex task", setup, { CODEX_BIN: codex, CODEX_RUNTIME: "", TASK_PROMPT: prompt, TASK_GITHUB_TOKEN: "fixture-pat", GITHUB_STEP_SUMMARY: summary, BASE: "main" });
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(summary, "utf8")).toBe(`Work on owner/repo PR #7 at head head (base: main).\n\n${prompt}\n`);
+  expect(existsSync(readFileSync(join(setup.dir, "credential-dir"), "utf8").trim())).toBe(false);
+});
+
 test("queued PR webhooks resolve the current head while retaining their original activity", () => {
   for (const kind of ["pull_request_target", "pull_request_review"]) {
     const setup = fixture({ action: "synchronize", sender: writer, pull_request: { number: 7, head: { sha: "old" } } });
@@ -290,7 +311,7 @@ test("every publication precedes checkpointing and snapshot upload, while merge 
   expect(step("Save codex session")["continue-on-error"]).toBe(true);
   expect(step("Drop older session snapshots").if).toBe("steps.app-token.outputs.skip != 'true' && (steps.save-session.outputs.artifact-id)");
   // A failed publication skips the snapshot, but earlier saved drafts can still be released.
-  expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always())");
+  expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always() && inputs.prompt == '')");
 });
 
 function sessionSnapshots() {
@@ -975,7 +996,7 @@ test("a consumed retry still releases its cached pending drafts", () => {
   writeFileSync(join(setup.dir, "sessions/.github-published-head"), "head\n");
   writeFileSync(join(setup.dir, "sessions/.github-pending-drafts"), "https://github.com/owner/repo/pull/8\n");
   expect(gate(setup)).toContain("SKIP=true");
-  expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always())");
+  expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always() && inputs.prompt == '')");
   expect(run("Mark forked PRs ready", setup, { SKIP: "true", SNAPSHOT_ID: "" }).exitCode).toBe(0);
   expect(readFileSync(join(setup.dir, "ready"), "utf8")).toBe("https://github.com/owner/repo/pull/8\n");
 });

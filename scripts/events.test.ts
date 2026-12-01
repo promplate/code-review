@@ -2128,6 +2128,15 @@ test("token requests identify PR targets without treating issue or branch jobs a
   }
 });
 
+test("a PR task stays on the runner instead of being routed as a review", () => {
+  const { dir, env } = fixture();
+  executable(dir, "curl", `#!/bin/sh\nprintf '%s\\n' "$@" >> "$RUNNER_TEMP/curl-args"\ncase "$*" in */oidc*) echo '{"value":"fixture-oidc"}' ;; *) echo '{"skip":true}' ;; esac\n`);
+  const steps = Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")).runs.steps;
+  const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", steps[0].run], { env: { ...env, PR_TASK: "true", GITHUB_EVENT_NAME: "workflow_dispatch", DISPATCHED_PR: "7", GITHUB_OUTPUT: join(dir, "github-output"), ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.test/oidc?fixture=1", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture", BROKER: "https://example.test" }, timeout: 3000 });
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(join(dir, "curl-args"), "utf8")).toContain("X-Review-Target: other\n");
+});
+
 test("check suite identities retain their suite id and reviewed head", () => {
   const {dir}=fixture(), path=join(dir,"event.json");
   const ids=[];

@@ -13,6 +13,12 @@ Reviews same-repository pull requests, and optionally branch pushes, with [Codex
 
 During a PR review, `bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list` prints a JSON array of threads with their locations, resolution state and first comments. Use `lookup <REST comment id>` to get the thread ID for a comment or reply. The same helper accepts `resolve <threadId> [--reply <body>]` and `unresolve <threadId>` for the current PR.
 
+## Before and after
+
+Run **before and after** from Actions on the default branch and enter an open, same-repository PR number. The task uses the existing Codex credentials and the [before-and-after skill](https://github.com/vercel-labs/before-and-after) to capture a visual change and update its marked block in the PR description.
+
+Set `BEFORE_AND_AFTER_GH_TOKEN` to a GitHub user token with write access to the repository. A classic PAT with `repo` scope works with `gh --attach`, whose upload endpoint rejects the Actions token. The workflow supplies this credential only to the task. Its `setup` installs the pinned skill and `agent-browser` under `RUNNER_TEMP`.
+
 ## Setup
 
 1. [Install the App](https://github.com/apps/muspi-merol-review/installations/new) on the repository.
