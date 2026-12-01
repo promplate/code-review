@@ -26,7 +26,7 @@ function fixture() {
   writeFileSync(join(sessions, "empty.jsonl"), "");
   const env = {
     SESSION_REF_PREFIX: "agent-sessions", MODEL_NAME: "test-model", SESSION_REF_REMOTE: remote,
-    CODEX_HOME: home, GITHUB_REPOSITORY: "rb-hq/test", GITHUB_OUTPUT: join(root, "out"),
+    CODEX_HOME: home, GITHUB_REPOSITORY: "", GITHUB_OUTPUT: join(root, "out"),
   };
   return { root, remote, home, rollout, env, ref: `refs/agent-sessions/${key("test-model", "session-1")}` };
 }
@@ -102,6 +102,25 @@ test("reports a missing ref without failing", () => {
   const find = run(["find", "missing"], { ...f.env, GITHUB_OUTPUT: join(f.root, "missing") });
   expect(find.status).toBe(0);
   expect(() => readFileSync(join(f.root, "missing"))).toThrow();
+});
+
+test("Actions uses the checked repository and the refreshed credential for session refs", () => {
+  const f = fixture();
+  writeFileSync(join(f.root, "git"), `#!/bin/sh
+case " $* " in
+  *" ls-remote "*)
+    [ -z "$GH_TOKEN$GITHUB_TOKEN" ] || exit 1
+    case " $* " in
+      *" ls-remote --get-url https://github.com/owner/repo.git "*) echo https://github.com/owner/repo.git ;;
+      *" ls-remote https://github.com/owner/repo.git "*) exit 0 ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exec "$FIXTURE_GIT" "$@" ;;
+esac
+`, { mode: 0o700 });
+  const result = run(["find", "session-1"], { ...f.env, GITHUB_REPOSITORY: "owner/repo", SESSION_REF_TOKEN: "fixture",
+    PATH: `${f.root}:${process.env.PATH}`, FIXTURE_GIT: Bun.which("git")! });
+  expect(result.status).toBe(0);
 });
 
 function publishManifest(f: ReturnType<typeof fixture>, manifest: string, chunks: Record<string, string>) {

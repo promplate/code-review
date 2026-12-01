@@ -17,7 +17,11 @@ esac
 git check-ref-format "refs/$SESSION_REF_PREFIX/snapshot" || { echo "::error::Invalid session-data-storage git-refs prefix" >&2; exit 1; }
 command -v jq >/dev/null || { echo "::error::jq is required"; exit 1; }
 
-remote=${SESSION_REF_REMOTE:-https://github.com/${GITHUB_REPOSITORY:?}.git}
+if [ -n "${GITHUB_REPOSITORY:-}" ]; then
+  remote=https://github.com/$GITHUB_REPOSITORY.git
+else
+  remote=${SESSION_REF_REMOTE:?Set the snapshot remote for local runs}
+fi
 hash_stream() {
   if command -v sha256sum >/dev/null; then sha256sum | cut -d' ' -f1
   else shasum -a 256 | cut -d' ' -f1
@@ -28,7 +32,7 @@ ref_for() { printf 'refs/%s/%s' "$SESSION_REF_PREFIX" "$(key_hash "$1")"; }
 
 git_ref() {
   # gh reads the renewed installation token from GH_CONFIG_DIR on each request.
-  GH_TOKEN=${SESSION_REF_TOKEN:-} GITHUB_TOKEN= GIT_TERMINAL_PROMPT=0 command git \
+  GH_TOKEN= GITHUB_TOKEN= GIT_TERMINAL_PROMPT=0 command git \
     -c credential.https://github.com.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' "$@"
 }
 
