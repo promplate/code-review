@@ -821,7 +821,7 @@ runs:
 
     - name: Mark forked PRs ready
       # A failed publication skips the snapshot, so the pending list is kept beside the session until every draft is ready.
-      # Consumed retries still need to release drafts restored from the session.
+      # Drafts an earlier run left pending are already in a cache this run could read, whether or not it replaced it.
       if: steps.app-token.outputs.skip != 'true' && (always())
       shell: bash
       env:
@@ -829,7 +829,7 @@ runs:
         SNAPSHOT_ID: ${{ steps.save-session.outputs.artifact-id }}
         SAVED_REF: ${{ steps.save-session-ref.outputs.commit }}
         CACHE_HIT: ${{ steps.saved-cache.outputs.cache-hit }}
-        RESTORED_CACHE_ON_RETRY: ${{ env.SKIP == 'true' && env.RECORDED_SKIP != 'true' && steps.selected-cache.outputs.cache-matched-key != '' }}
+        RESTORED_CACHE: ${{ steps.selected-cache.outputs.cache-matched-key != '' }}
         SESSION_STORAGE_TYPE: ${{ steps.storage.outputs.type }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
@@ -844,9 +844,8 @@ runs:
             echo "::warning::This session cache cannot be restored by another pull request reliably, so drafts stay draft. Use workflow-artifacts or git-refs for this handoff."
             exit 0
           fi
-          # A consumed retry already restored the snapshot containing its pending list.
-          if [ "$CACHE_HIT" != true ] && [ "$RESTORED_CACHE_ON_RETRY" != true ]; then
-            echo "::warning::The newly saved session cache could not be verified, so drafts stay draft."
+          if [ "$CACHE_HIT" != true ] && [ "$RESTORED_CACHE" != true ]; then
+            echo "::warning::No session cache could be verified, so drafts stay draft."
             exit 0
           fi
         fi
