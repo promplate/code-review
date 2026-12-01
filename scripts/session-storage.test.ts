@@ -60,6 +60,13 @@ test("rejects unknown types, invalid JSON and encryption outside artifacts", () 
   expect(run('{"type":"workflow-artifacts","prefix":"bad/prefix"}').result.status).not.toBe(0);
 });
 
+test("the storage selector accepts the same encryption flags as the snapshot writer", () => {
+  expect(run("{}", { ENCRYPT_SNAPSHOTS: " TrUe\t" }).result.status).toBe(0);
+  for (const flag of ["", "f alse", "t\nrue"]) {
+    expect(run("{}", { ENCRYPT_SNAPSHOTS: flag }).result.status).not.toBe(0);
+  }
+});
+
 test("storage options fit individual Actions output records", () => {
   for (const options of [{ prefix: ["one", "two"] }, { "key-prefix": "first\nsecond" }, { type: false }]) {
     const parsed = run(JSON.stringify(options));

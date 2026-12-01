@@ -1,16 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const directories: string[] = [];
 afterEach(() => directories.splice(0).forEach(path => rmSync(path, { recursive: true, force: true })));
 const script = join(import.meta.dir, "session-ref.sh");
-const git = (args: string[], cwd?: string) => spawnSync("git", args, { cwd, encoding: "utf8" });
+const fixtureEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_") || name.startsWith("GIT_CONFIG_")));
+const git = (args: string[], cwd?: string) => spawnSync("git", args, { cwd, env: fixtureEnv, encoding: "utf8" });
 const key = (model: string, session: string) => createHash("sha256").update(`${model}\0${session}`).digest("hex");
-const run = (args: string[], env: Record<string, string>) => spawnSync("bash", [script, ...args], { env: { ...process.env, ...env }, encoding: "utf8" });
+const run = (args: string[], env: Record<string, string>) => spawnSync("bash", [script, ...args], { env: { ...fixtureEnv, ...env }, encoding: "utf8" });
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "session-ref-")); directories.push(root);
@@ -40,8 +41,10 @@ function restoreTo(f: ReturnType<typeof fixture>, name: string) {
 
 test("appends a complete snapshot and restores its exact bytes", () => {
   const f = fixture();
-  const save = run(["save", "session-1"], f.env);
+  const callerIndex = join(f.root, "caller-index");
+  const save = run(["save", "session-1"], { ...f.env, GIT_INDEX_FILE: callerIndex });
   expect(save.status).toBe(0);
+  expect(existsSync(callerIndex)).toBe(false);
   expect(readFileSync(join(f.root, "out"), "utf8")).toContain("saved=true");
 
   const find = run(["find", "session-1"], { ...f.env, GITHUB_OUTPUT: join(f.root, "find") });

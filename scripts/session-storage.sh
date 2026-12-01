@@ -33,7 +33,7 @@ case "$type" in
   github-actions-cache) key_prefix=$prefix ;;
 esac
 
-encryption=$(printf '%s' "${ENCRYPT_SNAPSHOTS:-false}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+encryption=$(jq -nr --arg value "${ENCRYPT_SNAPSHOTS-false}" '$value | gsub("^\\s+|\\s+$"; "") | ascii_downcase')
 case "$encryption" in
   true)
     [ "$type" = workflow-artifacts ] || { echo "::error::encrypt-snapshots is only supported with workflow-artifacts" >&2; exit 1; } ;;

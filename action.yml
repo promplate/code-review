@@ -215,6 +215,17 @@ runs:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" restore "$SESSION_KEY" "$CODEX_HOME"
 
+    - name: Check session cache access
+      if: steps.app-token.outputs.skip != 'true' && (steps.storage.outputs.type == 'github-actions-cache' && env.SKIP != 'true')
+      # The runner exposes the effective cache mode only to JavaScript and container actions.
+      uses: actions/github-script@v8
+      with:
+        script: |
+          const mode = process.env.ACTIONS_CACHE_MODE?.trim().toLowerCase();
+          if (["none", "read", "write-only"].includes(mode)) {
+            core.setFailed(`Session caches require cache-mode: write on the calling job. This job has cache-mode: ${mode}.`);
+          }
+
     - name: Restore the selected session cache
       id: selected-cache
       if: steps.app-token.outputs.skip != 'true' && (steps.storage.outputs.type == 'github-actions-cache' && env.SKIP != 'true')

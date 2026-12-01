@@ -4,6 +4,10 @@
 # Usage: session-ref.sh find <session-key> | restore <session-key> <dir> | save <session-key>
 set -euo pipefail
 
+# Snapshot Git commands operate on a temporary repository, including its index and object database.
+unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX \
+  GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_SHALLOW_FILE GIT_GRAFT_FILE
+
 : "${SESSION_REF_PREFIX:?Set session-data-storage type git-refs with a prefix, for example agent-sessions}"
 : "${MODEL_NAME:?MODEL_NAME is required to key a session ref}"
 case "$SESSION_REF_PREFIX" in
@@ -47,7 +51,7 @@ build_tree() {
   local codir=$1 work=$2 tree=$2/tree LC_ALL=C
   local files=() file name
   if [ -d "$codir/sessions" ]; then
-    find "$codir/sessions" -type f -print0 | sort -z > "$work/files"
+    find "$codir/sessions" -type f -print0 | LC_ALL=C sort -z > "$work/files"
     while IFS= read -r -d '' file; do files+=("$file"); done < "$work/files"
   fi
   for name in last-thread-id check-runs.jsonl; do [ ! -f "$codir/$name" ] || files+=("$codir/$name"); done
