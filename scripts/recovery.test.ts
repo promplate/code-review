@@ -493,6 +493,13 @@ test("a fork ref that reports a commit but cannot be restored is treated as miss
   const find = step("Find the session to fork");
   expect(find.if).toContain("!steps.verify-fork-ref.outputs.restored");
   expect(find.if).not.toContain("!steps.fork-ref-snapshot.outputs.commit");
+
+  const { setup } = sessionSnapshots(), fork = join(setup.dir, "fork");
+  // A failed copy out of ref staging can leave a directory that run-review.sh prefers over the legacy cache.
+  mkdirSync(fork);
+  writeFileSync(join(fork, "last-thread-id"), "partial-ref");
+  expect(run(find.name, setup, { GH_TOKEN: "token", FORK_KEY: "pr-6" }).exitCode).toBe(0);
+  expect(existsSync(fork)).toBe(false);
 });
 
 test("a fork retries the download only after the opener prunes its selected snapshot", () => {

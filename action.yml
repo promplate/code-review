@@ -452,7 +452,7 @@ runs:
           echo "restored=true" >> "$GITHUB_OUTPUT"
         else
           rm -rf "$CODEX_HOME/fork"
-          echo "::warning::Could not restore the session to fork. This review starts without it."
+          echo "::warning::The session ref has no conversation to fork. Checking the fallback stores."
         fi
 
     - name: Restore the selected cache to fork
@@ -479,7 +479,10 @@ runs:
         GH_TOKEN: ${{ github.token }}
         SESSION_ARTIFACT_PREFIX: ${{ steps.storage.outputs.artifact_prefix }}
         FORK_KEY: ${{ steps.check.outputs.fork-key }}
-      run: bash "$GITHUB_ACTION_PATH/scripts/session-artifacts.sh" "$FORK_KEY"
+      run: |
+        # A failed ref restore can leave a partial copy where the artifact will unpack or the review will look first.
+        rm -rf "${CODEX_HOME:?}/fork"
+        bash "$GITHUB_ACTION_PATH/scripts/session-artifacts.sh" "$FORK_KEY"
 
     - name: Restore the session to fork
       id: restore-fork
