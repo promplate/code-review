@@ -333,7 +333,7 @@ test.each([
 ])("Git saves recheck private visibility only for plaintext (encryption: %s, visibility: %s)", (encryption, visibility, saved) => {
   const setup = fixture(), action = join(setup.dir, "action"), scripts = join(action, "scripts");
   mkdirSync(scripts, { recursive: true });
-  cpSync(join(root, "scripts/require-private-session-repo.sh"), join(scripts, "require-private-session-repo.sh"));
+  for (const file of ["require-private-session-repo.sh", "retry.sh"]) cpSync(join(root, "scripts", file), join(scripts, file));
   executable(setup.dir, "gh", `#!/bin/sh
 echo checked >> "$RUNNER_TEMP/visibility-check"
 [ "$SESSION_TEST_VISIBILITY" != unavailable ] || exit 1
