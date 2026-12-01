@@ -150,7 +150,9 @@ bun test scripts
 The benchmark writes individual timings, object byte counts, fetch counts,
 environment details and source fingerprints as JSON. Encryption uses fresh
 nonces, so ciphertext hashes and exact packed byte counts vary between runs.
-Measured source SHA-256 values:
+Measured source SHA-256 values, recorded by the run at
+`62d8d2ba43e5d75dcd9e311b7f344f92338faa0e`. The branch has advanced past that
+commit, so these identify the measured source rather than the branch head.
 
 | File | SHA-256 |
 | --- | --- |
