@@ -1001,6 +1001,8 @@ else echo "$1" >> "$RUNNER_TEMP/backoff"; fi
   expect(result.exitCode).toBe(0);
   expect(readFileSync(join(dir, "mints"), "utf8")).toBe("5");
   expect(readFileSync(join(dir, "backoff"), "utf8")).toBe("1\n30\n30\n");
+  // A fresh gh config otherwise queries GitHub to migrate the synthetic account.
+  writeFileSync(join(dir, "gh/config.yml"), 'version: "1"\n');
   const token = Bun.spawnSync([Bun.which("gh")!, "auth", "token", "--hostname", "github.com"], {
     env: { ...env, GH_CONFIG_DIR: join(dir, "gh"), GH_TOKEN: "", GITHUB_TOKEN: "", GH_ENTERPRISE_TOKEN: "", GITHUB_ENTERPRISE_TOKEN: "" },
   });
@@ -1057,6 +1059,14 @@ test("issue runs propagate Codex failures without requiring a verdict", () => {
   writeFileSync(join(dir, "issue.json"), JSON.stringify({ action: "labeled", sender: human, issue: { number: 7 } }));
   executable(dir, "codex", '#!/usr/bin/env bash\nprintf \'{"type":"thread.started","thread_id":"thread"}\\n\'\nexit "$CODEX_EXIT"\n');
   executable(dir, "gh", '#!/usr/bin/env bash\necho "Unexpected GitHub call" >&2\nexit 1\n');
+  // Keep the unrelated price install offline, while running every other Bun command normally.
+  const pricePackage = join(dir, "prices/node_modules/@pydantic/genai-prices");
+  mkdirSync(pricePackage, { recursive: true });
+  writeFileSync(join(pricePackage, "index.js"), "exports.calcPrice = () => undefined;\n");
+  executable(dir, "bun", `#!/usr/bin/env bash
+if [ "$#" -eq 3 ] && [ "$1" = add ] && [ "$2" = --silent ] && [ "$3" = @pydantic/genai-prices ]; then exit 0; fi
+exec '${process.execPath}' "$@"
+`);
   // The log follower is unrelated to the process status and would keep the test's output pipe open.
   executable(dir, "tail", "#!/usr/bin/env bash\nexit 0\n");
   const commands = step("Run codex review").run.replaceAll("${{ inputs.service-tier }}", "default").replace(/\$\{\{[^}]*\}\}/g, "");
@@ -2107,7 +2117,7 @@ test("a run skips activity another review consumed, and strangers, but never a n
   expect(push).not.toContain("SKIP=true");
 });
 
-test("a broker skip response skips every action step before saving credentials", () => {
+test("a broker skip response skips review work before saving credentials", () => {
   const {dir,env}=fixture(), output=join(dir,"github-output");
   executable(dir,"curl",`#!/bin/sh\ncase "$*" in */oidc*) echo '{"value":"fixture-oidc"}' ;; *) echo '{"skip":true}' ;; esac\n`);
   const steps=Bun.YAML.parse(readFileSync(join(root,"action.yml"),"utf8")).runs.steps;
@@ -2115,7 +2125,10 @@ test("a broker skip response skips every action step before saving credentials",
   expect(result.exitCode).toBe(0);
   expect(readFileSync(output,"utf8")).toBe("skip=true\n");
   expect(existsSync(join(dir,"gh/hosts.yml"))).toBe(false);
-  for(const step of steps.slice(1)) expect(step.if).toContain("steps.app-token.outputs.skip != 'true'");
+  for(const step of steps.slice(1)) {
+    if(step.name === "Drop the session ref cache") expect(step.if).toBe("always()");
+    else expect(step.if).toContain("steps.app-token.outputs.skip != 'true'");
+  }
 });
 
 test("token requests identify PR targets without treating issue or branch jobs as PRs", () => {

@@ -19,12 +19,20 @@ on:
         description: Codex session this run continues; one per PR, or per branch for pushes, by default.
         type: string
         default: ""
+      session-data-storage:
+        description: "Where session snapshots live: `workflow-artifacts` (default), `git-refs`, or `github-actions-cache`."
+        type: string
+        default: workflow-artifacts
+      session-data-storage-prefix:
+        description: "Optional prefix for the selected backend; defaults are `agent-session`, `agent-sessions`, and `code-review`."
+        type: string
+        default: ""
       broker:
         description: Service that exchanges the job's OIDC token for an installation token of the App and relays webhooks.
         type: string
         default: https://cf-webhook-sse-poc.admin-c9f.workers.dev
       encrypt-snapshots:
-        description: Encrypt session and debug artifacts with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
+        description: Encrypt session snapshots in artifacts or git refs, and debug artifacts, with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
         type: boolean
         default: false
       setup:
@@ -94,6 +102,8 @@ jobs:
           codex-auth: ${{ secrets.codex-auth }}
           service-tier: ${{ inputs.service-tier }}
           session-key: ${{ inputs.session-key }}
+          session-data-storage: ${{ inputs.session-data-storage }}
+          session-data-storage-prefix: ${{ inputs.session-data-storage-prefix }}
           broker: ${{ inputs.broker }}
           encrypt-snapshots: ${{ inputs.encrypt-snapshots }}
           shared-uv-cache: ${{ inputs.shared-uv-cache }}
