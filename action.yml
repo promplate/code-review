@@ -677,7 +677,7 @@ runs:
         if [ -n "$TASK_GITHUB_TOKEN" ]; then
           umask 077
           task_gh_dir=$(mktemp -d "$RUNNER_TEMP/task-gh.XXXXXX")
-          trap 'if [ -f "$task_gh_dir/hosts.yml" ]; then unlink "$task_gh_dir/hosts.yml"; fi; rmdir "$task_gh_dir"' EXIT
+          trap 'rm -rf -- "$task_gh_dir"' EXIT
           export GH_CONFIG_DIR=$task_gh_dir
           user=$(GH_TOKEN="$TASK_GITHUB_TOKEN" gh api user --jq .login)
           printf 'github.com:\n    user: %s\n    oauth_token: %s\n' "$user" "$TASK_GITHUB_TOKEN" > "$GH_CONFIG_DIR/hosts.yml"

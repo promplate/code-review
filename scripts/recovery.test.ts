@@ -219,6 +219,8 @@ set -e
 [ -z "$TASK_GITHUB_TOKEN$GH_TOKEN$GITHUB_TOKEN" ] || exit 1
 [ -z "$LANGFUSE_PUBLIC_KEY$LANGFUSE_SECRET_KEY$LANGFUSE_CODEX_PUBLIC_KEY$LANGFUSE_CODEX_SECRET_KEY" ] || exit 1
 grep -q 'oauth_token: ${userToken ? "fixture-pat" : "fixture-app"}' "$GH_CONFIG_DIR/hosts.yml"
+# gh can persist settings beside the credentials during a task.
+printf 'prompt: disabled\n' > "$GH_CONFIG_DIR/config.yml"
 printf '%s\n' "$GH_CONFIG_DIR" > "$RUNNER_TEMP/credential-dir"
 printf '%s\n' "$5" > "$4"
 `);
