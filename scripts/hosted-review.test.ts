@@ -17,7 +17,11 @@ function fixture(mode = "success") {
   const executable = (name: string, contents: string) => { const path = join(bin, name); writeFileSync(path, contents); chmodSync(path, 0o755); };
   executable("bun", `#!/usr/bin/env bash
 if [ "$1" = add ] || [ "$PWD" = "$RUNNER_TEMP/prices" ]; then exit 0; fi
-if [ -n "$REVIEW_BUN_LOG" ]; then printf '%s\\t%s\\t%s\\n' "$PWD" "$1" "$2" >> "$REVIEW_BUN_LOG"; fi
+if [ -n "$REVIEW_BUN_LOG" ]; then
+ entry=$2
+ if [ "$entry" = --no-env-file ]; then entry+=$'\\t'"$3"; fi
+ printf '%s\\t%s\\t%s\\n' "$PWD" "$1" "$entry" >> "$REVIEW_BUN_LOG"
+fi
 exec '${process.execPath}' "$@"
 `);
   executable("tail", "#!/bin/sh\nexit 0\n");
@@ -309,8 +313,8 @@ exec '${process.execPath}' --config="$RUNNER_TEMP/mock-bun.toml" "$RUNNER_TEMP/d
   // Pipeline stages start concurrently. The mux runs once more for the final drain.
   expect(calls.filter(call => call[2] === patches)).toEqual([args(patches)]);
   expect(calls.filter(call => call[2] === mux)).toEqual([args(mux), args(mux)]);
-  expect(calls.filter(call => call[2] === progress)).toEqual(entry === "hosted" ? [args(progress)] : []);
-  expect(calls.filter(call => ![patches, mux, progress].includes(call[2]))).toEqual([
+  expect(calls.filter(call => call.includes(progress))).toEqual(entry === "hosted" ? [[...args("--no-env-file"), progress]] : []);
+  expect(calls.filter(call => ![patches, mux].includes(call[2]) && !call.includes(progress))).toEqual([
     ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "-e", ...(entry === "hosted" ? ["-e"] : []), ...launch,
   ].map(args));
 });

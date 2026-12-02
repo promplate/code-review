@@ -85,7 +85,7 @@ with_review_progress() (
   if [ "$AGENT" != true ] && [ -n "${CHECK_ID:-}" ] && REVIEW_PROGRESS_DIR=$(mktemp -d "$RUNNER_TEMP/review-progress.XXXXXX" 2>/dev/null); then
     export REVIEW_PROGRESS_DIR
     printf '%s\n' '{"output":{"title":"Reviewing…","summary":"Codex is reading the diff."}}' 2>/dev/null > "$REVIEW_PROGRESS_DIR/latest.json" || true
-    "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/review-progress.mjs" </dev/null >/dev/null 2>&1 &
+    "$GITHUB_ACTION_PATH/scripts/review-bun.sh" --no-env-file "$GITHUB_ACTION_PATH/scripts/review-progress.mjs" </dev/null >/dev/null 2>&1 &
     progress_pid=$!
     stop_progress() {
       # Close after every Codex invocation, before even the hosted supersede path can publish a verdict.
