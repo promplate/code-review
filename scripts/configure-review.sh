@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Source this file to keep the selected executable and runtime in the calling shell.
-[ "$AGENT" = true ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH \
+[ "$AGENT" = true ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH \
   -f "output[title]=Review in progress…" -f "output[summary]=Open the run log to follow the review." </dev/null > /dev/null
 # The checkout keeps no credentials, so git fetches with the refreshed token as well; the empty helper skips credentials the runner's own helpers hold.
 # Reused checkouts already have both helpers; a plain set refuses to overwrite multiple values.

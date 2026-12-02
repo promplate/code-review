@@ -30,7 +30,7 @@ console.error("success diagnostic");
   return { dir, env,
     calls: () => existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [],
     delays: () => existsSync(join(dir, "delays")) ? readFileSync(join(dir, "delays"), "utf8").trim().split("\n").map(Number) : [],
-    run: (args = ["api", "graphql"], input = "") => Bun.spawnSync(["bash", join(scripts, "retry.sh"), "gh", ...args], { env, stdin: Buffer.from(input), timeout: 3000 }),
+    run: (args = ["api", "graphql"], input = "", extraEnv: Record<string, string> = {}) => Bun.spawnSync(["bash", join(scripts, "retry.sh"), "gh", ...args], { env: { ...env, ...extraEnv }, stdin: Buffer.from(input), timeout: 3000 }),
   };
 }
 
@@ -216,6 +216,13 @@ test.each([
   const result = write.run(["api", "graphql", "--input", "-"], '{"query":"mutation { example }"}');
   expect(result.exitCode).toBe(1);
   expect(write.calls()).toHaveLength(1);
+});
+
+test("a caller that states its write is repeatable replays a dropped connection", () => {
+  const setup = fixture(["read tcp: connection reset by peer"]);
+  const result = setup.run(["api", "repos/owner/repo/check-runs/1", "-X", "PATCH", "-f", "output[title]=Reviewing…"], undefined, { RETRY_IDEMPOTENT: "1" });
+  expect(result.exitCode).toBe(0);
+  expect(setup.calls()).toHaveLength(2);
 });
 
 test.each([

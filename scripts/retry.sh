@@ -109,8 +109,9 @@ for attempt in 1 2 3 4 5 6 7 8; do
       -e 'net/http: TLS handshake timeout$|dial tcp [^[:space:]]+: (i/o timeout|connect: connection timed out)$' "$err"; then
       :
     elif grep -Eiq 'connection (reset|aborted)|i/o timeout|TLS handshake timeout|Client.Timeout|context deadline exceeded|connection timed out|operation timed out' "$err"; then
-      # A connection that dropped mid-request may follow a write the server already applied, so a write ends here.
-      [[ "$writes" = false ]] || give_up "$@"
+      # A connection that dropped mid-request may follow a write the server already applied, so a write ends
+      # here unless the caller states that repeating it reaches the same state (RETRY_IDEMPOTENT=1).
+      [[ "$writes" = false || "${RETRY_IDEMPOTENT:-}" = 1 ]] || give_up "$@"
     else
       # GraphQL validation, local command errors and unknown failures are terminal.
       give_up "$@"

@@ -35,7 +35,7 @@ else
 fi
 commit=$(git rev-parse HEAD $(git rev-parse -q --verify MERGE_HEAD) | jq -R . | jq -s --arg message "$1" --arg tree "$tree" '{message: $message, tree: $tree, parents: .}' | api git/commits)
 # Without force GitHub only fast-forwards, so a branch that moved past HEAD rejects the commit.
-jq -n --arg sha "$commit" '{sha: $sha}' | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$HEAD_BRANCH" --input - > /dev/null
+jq -n --arg sha "$commit" '{sha: $sha}' | RETRY_IDEMPOTENT=1 bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$HEAD_BRANCH" --input - > /dev/null
 echo "$commit"
 bash "$GITHUB_ACTION_PATH/scripts/retry.sh" git fetch -q origin "$HEAD_BRANCH" < /dev/null
 git reset -q --hard FETCH_HEAD
