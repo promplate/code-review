@@ -86,8 +86,9 @@ jobs:
   agent:
     needs: authorize
     # A disabled check admits the run; an enabled one must have found write access.
-    # Discussion on a closed target has nothing left to review, while a pull request closing still gets its merge reviewed.
-    if: ${{ !cancelled() && github.event.issue.state != 'closed' && (github.event.pull_request.state != 'closed' || github.event.action == 'closed') && (needs.authorize.result == 'skipped' || needs.authorize.outputs.writer == 'true') }}
+    # A comment still deserves an answer on a closed target, while the other triggers have nothing left to review there;
+    # a pull request closing still gets its merge reviewed.
+    if: ${{ !cancelled() && (github.event_name == 'issue_comment' || (github.event.issue.state != 'closed' && (github.event.pull_request.state != 'closed' || github.event.action == 'closed'))) && (needs.authorize.result == 'skipped' || needs.authorize.outputs.writer == 'true') }}
     concurrency:
       # Runs that restore the same session queue behind one another, so the group follows the action's own session key:
       # `pr-<number>`, `issue-<number>` or `ref-<name>`, and an explicit key as given.
