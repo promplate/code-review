@@ -44,6 +44,10 @@ else if(path==='graphql') console.log(JSON.stringify({data:{repository:{pullRequ
 else if(path?.includes('/reactions?')) console.log('[]');
 else if(path?.endsWith('/reactions')) console.log('9');
 else if(path?.endsWith('/check-runs') && args.includes('--jq')) console.log('10');
+else if(mode==='start-reset' && args.includes('status=in_progress') && !existsSync(temp+'/reset')) {
+ await Bun.write(temp+'/reset','');
+ console.error('read tcp: connection reset by peer'); process.exit(1);
+}
 else if(path?.endsWith('/check-runs/42') && !args.includes('-X')) console.log(process.env.TEST_CHECK_STATUS||'completed');
 else if(path==='users/reviewer[bot]') {
  if(mode==='retry-identity' && !existsSync(temp+'/identity-retried')) {
@@ -377,6 +381,14 @@ test("a consumed delivery preserves the existing published check", () => {
   expect(calls).toHaveLength(2);
   expect(calls[0]).toEqual(["api","repos/owner/repo/pulls/7"]);
   expect(calls[1]).toEqual(["api","repos/owner/repo/check-runs/42","--jq",".status"]);
+});
+
+test("a connection reset while starting a supplied check lets the hosted review continue", () => {
+  const setup = fixture("start-reset"), result = setup.run({ CHECK_ID: "42" });
+  expect(result.exitCode).toBe(0);
+  const calls = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
+  expect(calls.filter(args => args[1] === "repos/owner/repo/check-runs/42" && args.includes("status=in_progress"))).toHaveLength(2);
+  expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).published).toBe(true);
 });
 
 test.each(["queued", "in_progress", "completed"])("early supersession finalizes only unfinished supplied checks (%s)", status => {
