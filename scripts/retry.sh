@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# Only the caller of this command can opt a write into replay.
+idempotent=false
+if [[ $1 == --idempotent ]]; then
+  idempotent=true
+  shift
+fi
 # Preserve stdin so retries can replay --input - payloads.
 input=$(cat)
 err=$(mktemp)
@@ -73,6 +79,8 @@ elif [[ -n $method ]]; then
 elif [[ $fields == true ]]; then
   writes=true
 fi
+# Only reads and writes the caller marked repeatable can be retried after an ambiguous response.
+can_replay() { [[ "$writes" = false || "$idempotent" = true ]]; }
 delay=1
 max_delay=30
 for attempt in 1 2 3 4 5 6 7 8; do
@@ -98,10 +106,10 @@ for attempt in 1 2 3 4 5 6 7 8; do
     fi
   elif grep -Eiq 'unexpected end of JSON input|Something went wrong while executing your query' "$err"; then
     # A reply that never arrived whole, or a failed GraphQL execution, says nothing about whether a write committed.
-    [[ "$writes" = false ]] || give_up "$@"
+    can_replay || give_up "$@"
   elif grep -Eiq 'the remote end hung up unexpectedly|(^|[^[:alnum:]])(unexpected )?EOF([^[:alnum:]]|$)' "$err"; then
-    # A dropped connection can follow a request the server already applied, so a write never replays it.
-    [[ "$writes" = false ]] || give_up "$@"
+    # A dropped connection can follow a request the server already applied.
+    can_replay || give_up "$@"
   else
     # A failure that proves the request never reached the server is safe to repeat even for a write.
     if grep -Eiq \
@@ -110,8 +118,8 @@ for attempt in 1 2 3 4 5 6 7 8; do
       :
     elif grep -Eiq 'connection (reset|aborted)|i/o timeout|TLS handshake timeout|Client.Timeout|context deadline exceeded|connection timed out|operation timed out' "$err"; then
       # A connection that dropped mid-request may follow a write the server already applied, so a write ends
-      # here unless the caller states that repeating it reaches the same state (RETRY_IDEMPOTENT=1).
-      [[ "$writes" = false || "${RETRY_IDEMPOTENT:-}" = 1 ]] || give_up "$@"
+      # here unless the caller states that repeating it reaches the same state (--idempotent).
+      can_replay || give_up "$@"
     else
       # GraphQL validation, local command errors and unknown failures are terminal.
       give_up "$@"

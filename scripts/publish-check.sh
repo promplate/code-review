@@ -37,7 +37,7 @@ if [ -n "$NEWER" ]; then
     jq -n --arg newer "$NEWER" '{status: "completed", conclusion: "neutral", output: {
       title: ("Superseded by " + $newer[0:7] + " — review continues there"),
       summary: "A newer commit was pushed during this review, so no verdict is posted for this commit."}}' \
-      | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -
+      | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -
     exit 0
   fi
 fi
@@ -57,7 +57,10 @@ output: {
   summary: (if $here then ($review | summary_line($commit.conclusion)) else commit_summary($commit.conclusion) end),
   annotations: (if $here then [$review.annotations[:50][] | {path, start_line: .line, end_line: .line, annotation_level: .level, message}] else [] end)
 }}')
-if ! printf '%s' "$payload" | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -; then
+# Repeating a verdict PATCH appends any annotations it carries.
+retry=(bash "$GITHUB_ACTION_PATH/scripts/retry.sh")
+if jq -e '.output.annotations == []' <<< "$payload" > /dev/null; then retry+=(--idempotent); fi
+if ! printf '%s' "$payload" | "${retry[@]}" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -; then
   # A dropped reply can follow a successful write. A reused check may also hold an earlier verdict.
   endpoint="repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID"
   check=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "$endpoint" </dev/null) || exit 1
