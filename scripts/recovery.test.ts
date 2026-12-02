@@ -1166,14 +1166,14 @@ test("a new review cannot reuse a previous job's verdict or supersession marker"
   for (const file of ["review.json", "superseded", "published-head", "last-message.md"]) writeFileSync(join(setup.dir, file), "previous run");
   writeFileSync(join(setup.dir, "sessions", ".github-published-head"), "recorded head");
   executable(setup.dir, "bun", "#!/bin/sh\nexit 0\n");
-  executable(setup.dir, "codex", `#!/bin/sh
+  executable(setup.dir, "gh", `#!/bin/sh
 for file in review.json superseded published-head last-message.md; do
   [ ! -e "$RUNNER_TEMP/$file" ] || exit 19
 done
 touch "$RUNNER_TEMP/clean-at-start"
 exit 23
 `);
-  const result = run("Run codex review", setup, { AGENT: "false", CODEX_BIN: join(setup.dir, "codex"), CODEX_RUNTIME: "" });
+  const result = run("Run codex review", setup, { AGENT: "false" });
   expect(result.exitCode).toBe(1);
   expect(existsSync(join(setup.dir, "clean-at-start"))).toBe(true);
   expect(readFileSync(join(setup.dir, "sessions", ".github-published-head"), "utf8")).toBe("recorded head");

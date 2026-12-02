@@ -80,28 +80,9 @@ fresh() {
   ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \
     "$OPEN"
 }
-with_review_progress() (
-  unset REVIEW_PROGRESS_DIR
-  if [ "$AGENT" != true ] && [ -n "${CHECK_ID:-}" ] && REVIEW_PROGRESS_DIR=$(mktemp -d "$RUNNER_TEMP/review-progress.XXXXXX" 2>/dev/null); then
-    export REVIEW_PROGRESS_DIR
-    printf '%s\n' '{"output":{"title":"Reviewing…","summary":"Codex is reading the diff."}}' 2>/dev/null > "$REVIEW_PROGRESS_DIR/latest.json" || true
-    "$GITHUB_ACTION_PATH/scripts/review-bun.sh" --no-env-file "$GITHUB_ACTION_PATH/scripts/review-progress.mjs" </dev/null >/dev/null 2>&1 &
-    progress_pid=$!
-    stop_progress() {
-      # Close after every Codex invocation, before even the hosted supersede path can publish a verdict.
-      if ! touch "$REVIEW_PROGRESS_DIR/closed" 2>/dev/null; then kill -TERM "$progress_pid" 2>/dev/null || true; fi
-      wait "$progress_pid" || true
-      rm -f -- "$REVIEW_PROGRESS_DIR/latest.json" "$REVIEW_PROGRESS_DIR/closed" "$REVIEW_PROGRESS_DIR"/update.* 2>/dev/null || true
-      rmdir -- "$REVIEW_PROGRESS_DIR" 2>/dev/null || true
-    }
-    trap stop_progress EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-  fi
-  "$@"
-)
 codex_patches() { "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/codex-patches.mjs" "$@"; }
 # One process owns stdout: the activity worker renders into a file and this multiplexer prints it between records.
+# Tool progress goes to this log because a delayed Check PATCH could overwrite the verdict.
 log() { codex_patches "${1:-}" | jq --unbuffered -c --arg stop "$(openssl rand -hex 16)" -f "$GITHUB_ACTION_PATH/scripts/codex-log.jq" | bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs"; }
 # Hook deliveries never reach the exec stream, so the hook writes them aside and this tail shows them as they land.
 # The worker frames each formatted record for the same writer as the tool log, including while Codex is quiet.
@@ -161,7 +142,7 @@ baseline=
 if [ -z "$FORK_KEY" ] && [ -s "$CODEX_HOME/last-thread-id" ]; then
   baseline=$(codex_patches --baseline "$(cat "$CODEX_HOME/last-thread-id")")
 fi
-with_review_progress review < /dev/null 2>&1 | tee "$RUNNER_TEMP/codex.jsonl" | log "$baseline" && ran=1
+review < /dev/null 2>&1 | tee "$RUNNER_TEMP/codex.jsonl" | log "$baseline" && ran=1
 # A thread recorded under another model or provider cannot be replayed or resumed; its work is lost, the review is not.
 # Only a failed resume itself counts: the same words inside agent output are not a reason to start over.
 if grep -Eq '^(Error: .*|.*"type":"(error|turn\.failed)".*)(unsupported_persisted_item_context|modelProviderMismatch)' "$RUNNER_TEMP/codex.jsonl"; then
@@ -169,7 +150,7 @@ if grep -Eq '^(Error: .*|.*"type":"(error|turn\.failed)".*)(unsupported_persiste
   rm -f "$CODEX_HOME/last-thread-id"
   resume_compactions=0
   : > "$RUNNER_TEMP/codex.jsonl"
-  with_review_progress fresh < /dev/null 2>&1 | tee "$RUNNER_TEMP/codex.jsonl" | log && ran=1
+  fresh < /dev/null 2>&1 | tee "$RUNNER_TEMP/codex.jsonl" | log && ran=1
 fi
 # A turn that fails after the review is complete, such as when the provider is at capacity for the next turn, still leaves the verdict it produced.
 [ "$AGENT" = true ] || [ "$ran" = 1 ] || jq -Rrs '[split("\n")[] | fromjson? // empty | select(.type == "item.completed" and .item.type == "agent_message") | .item.text] | last // empty' \
@@ -200,7 +181,7 @@ if [ "$AGENT" != true ] && ! verdict && [ -s "$CODEX_HOME/last-thread-id" ]; the
     fi
     echo "::warning::Codex ended without a verdict; asking for the review object once."
     baseline=$(codex_patches --baseline "$(cat "$CODEX_HOME/last-thread-id")")
-    with_review_progress ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
+    ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
       --output-schema "$GITHUB_ACTION_PATH/review-schema.json" \
       --output-last-message "$RUNNER_TEMP/review.json" \
       "$(cat "$CODEX_HOME/last-thread-id")" \

@@ -281,11 +281,12 @@ test("failed hook output leaves activity replayable", () => {
 
 test("a tool round carries new activity before the verdict and leaves nothing for Stop", () => {
   const setup = fixture();
-  executable(setup.dir, "gh", "#!/bin/sh\ncat > /dev/null\n");
+  executable(setup.dir, "gh", '#!/bin/sh\ntouch "$RUNNER_TEMP/legacy-progress-call"\n');
   writeFileSync(join(setup.dir, "sse.jsonl"), frame("issue_comment", { action: "created", issue: { number: 7 }, comment: { body: "mid-turn" } }, "mid-turn"));
-  const pre = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'), timeout: 3000 });
+  const pre = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { env: { ...setup.env, CHECK_ID: "10" }, stdin: Buffer.from('{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'), timeout: 3000 });
   expect(pre.exitCode).toBe(0);
   expect(pre.stdout.toString()).toBe("");
+  expect(existsSync(join(setup.dir, "legacy-progress-call"))).toBe(false);
   const round = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'), timeout: 3000 });
   expect(round.exitCode).toBe(0);
   const payload = JSON.parse(round.stdout.toString());
@@ -1155,7 +1156,7 @@ writeFileSync(process.env.RUNNER_TEMP + "/comment-body", await Bun.stdin.text())
 test("a session saved under another provider starts a fresh thread", () => {
   const { dir, env } = fixture();
   const block = step("Run codex review").run.match(/\nif grep -Eq[\s\S]*?\nfi\n/)![0];
-  const run = () => Bun.spawnSync(["bash", "-ec", `ran=0\nfresh() { echo fresh-ran; }\nwith_review_progress() { "$@"; }\nlog() { cat; }\n${block}\necho "ran=$ran"`], { env });
+  const run = () => Bun.spawnSync(["bash", "-ec", `ran=0\nfresh() { echo fresh-ran; }\nlog() { cat; }\n${block}\necho "ran=$ran"`], { env });
   for (const line of [
     'Error: thread/resume: thread/resume failed: This chat uses openai, but your current provider is review. (code -32600), data: {"type":"modelProviderMismatch","modelProvider":"openai"}',
     JSON.stringify({ type: "error", message: "item type is not supported: unsupported_persisted_item_context" }),

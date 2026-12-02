@@ -17,11 +17,7 @@ function fixture(mode = "success") {
   const executable = (name: string, contents: string) => { const path = join(bin, name); writeFileSync(path, contents); chmodSync(path, 0o755); };
   executable("bun", `#!/usr/bin/env bash
 if [ "$1" = add ] || [ "$PWD" = "$RUNNER_TEMP/prices" ]; then exit 0; fi
-if [ -n "$REVIEW_BUN_LOG" ]; then
- entry=$2
- if [ "$entry" = --no-env-file ]; then entry+=$'\\t'"$3"; fi
- printf '%s\\t%s\\t%s\\n' "$PWD" "$1" "$entry" >> "$REVIEW_BUN_LOG"
-fi
+if [ -n "$REVIEW_BUN_LOG" ]; then printf '%s\\t%s\\t%s\\n' "$PWD" "$1" "$2" >> "$REVIEW_BUN_LOG"; fi
 exec '${process.execPath}' "$@"
 `);
   executable("tail", "#!/bin/sh\nexit 0\n");
@@ -59,33 +55,12 @@ else if(path==='users/reviewer[bot]') {
 }
 else if(args.includes('--input') && args[args.indexOf('--input')+1]==='-') {
  const body=await Bun.stdin.text();
- if(path?.includes('/check-runs/')) {
-  const patch=JSON.parse(body);
-  if(process.env.TEST_PROGRESS_GATE==='true' && patch.status!=='completed') {
-   appendFileSync(temp+'/progress-started',JSON.stringify(patch)+'\\n');
-   const deadline=Date.now()+5000;
-   while(!existsSync(temp+'/progress-release') && Date.now()<deadline) await Bun.sleep(5);
-   if(!existsSync(temp+'/progress-release')) process.exit(1);
-  }
-  appendFileSync(temp+'/check-patches',JSON.stringify(patch)+'\\n');
-  await Bun.write(temp+'/check.json',body);
- }
+ if(path?.includes('/check-runs/')) await Bun.write(temp+'/check.json',body);
 }
 `);
   executable("codex", `#!${process.execPath}
-import {existsSync} from 'node:fs';
 if(process.argv.includes('--version')) {console.log('codex 0.169.0'); process.exit(0);}
 const mode=process.env.TEST_MODE, retry=process.argv.includes('resume');
-if(process.env.TEST_PROGRESS_GATE==='true') {
- const temp=process.env.RUNNER_TEMP, deadline=Date.now()+5000;
- while(!existsSync(temp+'/progress-started') && Date.now()<deadline) await Bun.sleep(5);
- if(!existsSync(temp+'/progress-started')) process.exit(1);
- const hook=Bun.spawn(['bash',process.env.GITHUB_ACTION_PATH+'/scripts/review-hook.sh'], {
-  stdin:Buffer.from(JSON.stringify({hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command:'git diff'}})), stdout:'pipe', stderr:'pipe', timeout:3000
- });
- const [code,output,error]=await Promise.all([hook.exited,new Response(hook.stdout).text(),new Response(hook.stderr).text()]);
- await Bun.write(temp+'/progress-hook.json',JSON.stringify({code,output,error,dir:process.env.REVIEW_PROGRESS_DIR}));
-}
 if(process.env.REVIEW_TRACE_RELAY_URL||process.env.TEST_TRACE_ENV==='true') await Bun.write(process.env.RUNNER_TEMP+'/trace-env.json', JSON.stringify({
   stockEnabled:process.env.TRACE_TO_LANGFUSE, projectKeyPresent:['LANGFUSE_PUBLIC_KEY','LANGFUSE_SECRET_KEY','LANGFUSE_CODEX_PUBLIC_KEY','LANGFUSE_CODEX_SECRET_KEY'].some(key=>!!process.env[key]),
   relayTokenPresent:!!process.env.REVIEW_TRACE_RELAY_TOKEN
@@ -105,6 +80,7 @@ const verdict={conclusion:'success',summary:'',reactions:['+1'],commits,merge:mo
 await Bun.write(process.argv[process.argv.indexOf('--output-last-message')+1],JSON.stringify(verdict));
 await Bun.write(process.env.CODEX_HOME+'/auth.json',JSON.stringify({tokens:{refresh_token:'refreshed'}}));
 console.log(JSON.stringify({type:'thread.started',thread_id:'test-thread'}));
+console.log(JSON.stringify({type:'item.completed',item:{type:'command_execution',command:'git diff',aggregated_output:'test diff'}}));
 console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(verdict)}}));
 `);
   const event = join(temp, "event.json"), config = join(temp, "config.toml"), auth = join(temp, "auth.json");
@@ -197,7 +173,7 @@ test("relay removes recognized content exporters without deleting unrelated hook
   const commands = Object.values(installed.hooks).flatMap((entries: any) => entries.flatMap((entry: any) => entry.hooks.map((hook: any) => hook.command)));
   for (const command of retained) expect(commands).toContain(command);
   for (const command of removed) expect(commands).not.toContain(command);
-  expect(commands.filter((command: string) => command === `bash ${action}/scripts/review-hook.sh`)).toHaveLength(3);
+  expect(commands.filter((command: string) => command === `bash ${action}/scripts/review-hook.sh`)).toHaveLength(2);
   expect(commands.filter((command: string) => command.includes("review-trace.mjs"))).toHaveLength(2);
 });
 
@@ -229,6 +205,13 @@ test("shared setup supplies the App identity for commits and merges in linked wo
 test("hosted entry runs shared review, publishes at the exact head and returns refreshed credentials", () => {
   const setup=fixture(), result=setup.run();
   expect(result.exitCode).toBe(0);
+  const config = Bun.TOML.parse(readFileSync(join(setup.state, "config.toml"), "utf8")) as any;
+  expect(config.hooks.PreToolUse).toBeUndefined();
+  const checkWrites = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[])
+    .filter(args => args[1] === "repos/owner/repo/check-runs/10" && args.includes("PATCH"));
+  expect(checkWrites).toHaveLength(2);
+  expect(checkWrites[0]).toContain("output[title]=Review in progress…");
+  expect(checkWrites[1]).toContain("--input");
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed",headSha:setup.head,published:true});
   expect(JSON.parse(readFileSync(join(setup.temp,"reviews"),"utf8"))).toEqual({event:"APPROVE",commit_id:setup.head});
   expect(readFileSync(join(setup.state,"sessions/.github-published-head"),"utf8")).toBe(setup.head+"\n");
@@ -309,12 +292,10 @@ exec '${process.execPath}' --config="$RUNNER_TEMP/mock-bun.toml" "$RUNNER_TEMP/d
   const args = (entrypoint: string) => [setup.checkout, `--config=${join(actionPath, "scripts", "review-bun.toml")}`, entrypoint];
   const patches = join(actionPath, "scripts", "codex-patches.mjs");
   const mux = join(actionPath, "scripts", "log-mux.mjs");
-  const progress = join(actionPath, "scripts", "review-progress.mjs");
   // Pipeline stages start concurrently. The mux runs once more for the final drain.
   expect(calls.filter(call => call[2] === patches)).toEqual([args(patches)]);
   expect(calls.filter(call => call[2] === mux)).toEqual([args(mux), args(mux)]);
-  expect(calls.filter(call => call.includes(progress))).toEqual(entry === "hosted" ? [[...args("--no-env-file"), progress]] : []);
-  expect(calls.filter(call => ![patches, mux].includes(call[2]) && !call.includes(progress))).toEqual([
+  expect(calls.filter(call => call[2] !== patches && call[2] !== mux)).toEqual([
     ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "-e", ...(entry === "hosted" ? ["-e"] : []), ...launch,
   ].map(args));
 });
@@ -325,42 +306,6 @@ test("a head that moves during hosted review is superseded without publishing a 
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"superseded",currentHead:"new-head",published:false});
   expect(Bun.file(join(setup.temp,"reviews")).size).toBe(0);
 });
-
-test.each([["success", "completed", "success"], ["stale-verdict", "superseded", "neutral"]])("hosted %s progress stays off the tool path and before the terminal check", async (mode, status, conclusion) => {
-  const setup = fixture(mode), path = (name: string) => join(setup.temp, name);
-  const child = Bun.spawn(["bash", join(root, "scripts/hosted-review.sh")], {
-    cwd: setup.checkout, env: { ...setup.env, TEST_PROGRESS_GATE: "true" }, stdout: "pipe", stderr: "pipe", timeout: 10000,
-  });
-  const finished = Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  const waitFor = async (ready: () => boolean) => {
-    for (const deadline = performance.now() + 3000; !ready() && child.exitCode === null && performance.now() < deadline;) await Bun.sleep(5);
-    expect(ready()).toBe(true);
-  };
-  try {
-    await waitFor(() => Bun.file(path("progress-hook.json")).size > 0);
-    const { dir, ...hook } = JSON.parse(readFileSync(path("progress-hook.json"), "utf8"));
-    expect(typeof dir).toBe("string");
-    expect(hook).toEqual({ code: 0, output: "", error: "" });
-    expect(JSON.parse(readFileSync(join(dir, "latest.json"), "utf8"))).toMatchObject({ output: { summary: expect.stringContaining("git diff") } });
-    expect(readFileSync(path("progress-started"), "utf8").trim().split("\n")).toHaveLength(1);
-    // Codex can finish with progress in flight, but publication must wait for that request to settle.
-    await waitFor(() => existsSync(join(dir, "closed")) || existsSync(path("check-patches")));
-    expect(existsSync(path("check-patches"))).toBe(false);
-  } finally {
-    writeFileSync(path("progress-release"), "");
-    await finished;
-  }
-  const [exitCode, stdout, stderr] = await finished;
-  expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
-  const result = JSON.parse(readFileSync(path("result.json"), "utf8"));
-  expect({ status: result.status, published: result.published }).toEqual({ status, published: status === "completed" });
-  expect(stdout).not.toContain("Codex returned no verdict");
-  const writes = readFileSync(path("check-patches"), "utf8").trim().split("\n").map(line => JSON.parse(line));
-  // The queued tool label is stale once Codex exits. Only the held progress and terminal verdict may land.
-  expect(writes).toHaveLength(2);
-  expect(writes[0]).toMatchObject({ output: { title: "Reviewing…" } });
-  expect(writes[1]).toMatchObject({ status: "completed", conclusion });
-}, 15000);
 
 test.each(["stale-verdict", "moved-on-retry", "moved-on-retry-error"])("hosted %s supersedes an invalid verdict without posting a diagnostic", mode => {
   const setup = fixture(mode), result = setup.run();
@@ -373,8 +318,7 @@ test.each(["stale-verdict", "moved-on-retry", "moved-on-retry-error"])("hosted %
     status: "completed", conclusion: "neutral", output: { title: expect.stringContaining("Superseded by") },
   });
   const calls = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
-  const patches = readFileSync(join(setup.temp, "check-patches"), "utf8").trim().split("\n").map(line => JSON.parse(line));
-  expect(patches.filter(patch => patch.status === "completed")).toHaveLength(1);
+  expect(calls.filter(args => args[1] === "repos/owner/repo/check-runs/10" && args.includes("--input"))).toHaveLength(1);
   expect(calls.some(args => args[0] === "pr" && args[1] === "comment")).toBe(false);
   expect(existsSync(join(setup.temp, "reviews"))).toBe(false);
 });
@@ -504,7 +448,7 @@ test("the optional hosted step index points into the combined process log", () =
   expect(times.every(value => Number.isSafeInteger(value) && value >= started && value <= finished)).toBe(true);
   expect(times).toEqual([...times].sort((a, b) => a - b));
   const review = rows.findIndex(([step]) => step === "review");
-  expect(log.subarray(offsets[review], offsets[review + 1]).length).toBeGreaterThan(1);
+  expect(log.subarray(offsets[review], offsets[review + 1]).toString()).toContain("git diff");
 });
 
 function runIndexed(setup: ReturnType<typeof fixture>, env = setup.env) {
