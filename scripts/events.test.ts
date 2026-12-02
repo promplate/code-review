@@ -1155,7 +1155,7 @@ writeFileSync(process.env.RUNNER_TEMP + "/comment-body", await Bun.stdin.text())
 test("a session saved under another provider starts a fresh thread", () => {
   const { dir, env } = fixture();
   const block = step("Run codex review").run.match(/\nif grep -Eq[\s\S]*?\nfi\n/)![0];
-  const run = () => Bun.spawnSync(["bash", "-ec", `ran=0\nfresh() { echo fresh-ran; }\nlog() { cat; }\n${block}\necho "ran=$ran"`], { env });
+  const run = () => Bun.spawnSync(["bash", "-ec", `ran=0\nfresh() { echo fresh-ran; }\nwith_review_progress() { "$@"; }\nlog() { cat; }\n${block}\necho "ran=$ran"`], { env });
   for (const line of [
     'Error: thread/resume: thread/resume failed: This chat uses openai, but your current provider is review. (code -32600), data: {"type":"modelProviderMismatch","modelProvider":"openai"}',
     JSON.stringify({ type: "error", message: "item type is not supported: unsupported_persisted_item_context" }),
