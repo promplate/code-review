@@ -134,6 +134,19 @@ test("an interrupted subscription requests GitHub reconciliation once without tr
   expect(parseFrames(recovery)).toBe(recovery);
 });
 
+test("a reconnect in the same hook batch covers the preceding disconnect", () => {
+  const failed = "subscription:12:1:3:connection_failed", restored = "subscription:12:1:5:connection_restored", later = "subscription:12:1:6:connection_failed";
+  const { contexts, dir, run } = runLoggedHook(frame("subscription_recovery", { reason: "connection_failed", status: "0" }, failed, false)
+    + frame("subscription_recovery", { reason: "connection_restored", status: "" }, restored, false)
+    + frame("status", { sha: "head", state: "success" })
+    + frame("subscription_recovery", { reason: "connection_failed", status: "28" }, later, false));
+  expect(contexts.map(({ event, reason, status }: { event: string; reason?: string; status?: string }) => [event, reason, status])).toEqual([
+    ["subscription_recovery", "connection_restored", ""], ["status", undefined, undefined], ["subscription_recovery", "connection_failed", "28"],
+  ]);
+  expect(readFileSync(join(dir, "injected-deliveries.log"), "utf8")).toBe([failed, restored, "status", later, ""].join("\n"));
+  expect(run().stdout.toString()).toBe("");
+});
+
 test("a stopped subscriber cannot silently leave the review on a stale snapshot", () => {
   const { env, output } = runHook(frame("subscription_recovery", { reason: "subscription_failed", status: "1" }, "stopped"));
   expect(output).toContain("subscription_failed");
@@ -898,8 +911,11 @@ test.each([
   const delays = readFileSync(join(dir, "delays"), "utf8").trim().split("\n").map(Number);
   expect(delays).toHaveLength(bounds.length);
   for (const [i, [min, max]] of bounds.entries()) { expect(delays[i]!).toBeGreaterThanOrEqual(min); expect(delays[i]!).toBeLessThanOrEqual(max); }
-  const { output, run } = runHook(readFileSync(join(dir, "sse.jsonl"), "utf8"));
-  expect((output.match(/connection_failed/g) || []).length).toBe(statuses.length);
+  const log = readFileSync(join(dir, "sse.jsonl"), "utf8");
+  const failures = log.split("\n").filter(line => line.startsWith("data: ") && JSON.parse(JSON.parse(line.slice(6)).body).reason === "connection_failed");
+  expect(failures).toHaveLength(statuses.length);
+  const { output, run } = runHook(log);
+  expect(output.match(/connection_failed/g)).toHaveLength(1);
   expect(run().stdout.toString()).toBe("");
 });
 

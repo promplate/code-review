@@ -76,5 +76,11 @@ def prune: walk(if type == "object" then with_entries(select(.value != null)) el
       # Correlated workflow names enrich the display only; they are not parameters of this webhook.
       workflow: (if $frame.event == "check_run" and $body.check_run.app.slug == "github-actions"
         then $jobs[$body.check_run.url // ""] // ($workflows[$body.check_run.check_suite.id | tostring] as $run | if $run.head_sha == $body.check_run.head_sha then $run.name else null end) else null end)}
-] | reduce .[] as $event ({seen: $seen, fresh: [], context: [], delivered: []}; if (.seen | index($event.delivery)) then . else .seen += [$event.delivery] | .fresh += [$event.delivery] | .context += [$event.context | tojson] | .delivered += [$event.context + (if $event.workflow == null then {} else {workflow: $event.workflow} end)] end)
-  | .context |= join("\n")
+] | reduce .[] as $event ({seen: $seen, fresh: [], events: []};
+    if (.seen | index($event.delivery)) then . else .seen += [$event.delivery] | .fresh += [$event.delivery] | .events += [$event] end)
+  # A fresh reconnect covers earlier disconnects in this batch. A later disconnect still needs a read.
+  | (.events | map(.context.reason) | rindex("connection_restored") // -1) as $restored
+  | (.events | to_entries | map(select(.key >= $restored or .value.context.reason != "connection_failed") | .value)) as $events
+  | del(.events)
+  | .context = ($events | map(.context | tojson) | join("\n"))
+  | .delivered = ($events | map(.context + (if .workflow == null then {} else {workflow: .workflow} end)))
