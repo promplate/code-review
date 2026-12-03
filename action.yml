@@ -825,7 +825,7 @@ runs:
         # A fresh save takes precedence over a snapshot restored from an earlier storage backend.
         if [ -n "$SESSION_REF" ]; then
           ref=$(jq -nr --arg ref "${SESSION_REF#refs/}" '$ref | split("/") | map(@uri) | join("/")')
-          printf '**Session log** — [%s history](https://github.com/%s/commits/%s "Snapshots saved for this conversation")\n' "$(code_span "$SESSION_KEY")" "$GITHUB_REPOSITORY" "$ref"
+          printf '**Session log** — [%s history](<https://github.com/%s/commits/%s> "Snapshots saved for this conversation")\n' "$(code_span "$SESSION_KEY")" "$GITHUB_REPOSITORY" "$ref"
         elif [ -n "$ARTIFACT_ID" ] && [ -z "$SAVED_CACHE_KEY" ]; then
           printf '**Session log** — [download %s snapshot](https://github.com/%s/actions/runs/%s/artifacts/%s "Download the snapshot for this run")\n' "$(code_span "$SESSION_KEY")" "$GITHUB_REPOSITORY" "$ARTIFACT_RUN_ID" "$ARTIFACT_ID"
         elif [ -n "${SAVED_CACHE_KEY:-$RESTORED_CACHE_KEY}" ]; then

@@ -1073,7 +1073,7 @@ esac
 
 test.each([
   ["git-refs", { SESSION_REF: "refs/agent-sessions/abc123" },
-    '**Session log** — [` pr-7 ` history](https://github.com/owner/repo/commits/agent-sessions/abc123 "Snapshots saved for this conversation")'],
+    '**Session log** — [` pr-7 ` history](<https://github.com/owner/repo/commits/agent-sessions/abc123> "Snapshots saved for this conversation")'],
   ["workflow-artifacts", { ARTIFACT_ID: "42", ARTIFACT_RUN_ID: "10", RESTORED_CACHE_KEY: "older" },
     '**Session log** — [download ` pr-7 ` snapshot](https://github.com/owner/repo/actions/runs/10/artifacts/42 "Download the snapshot for this run")'],
   ["github-actions-cache", { SAVED_CACHE_KEY: "fresh", ARTIFACT_ID: "42", ARTIFACT_RUN_ID: "10" },
@@ -1089,9 +1089,11 @@ test.each([
 
 test("the session link preserves punctuation in the ref path and the rendered key", () => {
   const setup = fixture(), summary = join(setup.dir, "summary"), key = "ref-release`v2`";
-  expect(run("Link the session log", setup, { SESSION_REF: "refs/reviews#nightly/logs/abc", SESSION_KEY: key, GITHUB_STEP_SUMMARY: summary }).exitCode).toBe(0);
+  expect(run("Link the session log", setup, { SESSION_REF: "refs/reviews#nightly/logs)/abc", SESSION_KEY: key, GITHUB_STEP_SUMMARY: summary }).exitCode).toBe(0);
   const html = Bun.markdown.html(readFileSync(summary, "utf8"));
-  expect(html).toContain('href="https://github.com/owner/repo/commits/reviews%23nightly/logs/abc"');
+  // jq 1.6 leaves the closing parenthesis literal. Both URI encodings must render the full link.
+  const href = html.match(/href="([^"]+)"/)![1];
+  expect(decodeURIComponent(new URL(href).pathname)).toBe("/owner/repo/commits/reviews#nightly/logs)/abc");
   expect(html).toContain(`<code>${key}</code>`);
 });
 
