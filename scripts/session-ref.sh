@@ -240,7 +240,7 @@ restore() {
   [ -e "$staging/sessions" ] || [ -e "$staging/last-thread-id" ] || [ -e "$staging/check-runs.jsonl" ] \
     || { echo "::error::The session snapshot $ref is empty"; return 1; }
   mkdir -p "$dest"; cp -R "$staging"/. "$dest"/
-  emit "commit=$(git_ref -C "$work" rev-parse FETCH_HEAD)"
+  emit "ref=$ref" "commit=$(git_ref -C "$work" rev-parse FETCH_HEAD)"
   echo "Restored $ref into $dest"
 }
 

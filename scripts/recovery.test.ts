@@ -1071,6 +1071,29 @@ esac
   expect(existsSync(join(setup.dir, "ready"))).toBe(released);
 });
 
+test.each([
+  ["git-refs", { STORAGE_TYPE: "git-refs", SESSION_REF: "refs/agent-sessions/abc123" },
+    "**Session log** — [`pr-7` history](https://github.com/owner/repo/commits/agent-sessions/abc123)"],
+  ["workflow-artifacts", { STORAGE_TYPE: "workflow-artifacts", ARTIFACT_ID: "42" },
+    "**Session log** — [download `pr-7` snapshot](https://github.com/owner/repo/actions/runs/12/artifacts/42)"],
+  ["github-actions-cache", { STORAGE_TYPE: "github-actions-cache", CACHE_SAVED: "success", CACHE_KEY: "code-review-deepseek-flash-pr-7:12-1" },
+    "**Session log** — cache `code-review-deepseek-flash-pr-7:12-1` ([all caches](https://github.com/owner/repo/actions/caches))"],
+])("the summary links this run's session for %s", (_, extra, expected) => {
+  const setup = fixture(), summary = join(setup.dir, "summary");
+  writeFileSync(summary, "");
+  expect(run("Link the session log", setup, { ...extra, GITHUB_STEP_SUMMARY: summary }).exitCode).toBe(0);
+  expect(readFileSync(summary, "utf8")).toBe(`${expected}\n`);
+});
+
+test("the summary claims no session when this run saved none", () => {
+  const setup = fixture(), summary = join(setup.dir, "summary");
+  writeFileSync(summary, "");
+  for (const extra of [{ STORAGE_TYPE: "git-refs" }, { STORAGE_TYPE: "workflow-artifacts" }, { STORAGE_TYPE: "github-actions-cache", CACHE_SAVED: "failure" }]) {
+    expect(run("Link the session log", setup, { ...extra, GITHUB_STEP_SUMMARY: summary }).exitCode).toBe(0);
+  }
+  expect(readFileSync(summary, "utf8")).toBe("");
+});
+
 test("a merge-ref session cache leaves every draft pending", () => {
   const setup = fixture(), url = "https://github.com/owner/repo/pull/8";
   writeFileSync(join(setup.dir, "forked-prs"), `${url}\n`);

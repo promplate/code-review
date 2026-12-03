@@ -807,6 +807,30 @@ runs:
           ${{ env.CODEX_HOME }}/check-runs.jsonl
         key: ${{ steps.storage.outputs.key_prefix }}-${{ env.MODEL_NAME }}-${{ env.SESSION_KEY }}:${{ github.run_id }}-${{ github.run_attempt }}
 
+    - name: Link the session log
+      # Every backend keeps the same conversation somewhere else; the summary says where this run's one lives.
+      if: steps.app-token.outputs.skip != 'true' && (always())
+      shell: bash
+      env:
+        STORAGE_TYPE: ${{ steps.storage.outputs.type }}
+        SESSION_REF: ${{ steps.save-session-ref.outputs.ref || steps.restore-session-ref.outputs.ref }}
+        ARTIFACT_ID: ${{ steps.save-session.outputs.artifact-id }}
+        CACHE_SAVED: ${{ steps.save-session-cache.outcome }}
+        CACHE_KEY: ${{ steps.storage.outputs.key_prefix }}-${{ env.MODEL_NAME }}-${{ env.SESSION_KEY }}:${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        case "$STORAGE_TYPE" in
+          git-refs)
+            [ -n "$SESSION_REF" ] || exit 0
+            ref=${SESSION_REF#refs/}
+            printf '**Session log** — [`%s` history](https://github.com/%s/commits/%s)\n' "$SESSION_KEY" "$GITHUB_REPOSITORY" "$ref" >> "$GITHUB_STEP_SUMMARY" ;;
+          workflow-artifacts)
+            [ -n "$ARTIFACT_ID" ] || exit 0
+            printf '**Session log** — [download `%s` snapshot](https://github.com/%s/actions/runs/%s/artifacts/%s)\n' "$SESSION_KEY" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY" ;;
+          github-actions-cache)
+            [ "$CACHE_SAVED" = success ] || exit 0
+            printf '**Session log** — cache `%s` ([all caches](https://github.com/%s/actions/caches))\n' "$CACHE_KEY" "$GITHUB_REPOSITORY" >> "$GITHUB_STEP_SUMMARY" ;;
+        esac
+
     - name: Drop older session snapshots
       if: steps.app-token.outputs.skip != 'true' && (steps.storage.outputs.type == 'workflow-artifacts' && steps.save-session.outputs.artifact-id)
       continue-on-error: true

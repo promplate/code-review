@@ -251,6 +251,16 @@ test("a session ref that vanishes after the restore is recreated instead of drop
   expect(readFileSync(join(restoreTo(f, "recreated"), "check-runs.jsonl"))).toEqual(readFileSync(join(dir, "check-runs.jsonl")));
 });
 
+test("restore reports the ref it read so a run can link the session history", () => {
+  const f = fixture();
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const out = join(f.root, "restored-at"), dir = join(f.root, "restored-again");
+  mkdirSync(dir, { recursive: true });
+  expect(run(["restore", "session-1", dir], { ...f.env, GITHUB_OUTPUT: out }).status).toBe(0);
+  expect(readFileSync(out, "utf8")).toContain(`ref=${f.ref}\n`);
+  expect(readFileSync(out, "utf8")).toContain("commit=");
+});
+
 test("global Git settings preserve manifest paths and chunk bytes", () => {
   const f = fixture();
   const excludes = join(f.root, "ignore"), attributes = join(f.root, "attributes");
