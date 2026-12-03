@@ -1072,12 +1072,14 @@ esac
 });
 
 test.each([
-  ["git-refs", { STORAGE_TYPE: "git-refs", SESSION_REF: "refs/agent-sessions/abc123" },
-    "**Session log** — [`pr-7` history](https://github.com/owner/repo/commits/agent-sessions/abc123)"],
-  ["workflow-artifacts", { STORAGE_TYPE: "workflow-artifacts", ARTIFACT_ID: "42" },
-    "**Session log** — [download `pr-7` snapshot](https://github.com/owner/repo/actions/runs/12/artifacts/42)"],
-  ["github-actions-cache", { STORAGE_TYPE: "github-actions-cache", CACHE_SAVED: "success", CACHE_KEY: "code-review-deepseek-flash-pr-7:12-1" },
-    "**Session log** — cache `code-review-deepseek-flash-pr-7:12-1` ([all caches](https://github.com/owner/repo/actions/caches))"],
+  ["git-refs", { SESSION_REF: "refs/agent-sessions/abc123" },
+    "**Session log** — [` pr-7 ` history](https://github.com/owner/repo/commits/agent-sessions/abc123)"],
+  ["workflow-artifacts", { ARTIFACT_ID: "42", ARTIFACT_RUN_ID: "10", RESTORED_CACHE_KEY: "older" },
+    "**Session log** — [download ` pr-7 ` snapshot](https://github.com/owner/repo/actions/runs/10/artifacts/42)"],
+  ["github-actions-cache", { SAVED_CACHE_KEY: "fresh", ARTIFACT_ID: "42", ARTIFACT_RUN_ID: "10" },
+    "**Session log** — cache ` fresh ` ([all caches](https://github.com/owner/repo/actions/caches))"],
+  ["a restored cache", { RESTORED_CACHE_KEY: "older" },
+    "**Session log** — cache ` older ` ([all caches](https://github.com/owner/repo/actions/caches))"],
 ])("the summary links this run's session for %s", (_, extra, expected) => {
   const setup = fixture(), summary = join(setup.dir, "summary");
   writeFileSync(summary, "");
@@ -1085,12 +1087,20 @@ test.each([
   expect(readFileSync(summary, "utf8")).toBe(`${expected}\n`);
 });
 
-test("the summary claims no session when this run saved none", () => {
-  const setup = fixture(), summary = join(setup.dir, "summary");
-  writeFileSync(summary, "");
-  for (const extra of [{ STORAGE_TYPE: "git-refs" }, { STORAGE_TYPE: "workflow-artifacts" }, { STORAGE_TYPE: "github-actions-cache", CACHE_SAVED: "failure" }]) {
-    expect(run("Link the session log", setup, { ...extra, GITHUB_STEP_SUMMARY: summary }).exitCode).toBe(0);
-  }
+test("the session link preserves punctuation in the ref path and the rendered key", () => {
+  const setup = fixture(), summary = join(setup.dir, "summary"), key = "ref-release`v2`";
+  expect(run("Link the session log", setup, { SESSION_REF: "refs/reviews#nightly/logs/abc", SESSION_KEY: key, GITHUB_STEP_SUMMARY: summary }).exitCode).toBe(0);
+  const html = Bun.markdown.html(readFileSync(summary, "utf8"));
+  expect(html).toContain('href="https://github.com/owner/repo/commits/reviews%23nightly/logs/abc"');
+  expect(html).toContain(`<code>${key}</code>`);
+});
+
+test("the summary claims no session when this run saved or restored none", () => {
+  const setup = fixture(), summary = join(setup.dir, "summary"), link = step("Link the session log");
+  expect(link.if).toContain("env.SKIP != 'true'");
+  expect(link.env.SAVED_CACHE_KEY).toContain("steps.saved-cache.outputs.cache-hit == 'true'");
+  expect(link.env.ARTIFACT_ID).toContain("steps.extract-session.outcome == 'success'");
+  expect(run("Link the session log", setup, { GITHUB_STEP_SUMMARY: summary }).exitCode).toBe(0);
   expect(readFileSync(summary, "utf8")).toBe("");
 });
 

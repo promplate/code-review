@@ -270,6 +270,7 @@ runs:
         path: ${{ env.CODEX_HOME }}
 
     - name: Extract codex session
+      id: extract-session
       if: steps.app-token.outputs.skip != 'true' && (steps.snapshot.outputs.id)
       shell: bash
       env:
@@ -775,11 +776,7 @@ runs:
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
-      run: |
-        bash "$GITHUB_ACTION_PATH/scripts/require-private-session-repo.sh"
-        if [ -s "$RUNNER_TEMP/forked-prs" ] || [ -s "$CODEX_HOME/sessions/.github-pending-drafts" ]; then
-          echo "handoff=true" >> "$GITHUB_OUTPUT"
-        fi
+      run: bash "$GITHUB_ACTION_PATH/scripts/require-private-session-repo.sh"
 
     - name: Save the session snapshot to the Actions cache
       id: save-session-cache
@@ -794,9 +791,9 @@ runs:
           ${{ env.CODEX_HOME }}/check-runs.jsonl
         key: ${{ steps.storage.outputs.key_prefix }}-${{ env.MODEL_NAME }}-${{ env.SESSION_KEY }}:${{ github.run_id }}-${{ github.run_attempt }}
 
-    - name: Verify the cached snapshot for draft handoffs
+    - name: Verify the saved session cache
       id: saved-cache
-      if: steps.app-token.outputs.skip != 'true' && (steps.save-session-cache.outcome == 'success' && steps.private-cache-repo.outputs.handoff == 'true')
+      if: steps.app-token.outputs.skip != 'true' && (steps.save-session-cache.outcome == 'success')
       continue-on-error: true
       uses: actions/cache/restore@v6
       with:
@@ -808,28 +805,32 @@ runs:
         key: ${{ steps.storage.outputs.key_prefix }}-${{ env.MODEL_NAME }}-${{ env.SESSION_KEY }}:${{ github.run_id }}-${{ github.run_attempt }}
 
     - name: Link the session log
-      # Every backend keeps the same conversation somewhere else; the summary says where this run's one lives.
-      if: steps.app-token.outputs.skip != 'true' && (always())
+      if: steps.app-token.outputs.skip != 'true' && (always() && env.SKIP != 'true')
       shell: bash
       env:
-        STORAGE_TYPE: ${{ steps.storage.outputs.type }}
         SESSION_REF: ${{ steps.save-session-ref.outputs.ref || steps.restore-session-ref.outputs.ref }}
-        ARTIFACT_ID: ${{ steps.save-session.outputs.artifact-id }}
-        CACHE_SAVED: ${{ steps.save-session-cache.outcome }}
-        CACHE_KEY: ${{ steps.storage.outputs.key_prefix }}-${{ env.MODEL_NAME }}-${{ env.SESSION_KEY }}:${{ github.run_id }}-${{ github.run_attempt }}
+        ARTIFACT_ID: ${{ steps.save-session.outputs.artifact-id || (steps.extract-session.outcome == 'success' && steps.snapshot.outputs.id) || '' }}
+        ARTIFACT_RUN_ID: ${{ steps.save-session.outputs.artifact-id && github.run_id || steps.snapshot.outputs.run-id }}
+        SAVED_CACHE_KEY: ${{ steps.saved-cache.outputs.cache-hit == 'true' && steps.saved-cache.outputs.cache-matched-key || '' }}
+        RESTORED_CACHE_KEY: ${{ steps.selected-cache.outputs.cache-matched-key || steps.session-cache.outputs.cache-matched-key }}
       run: |
-        case "$STORAGE_TYPE" in
-          git-refs)
-            [ -n "$SESSION_REF" ] || exit 0
-            ref=${SESSION_REF#refs/}
-            printf '**Session log** — [`%s` history](https://github.com/%s/commits/%s)\n' "$SESSION_KEY" "$GITHUB_REPOSITORY" "$ref" >> "$GITHUB_STEP_SUMMARY" ;;
-          workflow-artifacts)
-            [ -n "$ARTIFACT_ID" ] || exit 0
-            printf '**Session log** — [download `%s` snapshot](https://github.com/%s/actions/runs/%s/artifacts/%s)\n' "$SESSION_KEY" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY" ;;
-          github-actions-cache)
-            [ "$CACHE_SAVED" = success ] || exit 0
-            printf '**Session log** — cache `%s` ([all caches](https://github.com/%s/actions/caches))\n' "$CACHE_KEY" "$GITHUB_REPOSITORY" >> "$GITHUB_STEP_SUMMARY" ;;
-        esac
+        # A session key can contain backticks, including at either end of a branch name.
+        code_span() {
+          local label=$1 fence='`'
+          while [[ $label == *"$fence"* ]]; do fence+='`'; done
+          # Markdown strips one padding space on each side unless the label is entirely spaces.
+          [ -z "${label// /}" ] || label=" $label "
+          printf '%s%s%s' "$fence" "$label" "$fence"
+        }
+        # A fresh save takes precedence over a snapshot restored from an earlier storage backend.
+        if [ -n "$SESSION_REF" ]; then
+          ref=$(jq -nr --arg ref "${SESSION_REF#refs/}" '$ref | split("/") | map(@uri) | join("/")')
+          printf '**Session log** — [%s history](https://github.com/%s/commits/%s)\n' "$(code_span "$SESSION_KEY")" "$GITHUB_REPOSITORY" "$ref"
+        elif [ -n "$ARTIFACT_ID" ] && [ -z "$SAVED_CACHE_KEY" ]; then
+          printf '**Session log** — [download %s snapshot](https://github.com/%s/actions/runs/%s/artifacts/%s)\n' "$(code_span "$SESSION_KEY")" "$GITHUB_REPOSITORY" "$ARTIFACT_RUN_ID" "$ARTIFACT_ID"
+        elif [ -n "${SAVED_CACHE_KEY:-$RESTORED_CACHE_KEY}" ]; then
+          printf '**Session log** — cache %s ([all caches](https://github.com/%s/actions/caches))\n' "$(code_span "${SAVED_CACHE_KEY:-$RESTORED_CACHE_KEY}")" "$GITHUB_REPOSITORY"
+        fi >> "$GITHUB_STEP_SUMMARY"
 
     - name: Drop older session snapshots
       if: steps.app-token.outputs.skip != 'true' && (steps.storage.outputs.type == 'workflow-artifacts' && steps.save-session.outputs.artifact-id)
