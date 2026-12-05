@@ -26,11 +26,16 @@ gh api graphql -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$PR_NUMBER"
             nodes { fullDatabaseId body author { __typename login } } } } }
     } }
   }' --jq '.data.repository.pullRequest' | jq -ce --arg head "$HEAD_SHA" --arg base "$1" '
-  def clip($n): (. // "" | gsub("^\\s+|\\s+$"; "")) | if length > $n then .[:$n] + " [truncated]" else . end;
+  def clip($n): (. // "" | gsub("^\\s*\n|\\s+$"; "")) | if length > $n then .[:$n] + " [truncated]" else . end;
   def compact: with_entries(select(.value != null and .value != "" and .value != []));
   def author: .author | if .__typename == "Bot" then .login | rtrimstr("[bot]") + "[bot]" else .login end;
   def message: {id: .fullDatabaseId, author: author, body: (.body | clip(700))} | compact;
   def page($items; $more): {items: $items, more: (if $more then true else null end)} | compact | select(length > 0) // null;
+  def reviews: reduce (.nodes[] | message + {state}) as $review ([];
+    # A bodyless approval can supersede a change request already shown for this reviewer.
+    if $review.body or $review.state == "CHANGES_REQUESTED" or
+      ($review.state == "APPROVED" and any(.[]; .author == $review.author and .state == "CHANGES_REQUESTED"))
+    then . + [$review] else . end);
   def ci:
     .statusCheckRollup.contexts | {
       checks: ([.nodes[]?
@@ -43,7 +48,7 @@ gh api graphql -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$PR_NUMBER"
   {title, body: (.body | clip(2000)), state: (select(.state != "OPEN").state // null), draft: (if .isDraft then true else null end),
     ci: (first(.commits.nodes[].commit | select(.oid == $head) | ci) // null),
     comments: (.comments | page([.nodes[] | select(.author.__typename != "Bot" or author == env.BOT_LOGIN) | message | select(.body)]; .pageInfo.hasPreviousPage)),
-    reviews: (.reviews | page([.nodes[] | message + {state} | select(.body or .state == "CHANGES_REQUESTED")]; .pageInfo.hasPreviousPage)),
+    reviews: (.reviews | page(reviews; .pageInfo.hasPreviousPage)),
     reviewThreads: (.reviewThreads | page([.nodes[] | select(.isResolved == false) |
       {id, path, line, outdated: (if .isOutdated then true else null end),
         comments: (.comments | page([.nodes[] | message]; .pageInfo.hasNextPage))} | compact]; .pageInfo.hasNextPage))} | compact'

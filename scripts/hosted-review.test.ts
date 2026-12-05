@@ -38,7 +38,7 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
  const sha=mode==='context-head-moved'?'new-head':process.env.HEAD_SHA;
  const pageInfo={hasNextPage:false}, author={__typename:'User',login:'author'};
  console.log(JSON.stringify({
-  title:'Context fixture',body:'Fixture PR body',state:'OPEN',isDraft:false,headRefOid:sha,baseRefName:'main',
+  title:'Context fixture',body:'    if ready:\\n        publish()',state:'OPEN',isDraft:false,headRefOid:sha,baseRefName:'main',
   commits:{nodes:[{commit:{oid:sha,statusCheckRollup:{contexts:{pageInfo,nodes:[
    {name:'fixture-ci',conclusion:'SUCCESS',detailsUrl:'https://details.example'},
    {databaseId:10,name:'fixture-own-check',status:'IN_PROGRESS'},
@@ -47,7 +47,7 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
   comments:{nodes:[{author,fullDatabaseId:11,body:'   '},{author,fullDatabaseId:12,body:'Fixture discussion'},
    {author:{__typename:'Bot',login:'other'},fullDatabaseId:14,body:'Automated chatter'},
    {author:{__typename:'Bot',login:'reviewer'},fullDatabaseId:15,body:'Worth checking: fixture risk'}]},
-  reviews:{nodes:[{author,state:'APPROVED',body:''},{author,state:'CHANGES_REQUESTED',body:''}]},
+  reviews:{nodes:[{author,state:'APPROVED',body:''},{author,state:'CHANGES_REQUESTED',body:''},{author,state:'APPROVED',body:''}]},
   reviewThreads:{pageInfo:{hasNextPage:true,endCursor:'fixture-cursor'},nodes:[
    {id:'fixture-thread',path:'src/app.ts',line:1,isResolved:false,isOutdated:true,comments:{pageInfo,nodes:[{author,fullDatabaseId:13,body:'Fixture review thread'}]}},
    {id:'resolved-thread',path:'src/app.ts',line:2,isResolved:true,comments:{pageInfo,nodes:[{author,body:'Resolved fixture discussion'}]}}
@@ -353,10 +353,10 @@ test("hosted review supplies concise current context after subscribing and refre
   expect(prompt).toMatch(/Diffstat:\n.*src\/app\.ts/);
   const context = JSON.parse(prompt.split("\n").at(-1)!);
   expect(context).toEqual({
-    title:"Context fixture", body:"Fixture PR body",
+    title:"Context fixture", body:"    if ready:\n        publish()",
     ci:{checks:{SUCCESS:["fixture-ci"],FAILURE:[{name:"fixture-failing-ci",url:"https://failure.example"}]}},
     comments:{items:[{id:12,author:"author",body:"Fixture discussion"},{id:15,author:"reviewer[bot]",body:"Worth checking: fixture risk"}]},
-    reviews:{items:[{author:"author",state:"CHANGES_REQUESTED"}]},
+    reviews:{items:[{author:"author",state:"CHANGES_REQUESTED"},{author:"author",state:"APPROVED"}]},
     reviewThreads:{items:[{id:"fixture-thread",path:"src/app.ts",line:1,outdated:true,
       comments:{items:[{id:13,author:"author",body:"Fixture review thread"}]}}],more:true},
   });
