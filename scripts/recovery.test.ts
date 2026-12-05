@@ -642,16 +642,17 @@ esac
 
 test("success reviews keep useful text and omit empty comments", () => {
   const text = "Disabling built-in filtering also disables DOM sorting for custom items.";
+  const marker = "<!-- code-review:reviewed-head=head -->";
   const earlier = [{ user: { login: "reviewer[bot]" }, state: "COMMENTED", body: text }];
   for (const [author, reviews, summary, expected] of [
-    ["writer", [], text, { event: "APPROVE", body: text }],
-    ["writer", [], "", { event: "APPROVE" }],
-    ["writer", [], " \n", { event: "APPROVE" }],
+    ["writer", [], text, { event: "APPROVE", body: `${text}\n\n${marker}` }],
+    ["writer", [], "", { event: "APPROVE", body: marker }],
+    ["writer", [], " \n", { event: "APPROVE", body: marker }],
     ["reviewer[bot]", [], text, { event: "COMMENT", body: text }],
     ["reviewer[bot]", earlier, text, null],
     ["reviewer[bot]", [], "", null],
     ["reviewer[bot]", earlier, " \n", null],
-    ["writer", [{ user: { login: "reviewer[bot]" }, state: "APPROVED" }], "", null],
+    ["writer", [{ user: { login: "reviewer[bot]" }, state: "APPROVED", commit_id: "head", body: marker }], "", null],
   ] as const) {
     const setup = fixture();
     // A busy PR can place the bot's latest review on the next page.
@@ -695,7 +696,7 @@ test("a failure review does not reopen a thread an unresolved review already cov
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
-  *'/reviews?'*) printf '%s\\n' '${JSON.stringify([{ user: { login: "reviewer[bot]" }, state: last, body: "", commit_id: commit }])}' ;;
+  *'/reviews?'*) printf '%s\\n' '${JSON.stringify([{ user: { login: "reviewer[bot]" }, state: last, body: commit ? `<!-- code-review:reviewed-head=${commit} -->` : "", commit_id: commit }])}' ;;
   *'/files?'*) printf '%s\\n' '{"a.py":[[10,14]]}' ;;
   *'api graphql'*) printf '%s\\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"isResolved":${resolved},"path":"a.py","line":${line},"comments":{"nodes":[{"author":{"login":"${login}"},"body":"Boom"}]}}]}}}}}' ;;
   *'/reviews --input'*) while [ $# -gt 1 ]; do shift; done; cp "$1" "$RUNNER_TEMP/posted.json" ;;
@@ -711,7 +712,7 @@ esac
     if (posted) {
       const review = JSON.parse(readFileSync(published, "utf8"));
       expect(review.comments).toHaveLength(comments);
-      if (!comments) expect(review).toEqual({ event: "REQUEST_CHANGES", body: "Boom", comments: [], commit_id: "head" });
+      if (!comments) expect(review).toEqual({ event: "REQUEST_CHANGES", body: "Boom\n\n<!-- code-review:reviewed-head=head -->", comments: [], commit_id: "head" });
     }
   }
 });

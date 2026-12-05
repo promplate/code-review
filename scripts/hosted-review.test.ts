@@ -222,7 +222,9 @@ test("hosted entry runs shared review, publishes at the exact head and returns r
   expect(checkWrites[0]).toContain("output[title]=Review in progress…");
   expect(checkWrites[1]).toContain("--input");
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed",headSha:setup.head,published:true});
-  expect(JSON.parse(readFileSync(join(setup.temp,"reviews"),"utf8"))).toEqual({event:"APPROVE",commit_id:setup.head});
+  expect(JSON.parse(readFileSync(join(setup.temp,"reviews"),"utf8"))).toEqual({
+    event: "APPROVE", body: `<!-- code-review:reviewed-head=${setup.head} -->`, commit_id: setup.head,
+  });
   expect(readFileSync(join(setup.state,"sessions/.github-published-head"),"utf8")).toBe(setup.head+"\n");
   expect(JSON.parse(readFileSync(join(setup.state,"auth.json"),"utf8"))).toEqual({tokens:{refresh_token:"refreshed"}});
 });
