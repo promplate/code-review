@@ -13,13 +13,31 @@ function fixture(mode = "success") {
   for (const path of [checkout, bin, state, temp]) mkdirSync(path);
   const git = (...args: string[]) => Bun.spawnSync(["git", "-C", checkout, "-c", "user.name=test", "-c", "user.email=test@example.com", ...args]);
   git("init", "-q", "-b", "main"); git("commit", "--allow-empty", "-qm", "base");
-  git("update-ref", "refs/remotes/origin/main", "HEAD");
-  if (mode === "prefetched-context") {
+  const base = git("rev-parse", "HEAD").stdout.toString().trim();
+  git("update-ref", "refs/remotes/origin/main", base);
+  let priorHead = "";
+  if (mode === "prefetched-context" || mode === "slow-diffstat") {
     mkdirSync(join(checkout, "src")); writeFileSync(join(checkout, "src/app.ts"), "export const value = 1;\n");
     git("add", "src/app.ts"); git("commit", "-qm", "change");
+  } else if (mode === "empty-diff") {
+    git("commit", "--allow-empty", "-qm", "empty change");
+  } else if (mode === "force-push") {
+    writeFileSync(join(checkout, "old-head-only.txt"), "Only on the replaced head\n");
+    git("add", "."); git("commit", "-qm", "old head");
+    priorHead = git("rev-parse", "HEAD").stdout.toString().trim();
+    git("checkout", "--detach", base);
+    const content = "Lines added by the force push\n".repeat(512);
+    for (let i = 0; i < 75; i++) writeFileSync(join(checkout, `change-${i}.txt`), content);
+    git("add", "."); git("commit", "-qm", "replacement head");
+  } else if (mode === "no-merge-base") {
+    const disconnected = git("commit-tree", "HEAD^{tree}", "-m", "unrelated base").stdout.toString().trim();
+    git("update-ref", "refs/remotes/origin/main", disconnected);
   }
   const head = git("rev-parse", "HEAD").stdout.toString().trim();
   const executable = (name: string, contents: string) => { const path = join(bin, name); writeFileSync(path, contents); chmodSync(path, 0o755); };
+  if (mode === "slow-diffstat") executable("git", `#!/bin/sh
+case " $* " in *" --stat "*) exec /bin/sleep 20 ;; esac
+exec '${Bun.which("git")}' "$@"\n`);
   executable("bun", `#!/usr/bin/env bash
 if [ "$1" = add ] || [ "$PWD" = "$RUNNER_TEMP/prices" ]; then exit 0; fi
 if [ -n "$REVIEW_BUN_LOG" ]; then printf '%s\\t%s\\t%s\\n' "$PWD" "$1" "$2" >> "$REVIEW_BUN_LOG"; fi
@@ -126,7 +144,7 @@ if(mode==='stderr-after-verdict') {
     RUNNER_TEMP:temp, GH_CONFIG_DIR:join(dir,"gh"),BOT_LOGIN:"reviewer[bot]", GITHUB_EVENT_PATH:event,ACTIVITY_ID:"delivery",DETAILS_URL:"https://platform.example/reviews/run",DEFAULT_BRANCH:"main",
     CODEX_CONFIG_FILE:config,CODEX_AUTH_FILE:auth,REVIEW_RUN_ID:"job-id",EVENT_NAME:"pull_request",CHECK_ID:"",EYES_REACTION_ID:"",EYES_REACTION_PATH:"",
     REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:"",EVENTS_URL:""};
-  return {head,state,temp,env,bin,checkout, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
+  return {base,head,priorHead,state,temp,env,bin,checkout, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
 }
 
 test("hosted relay disables installed content tracing and installs metadata hooks without storing its token in the session", () => {
@@ -332,7 +350,7 @@ exec '${process.execPath}' --config="$RUNNER_TEMP/mock-bun.toml" "$RUNNER_TEMP/d
   expect(calls.filter(call => call[2] === patches)).toEqual([args(patches)]);
   expect(calls.filter(call => call[2] === mux)).toEqual([args(mux), args(mux)]);
   expect(calls.filter(call => call[2] !== patches && call[2] !== mux)).toEqual([
-    ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "-e", ...(entry === "hosted" ? ["-e"] : []), ...launch,
+    ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "-e", ...(entry === "hosted" ? ["-e", join(actionPath, "scripts", "review-diff.mjs")] : []), ...launch,
   ].map(args));
 });
 
@@ -348,8 +366,7 @@ test("hosted review supplies concise current context after subscribing and refre
   expect(setup.run({EVENTS_URL:"https://sse.example/?fixture=1"}).exitCode).toBe(0);
   const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
   expect(prompt).toContain("Choose how to read the diff");
-  expect(prompt).toContain("origin/main...HEAD");
-  expect(prompt).toContain(setup.head);
+  expect(prompt).toContain(`${setup.base}..${setup.head}`);
   expect(prompt).toMatch(/Diffstat:\n.*src\/app\.ts/);
   const context = JSON.parse(prompt.split("\n").at(-1)!);
   expect(context).toEqual({
@@ -368,6 +385,38 @@ test("hosted review supplies concise current context after subscribing and refre
   expect(threads).toBeGreaterThan(0);
   expect(head).toBeGreaterThan(threads);
   expect(published).toBeGreaterThan(head);
+});
+
+test("comment-triggered review distinguishes an empty PR diff from a missing summary", () => {
+  const setup = fixture("empty-diff");
+  expect(setup.head).not.toBe(setup.base);
+  expect(setup.run({EVENT_NAME:"issue_comment"}).exitCode).toBe(0);
+  const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
+  expect(prompt).toContain(`No file changes in \`${setup.base}..${setup.head}\``);
+  expect(prompt).not.toContain("Diffstat:");
+});
+
+test("a large force push keeps the pinned PR range and at most thirty file rows", () => {
+  const setup = fixture("force-push");
+  expect(setup.run({BEFORE:setup.priorHead}).exitCode).toBe(0);
+  const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
+  expect(prompt).toContain(`${setup.base}..${setup.head}`);
+  expect(prompt).not.toContain(setup.priorHead);
+  expect(prompt).not.toContain("old-head-only.txt");
+  expect(prompt.match(/^ change-\d+\.txt\s+\|/gm)).toHaveLength(30);
+  expect(prompt).toContain("75 files changed, 38400 insertions(+)");
+});
+
+test.each([
+  ["no-merge-base", "no usable merge base with origin/main"],
+  ["slow-diffstat", "The diffstat is unavailable"],
+])("review can proceed without a local diffstat (%s)", (mode, guidance) => {
+  const setup = fixture(mode);
+  expect(setup.run().exitCode).toBe(0);
+  const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
+  expect(prompt).toContain(guidance);
+  expect(prompt).not.toContain("No file changes");
+  expect(prompt).not.toContain("Diffstat:");
 });
 
 test.each(["late-connection", "context-fallback", "context-head-moved"])("hosted leaves reads to the agent when context is unavailable (%s)", mode => {
