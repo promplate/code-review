@@ -1937,6 +1937,10 @@ test("injected command escaping covers the runner's leading whitespace", () => {
   }
 });
 
+// The server Codex starts when the caller supplies no gh definition: an installed gh-mcp wins, uvx bootstraps it otherwise.
+const ghLauncher = "if command -v gh-mcp > /dev/null 2>&1; then exec gh-mcp; fi; exec uvx gh-mcp";
+const ghServer = { command: "bash", args: ["-c", ghLauncher], required: true, startup_timeout_sec: 30, env_vars: ["GH_CONFIG_DIR", "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR"] };
+
 test("codex is configured with the gh MCP server and the token config dir", () => {
   const { env } = fixture();
   const region = step("Configure codex").run.match(/printf '%s\\n' "\$CODEX_CONFIG"[\s\S]*?\n' "\$CODEX_HOME\/config\.toml"\n/)![0];
@@ -1945,7 +1949,7 @@ test("codex is configured with the gh MCP server and the token config dir", () =
     expect(result.exitCode).toBe(0);
     return Bun.TOML.parse(readFileSync(join(env.CODEX_HOME, "config.toml"), "utf8")) as any;
   };
-  expect(run('model = "m"\n').mcp_servers.gh).toEqual({ command: "uvx", args: ["gh-mcp"], required: true, startup_timeout_sec: 30, env_vars: ["GH_CONFIG_DIR", "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR"] });
+  expect(run('model = "m"\n').mcp_servers.gh).toEqual(ghServer);
   // A supplied config that already names the server keeps its own definition instead of a duplicate table.
   expect(run('[mcp_servers.gh]\ncommand = "custom"\n').mcp_servers.gh).toEqual({ command: "custom" });
   expect(run('mcp_servers.gh = { command = "custom" }\n').mcp_servers.gh).toEqual({ command: "custom" });
@@ -1958,7 +1962,27 @@ test("codex is configured with the gh MCP server and the token config dir", () =
   for (const key of ["mcp_servers", "  mcp_servers", "\tmcp_servers", '"mcp_servers"', "'mcp_servers'", '"mcp_\\u0073ervers"']) {
     expect(run(`${key} = { other = { command = "x" } }\n`).mcp_servers).toEqual({ other: { command: "x" } });
   }
-  expect(run('[mcp_servers.other]\ncommand = "x"\n').mcp_servers).toEqual({ other: { command: "x" }, gh: { command: "uvx", args: ["gh-mcp"], required: true, startup_timeout_sec: 30, env_vars: ["GH_CONFIG_DIR", "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR"] } });
+  expect(run('[mcp_servers.other]\ncommand = "x"\n').mcp_servers).toEqual({ other: { command: "x" }, gh: ghServer });
+});
+
+test("the gh MCP server prefers an installed gh-mcp and falls back to uvx", () => {
+  const { dir, env } = fixture();
+  const region = step("Configure codex").run.match(/printf '%s\\n' "\$CODEX_CONFIG"[\s\S]*?\n' "\$CODEX_HOME\/config\.toml"\n/)![0];
+  const configured = Bun.spawnSync(["bash", "-ec", region], { env: { ...env, CODEX_CONFIG: 'model = "m"\n', GITHUB_ACTION_PATH: root } });
+  expect(configured.exitCode).toBe(0);
+  const gh = (Bun.TOML.parse(readFileSync(join(env.CODEX_HOME, "config.toml"), "utf8")) as any).mcp_servers.gh;
+  // A real gh-mcp earlier on the host's PATH must not decide what this test observes.
+  const launch = () => Bun.spawnSync([Bun.which("bash")!, ...gh.args], { env: { ...env, PATH: `${dir}:/usr/bin:/bin` } });
+  executable(dir, "gh-mcp", "#!/bin/sh\nprintf 'installed\\n'\n");
+  executable(dir, "uvx", "#!/bin/sh\nprintf 'uvx\\n'\n");
+  expect(launch().stdout.toString()).toBe("installed\n");
+  rmSync(join(dir, "gh-mcp"));
+  expect(launch().stdout.toString()).toBe("uvx\n");
+  // A present but failing server stays loud; the fallback must not hide a broken installation.
+  executable(dir, "gh-mcp", "#!/bin/sh\nexit 7\n");
+  const broken = launch();
+  expect(broken.exitCode).toBe(7);
+  expect(broken.stdout.toString()).toBe("");
 });
 
 test("the catalog input overrides TOML keys without changing other values", () => {
@@ -1972,7 +1996,7 @@ test("the catalog input overrides TOML keys without changing other values", () =
     expect(actual.model_catalog_json).toBe(join(env.CODEX_HOME, "models.json"));
     expect(actual.developer_instructions).toBe((Bun.TOML.parse(config) as any).developer_instructions);
     expect(actual.mcp_servers.other).toEqual({ command: "custom" });
-    expect(actual.mcp_servers.gh).toEqual({ command: "uvx", args: ["gh-mcp"], required: true, startup_timeout_sec: 30, env_vars: ["GH_CONFIG_DIR", "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR"] });
+    expect(actual.mcp_servers.gh).toEqual(ghServer);
     expect(actual.hooks.Stop[0].hooks[0].command).toBe(`bash ${root}/scripts/review-hook.sh`);
   }
 });
