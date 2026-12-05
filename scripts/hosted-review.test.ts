@@ -13,7 +13,12 @@ function fixture(mode = "success") {
   for (const path of [checkout, bin, state, temp]) mkdirSync(path);
   const git = (...args: string[]) => Bun.spawnSync(["git", "-C", checkout, "-c", "user.name=test", "-c", "user.email=test@example.com", ...args]);
   git("init", "-q", "-b", "main"); git("commit", "--allow-empty", "-qm", "base");
-  const head = git("rev-parse", "HEAD").stdout.toString().trim(); git("update-ref", "refs/remotes/origin/main", head);
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  if (mode === "prefetched-context") {
+    mkdirSync(join(checkout, "src")); writeFileSync(join(checkout, "src/app.ts"), "export const value = 1;\n");
+    git("add", "src/app.ts"); git("commit", "-qm", "change");
+  }
+  const head = git("rev-parse", "HEAD").stdout.toString().trim();
   const executable = (name: string, contents: string) => { const path = join(bin, name); writeFileSync(path, contents); chmodSync(path, 0o755); };
   executable("bun", `#!/usr/bin/env bash
 if [ "$1" = add ] || [ "$PWD" = "$RUNNER_TEMP/prices" ]; then exit 0; fi
@@ -27,7 +32,20 @@ import {appendFileSync, existsSync, readFileSync} from 'node:fs';
 const args=process.argv.slice(2), path=args[1], mode=process.env.TEST_MODE, temp=process.env.RUNNER_TEMP;
 appendFileSync(temp+'/calls', JSON.stringify(args)+'\\n');
 if(args[0]==='pr' && path==='merge' && mode==='merge-fails') process.exit(1);
-if(path?.endsWith('/pulls/7') && !args.includes('-X')) {
+if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
+ if(mode==='initial-read-fails'||mode==='context-fallback') process.exit(1);
+ const sha=mode==='initial-moved'?'new-head':process.env.HEAD_SHA;
+ const pageInfo={hasNextPage:false};
+ const draft=mode==='app-draft';
+ console.log(JSON.stringify({
+  number:7,title:'Context fixture',body:'Fixture PR body',state:'OPEN',isDraft:draft,
+  headRefOid:sha,headRefName:'feature',baseRefName:'main',headRepository:{nameWithOwner:'owner/repo'},
+  author:draft?{__typename:'Bot',login:'reviewer'}:{__typename:'User',login:'author'},
+  commits:{nodes:[{commit:{oid:sha,statusCheckRollup:{state:'SUCCESS',contexts:{pageInfo,nodes:[{name:'fixture-ci',conclusion:'SUCCESS'}]}}}}]},
+  comments:{nodes:[]},reviews:{nodes:[]},
+  reviewThreads:{pageInfo,nodes:[{id:'fixture-thread',path:'src/app.ts',line:1,comments:{pageInfo,nodes:[{body:'Fixture review thread'}]}}]},
+ }));
+} else if(path?.endsWith('/pulls/7') && !args.includes('-X')) {
  if(mode==='initial-read-fails') process.exit(1);
  if(args.includes('--jq')) {
   const query=args[args.indexOf('--jq')+1];
@@ -65,6 +83,7 @@ else if(args.includes('--input') && args[args.indexOf('--input')+1]==='-') {
   executable("codex", `#!${process.execPath}
 if(process.argv.includes('--version')) {console.log('codex 0.169.0'); process.exit(0);}
 const mode=process.env.TEST_MODE, retry=process.argv.includes('resume');
+await Bun.write(process.env.RUNNER_TEMP+'/prompt.txt',process.argv.at(-1)!);
 if(process.env.REVIEW_TRACE_RELAY_URL||process.env.TEST_TRACE_ENV==='true') await Bun.write(process.env.RUNNER_TEMP+'/trace-env.json', JSON.stringify({
   stockEnabled:process.env.TRACE_TO_LANGFUSE, projectKeyPresent:['LANGFUSE_PUBLIC_KEY','LANGFUSE_SECRET_KEY','LANGFUSE_CODEX_PUBLIC_KEY','LANGFUSE_CODEX_SECRET_KEY'].some(key=>!!process.env[key]),
   relayTokenPresent:!!process.env.REVIEW_TRACE_RELAY_TOKEN
@@ -325,6 +344,42 @@ test("a head that moves during hosted review is superseded without publishing a 
   expect(Bun.file(join(setup.temp,"reviews")).size).toBe(0);
 });
 
+test("hosted review supplies context from target selection and refreshes threads and head before publishing", () => {
+  const setup = fixture("prefetched-context");
+  expect(setup.run().exitCode).toBe(0);
+  const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
+  expect(prompt).toContain("Choose how to read the diff");
+  expect(prompt).toContain("origin/main...HEAD");
+  expect(prompt).toContain(setup.head);
+  expect(prompt).toMatch(/Diffstat:\n.*src\/app\.ts/);
+  expect(prompt).toContain("PR context captured during target selection");
+  expect(prompt).toContain("fixture-ci");
+  expect(prompt).toContain("Fixture review thread");
+  const calls: string[][] = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  expect(calls.filter(args => args.some(arg => arg.includes("statusCheckRollup")))).toHaveLength(1);
+  const threads = calls.findIndex(args => args.some(arg => arg.includes("resolvedBy")));
+  const head = calls.findLastIndex(args => args.includes(".head.sha"));
+  const published = calls.findIndex(args => args.includes("repos/owner/repo/pulls/7/reviews") && args.includes("--input"));
+  expect(threads).toBeGreaterThan(0);
+  expect(head).toBeGreaterThan(threads);
+  expect(published).toBeGreaterThan(head);
+});
+
+test("hosted target resolution falls back to REST and drops stale context", () => {
+  const setup = fixture("context-fallback");
+  writeFileSync(join(setup.temp, "pr-context.json"), JSON.stringify({ number: 7, headRefOid: setup.head, body: "Stale fixture context" }));
+  expect(setup.run().exitCode).toBe(0);
+  expect(existsSync(join(setup.temp, "pr-context.json"))).toBe(false);
+  expect(readFileSync(join(setup.temp, "prompt.txt"), "utf8")).not.toContain("Stale fixture context");
+});
+
+test("hosted target resolution skips the App's own draft with a GraphQL bot login", () => {
+  const setup = fixture("app-draft");
+  expect(setup.run().exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8"))).toMatchObject({status:"skipped",published:false});
+  expect(existsSync(join(setup.temp, "prompt.txt"))).toBe(false);
+});
+
 test.each(["stale-verdict", "moved-on-retry", "moved-on-retry-error"])("hosted %s supersedes an invalid verdict without posting a diagnostic", mode => {
   const setup = fixture(mode), result = setup.run();
   expect(result.exitCode).toBe(0);
@@ -420,7 +475,7 @@ test("a consumed delivery preserves the existing published check", () => {
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"skipped",checkId:"42"});
   const calls=readFileSync(join(setup.temp,"calls"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
   expect(calls).toHaveLength(2);
-  expect(calls[0]).toEqual(["api","repos/owner/repo/pulls/7"]);
+  expect(calls[0].slice(0, 2)).toEqual(["api","graphql"]);
   expect(calls[1]).toEqual(["api","repos/owner/repo/check-runs/42","--jq",".status"]);
 });
 
@@ -483,7 +538,8 @@ test("initial lookup failures leave supplied published checks untouched", () => 
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"failed",checkId:"42",published:false});
   const calls=readFileSync(join(setup.temp,"calls"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
   expect(calls.length).toBeGreaterThan(0);
-  expect(calls.every(args=>args[0]==="api"&&args[1]==="repos/owner/repo/pulls/7")).toBe(true);
+  expect(calls[0].slice(0, 2)).toEqual(["api","graphql"]);
+  expect(calls.slice(1).every(args=>args[0]==="api"&&args[1]==="repos/owner/repo/pulls/7")).toBe(true);
 });
 
 test("the optional hosted step index points into the combined process log", () => {
