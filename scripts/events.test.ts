@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -1997,21 +1997,34 @@ test("usage reports model calls, context and compactions from this run's rollout
   const { dir, env } = fixture();
   const session = join(dir, "sessions/2026/12/05");
   mkdirSync(session, { recursive: true });
-  // One token_count per model call; only records at or after the run start describe this run.
-  const call = (ts: string, before: number, after: number) => JSON.stringify({ timestamp: ts, type: "event_msg",
-    payload: { type: "token_count", info: { last_token_usage: { input_tokens: after }, model_context_window: 1000 } } });
-  writeFileSync(join(session, "rollout-2026-12-05T00-00-00-11111111-1111-1111-1111-111111111111.jsonl"), [
-    call("2026-12-04T23:00:00Z", 0, 900),
-    call("2026-12-05T00:00:01Z", 0, 100),
-    call("2026-12-05T00:00:02Z", 0, 200),
-    JSON.stringify({ timestamp: "2026-12-05T00:00:03Z", type: "compacted" }),
-  ].join("\n") + "\n");
+  const thread = "11111111-1111-1111-1111-111111111111", other = "22222222-2222-2222-2222-222222222222";
+  const rollout = (id: string) => join(session, `rollout-2026-12-05T00-00-00-${id}.jsonl`);
+  const call = (input_tokens: number, model_context_window: number | null = 1000) => JSON.stringify({ type: "event_msg",
+    payload: { type: "token_count", info: { last_token_usage: { input_tokens }, model_context_window } } }) + "\n";
+  writeFileSync(join(dir, "last-thread-id"), thread);
+  writeFileSync(rollout(thread), call(900));
+  const cursor = Bun.spawnSync(["bun", join(scripts, "codex-patches.mjs"), "--baseline", thread], { env });
+  expect(cursor.exitCode).toBe(0);
+  writeFileSync(rollout(thread), call(100) + call(200) + '{"type":"compacted"}\n', { flag: "a" });
+  writeFileSync(rollout(other), call(700));
+  utimesSync(rollout(other), new Date(), new Date(Date.now() + 60_000));
   writeFileSync(join(dir, "codex.jsonl"), JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } }));
-  const report = step("Run codex review").run.match(/rollout=\$\(ls -t[\s\S]*?>> "\$GITHUB_STEP_SUMMARY"/)![0];
-  const result = Bun.spawnSync(["bash", "-ec", report], { env: { ...env, MODEL_NAME: "deepseek-flash", RUN_START: "2026-12-05T00:00:00Z" } });
-  expect(result.exitCode).toBe(0);
-  // The day-earlier call is another run's; this one made two, ended at 200 of 1000, and compacted once.
-  expect(result.stdout.toString()).toContain("2 calls · context 100→200 of 1k · 1 compaction");
+  const report = step("Run codex review").run.match(/^thread=\$\(cat "\$CODEX_HOME\/last-thread-id"\)\nrollouts=[\s\S]*?>> "\$GITHUB_STEP_SUMMARY"/m)![0];
+  const summary = (baseline: string) => {
+    writeFileSync(join(dir, "summary.md"), "");
+    const result = Bun.spawnSync(["bash", "-e", "-o", "pipefail", "-c", report], { env: { ...env, baseline, MODEL_NAME: "deepseek-flash" } });
+    expect(result.exitCode).toBe(0);
+    return readFileSync(join(dir, "summary.md"), "utf8");
+  };
+  expect(summary(cursor.stdout.toString())).toContain("2 calls · context 100→200 of 1k · 1 compaction");
+  // A copied fork writes the parent's records before the child's own settings.
+  writeFileSync(rollout(thread), [
+    JSON.stringify({ type: "session_meta", payload: { id: thread, forked_from_id: other } }),
+    call(900).trimEnd(), '{"type":"compacted"}',
+    JSON.stringify({ type: "event_msg", payload: { type: "thread_settings_applied", thread_id: thread } }),
+    call(120, null).trimEnd(),
+  ].join("\n") + "\n");
+  expect(summary("")).toContain("1 call · context 120→120 · 10 input");
 });
 
 test("usage waits for the price table installed by its own step", () => {
