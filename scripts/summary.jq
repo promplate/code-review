@@ -14,3 +14,9 @@ def commit_summary($conclusion):
 # Whether a verdict covers a head, so publication and its warning agree on what was reviewed.
 def reviewed($sha):
   any(.commits[]?; .sha == $sha);
+
+# A formal review attests to the checkout judged by the publisher, not GitHub's default head.
+def reviewed_head_marker($sha): "<!-- code-review:reviewed-head=\($sha) -->";
+def attests_to_head($sha):
+  .commit_id == $sha and ((.body // "" | sub("[\\r\\n]+$"; "")) as $body
+    | ($body == reviewed_head_marker($sha) or ($body | endswith("\n\n" + reviewed_head_marker($sha)))));

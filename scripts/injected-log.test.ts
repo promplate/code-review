@@ -240,7 +240,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 const dir = process.env.RUNNER_TEMP;
 const attempts = dir + "/attempts.jsonl";
 const attempt = existsSync(attempts) ? readFileSync(attempts, "utf8").trim().split("\\n").length + 1 : 1;
-appendFileSync(attempts, JSON.stringify({ attempt, resume: process.argv[3] === "resume" }) + "\\n");
+appendFileSync(attempts, JSON.stringify({ attempt, resume: process.argv.includes("resume") }) + "\\n");
 const records = JSON.parse(readFileSync(dir + "/records.json", "utf8"));
 const append = index => appendFileSync(dir + "/injected.log", JSON.stringify(records[index]) + "\\n");
 const waitFor = async predicate => {

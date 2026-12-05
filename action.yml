@@ -348,14 +348,14 @@ runs:
         BEFORE: ${{ github.event.before }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: |
-        # A squash or rebase merge lands the reviewed PR head's own tree, so a matching tree means the push brings nothing new.
+        # A matching merged PR tree can reuse its head-bound PR verdict; the tip's commit check alone cannot cover it.
         base=$BEFORE
         [ ! -f "$CODEX_HOME/check-runs.jsonl" ] || base=$(jq -rs 'map(.sha) | last // env.BEFORE' "$CODEX_HOME/check-runs.jsonl" 2>/dev/null) || base=$BEFORE
         verdict=$(bash "$GITHUB_ACTION_PATH/scripts/covered-push.sh" "$base" "$HEAD_SHA") || exit 0
         # The pushed head keeps a check of its own, borrowing the verdict of the review that covered the same tree.
         conclusion=${verdict%% *} covered=${verdict#* }
-        title="Innocent commit"
-        [ "$conclusion" != failure ] || title="Blocking defect introduced here"
+        title="Merged PR approved"
+        [ "$conclusion" != failure ] || title="Changes requested on merged PR"
         bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/${{ github.repository }}/check-runs -f name=code-review -f head_sha=$HEAD_SHA \
           -f status=completed -f conclusion=$conclusion -f "output[title]=$title" \
           -f "output[summary]=This push lands the tree reviewed at $covered; that review's verdict stands." </dev/null > /dev/null
@@ -597,7 +597,7 @@ runs:
         # A cold re-download is what outlasts the MCP server's handshake on a loaded runner.
         printf 'UV_TOOL_DIR=%s\nUV_PYTHON_INSTALL_DIR=%s\n' "$RUNNER_TEMP/uv/tools" "$RUNNER_TEMP/uv/python" >> "$GITHUB_ENV"
         [ "$SHARED_UV_CACHE" = true ] || printf 'UV_CACHE_DIR=%s\n' "$RUNNER_TEMP/uv/cache" >> "$GITHUB_ENV"
-        # uvx ships with a full uv install but not with a bare uv binary; the gh MCP server spawns uvx, so a runner that has only uv must still get the complete toolchain.
+        # uvx ships with a full uv install but not with a bare uv binary; the gh MCP server falls back to uvx when gh-mcp is absent, so a runner that has only uv must still get the complete toolchain.
         if ! command -v uv > /dev/null || ! command -v uvx > /dev/null; then
           curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv/bin" UV_NO_MODIFY_PATH=1 sh
           echo "$RUNNER_TEMP/uv/bin" >> "$GITHUB_PATH"
@@ -838,11 +838,11 @@ runs:
         # A fresh save takes precedence over a snapshot restored from an earlier storage backend.
         if [ -n "$SESSION_REF" ]; then
           ref=$(jq -nr --arg ref "${SESSION_REF#refs/}" '$ref | split("/") | map(@uri) | join("/")')
-          printf '**Session log** — [%s history](<https://github.com/%s/commits/%s> "Snapshots saved for this conversation")\n' "$(code_span "$SESSION_KEY")" "$GITHUB_REPOSITORY" "$ref"
+          printf '**Agent trajectory** — [%s history](<https://github.com/%s/commits/%s> "Snapshots saved for this conversation")\n' "$(code_span "$SESSION_KEY")" "$GITHUB_REPOSITORY" "$ref"
         elif [ -n "$ARTIFACT_ID" ] && [ -z "$SAVED_CACHE_KEY" ]; then
-          printf '**Session log** — [download %s snapshot](https://github.com/%s/actions/runs/%s/artifacts/%s "Download the snapshot for this run")\n' "$(code_span "$SESSION_KEY")" "$GITHUB_REPOSITORY" "$ARTIFACT_RUN_ID" "$ARTIFACT_ID"
+          printf '**Agent trajectory** — [download %s snapshot](https://github.com/%s/actions/runs/%s/artifacts/%s "Download the snapshot for this run")\n' "$(code_span "$SESSION_KEY")" "$GITHUB_REPOSITORY" "$ARTIFACT_RUN_ID" "$ARTIFACT_ID"
         elif [ -n "${SAVED_CACHE_KEY:-$RESTORED_CACHE_KEY}" ]; then
-          printf '**Session log** — cache %s ([all caches](https://github.com/%s/actions/caches "Actions caches for this repository"))\n' "$(code_span "${SAVED_CACHE_KEY:-$RESTORED_CACHE_KEY}")" "$GITHUB_REPOSITORY"
+          printf '**Agent trajectory** — cache %s ([all caches](https://github.com/%s/actions/caches "Actions caches for this repository"))\n' "$(code_span "${SAVED_CACHE_KEY:-$RESTORED_CACHE_KEY}")" "$GITHUB_REPOSITORY"
         fi >> "$GITHUB_STEP_SUMMARY"
 
     - name: Drop older session snapshots

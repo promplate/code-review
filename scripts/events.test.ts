@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -1289,7 +1289,7 @@ test("file edits show exact totals and highlighted transcript diffs after resume
     raw({ "review.ts": { type: "update", unified_diff: "ignored" } }, "failed"),
     raw({ "review.ts": { type: "update", unified_diff: "--- old\n+++ new\n@@ -1,2 +1,2 @@\n---old\n+++ ##[error]new\n keep\n" },
       "add.ts": { type: "add", content: "added\n\n" }, "delete.ts": { type: "delete", content: "gone\nlast line" } }),
-    raw({ "review.ts": { type: "update", unified_diff: "@@ -1 +1,2 @@\n keep\n+second edit\n" } }),
+    raw({ "review.ts": { type: "update", move_path: "renamed.ts", unified_diff: "@@ -1 +1,2 @@\n keep\n+second edit\n" } }),
   ];
   writeFileSync(rollout, records.map(event => JSON.stringify(event) + "\n").join(""), { flag: "a" });
   const render = (items: object[], cursor = baseline.stdout.toString().trim()) => {
@@ -1305,7 +1305,7 @@ test("file edits show exact totals and highlighted transcript diffs after resume
   expect(plain).toContain("::group::~ edit ~ review.ts, + add.ts, - delete.ts (+3 -3)\n::stop-commands::s\n~ review.ts +1 -1\n@@ -1,2 +1,2 @@\n---old\n+++ ##[error]new\n keep\n");
   expect(plain).toContain("+ add.ts +2 -0\n+added\n+\n- delete.ts +0 -2\n::s::\n::endgroup::");
   // One file is named in the title, so the body carries only its patch.
-  expect(plain).toContain("::group::~ edit review.ts (+1 -0)\n@@ -1 +1,2 @@\n keep\n+second edit");
+  expect(plain).toContain("::group::~ edit review.ts → renamed.ts (+1 -0)\n@@ -1 +1,2 @@\n keep\n+second edit");
   expect(plain).not.toContain("stale");
   expect(result).toContain("\u001b[90m@@ -1 +1,2 @@\u001b[0m\n\u001b[90m keep\u001b[0m");
   expect(result).toContain("\u001b[31m---old\u001b[0m\n\u001b[32m+++ ##[error]new\u001b[0m");
@@ -1937,15 +1937,22 @@ test("injected command escaping covers the runner's leading whitespace", () => {
   }
 });
 
+const ghServer = { required: true, startup_timeout_sec: 30, env_vars: ["GH_CONFIG_DIR", "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR"] };
+
 test("codex is configured with the gh MCP server and the token config dir", () => {
-  const { env } = fixture();
+  const { dir, env } = fixture();
+  for (const tool of ["bash", "cat", "git"]) symlinkSync(Bun.which(tool)!, join(dir, tool));
+  symlinkSync(process.execPath, join(dir, "bun"));
   const region = step("Configure codex").run.match(/printf '%s\\n' "\$CODEX_CONFIG"[\s\S]*?\n' "\$CODEX_HOME\/config\.toml"\n/)![0];
   const run = (config: string) => {
-    const result = Bun.spawnSync(["bash", "-ec", region], { env: { ...env, CODEX_CONFIG: config, GITHUB_ACTION_PATH: root } });
+    const result = Bun.spawnSync([join(dir, "bash"), "-ec", region], { env: { ...env, PATH: dir, CODEX_CONFIG: config } });
     expect(result.exitCode).toBe(0);
     return Bun.TOML.parse(readFileSync(join(env.CODEX_HOME, "config.toml"), "utf8")) as any;
   };
-  expect(run('model = "m"\n').mcp_servers.gh).toEqual({ command: "uvx", args: ["gh-mcp"], required: true, startup_timeout_sec: 30, env_vars: ["GH_CONFIG_DIR", "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR"] });
+  expect(run('model = "m"\n').mcp_servers.gh).toEqual({ ...ghServer, command: "uvx", args: ["gh-mcp"] });
+  executable(dir, "gh-mcp", "#!/bin/sh\nexit 7\n");
+  const direct = { ...ghServer, command: join(dir, "gh-mcp") };
+  expect(run('model = "m"\n').mcp_servers.gh).toEqual(direct);
   // A supplied config that already names the server keeps its own definition instead of a duplicate table.
   expect(run('[mcp_servers.gh]\ncommand = "custom"\n').mcp_servers.gh).toEqual({ command: "custom" });
   expect(run('mcp_servers.gh = { command = "custom" }\n').mcp_servers.gh).toEqual({ command: "custom" });
@@ -1958,7 +1965,7 @@ test("codex is configured with the gh MCP server and the token config dir", () =
   for (const key of ["mcp_servers", "  mcp_servers", "\tmcp_servers", '"mcp_servers"', "'mcp_servers'", '"mcp_\\u0073ervers"']) {
     expect(run(`${key} = { other = { command = "x" } }\n`).mcp_servers).toEqual({ other: { command: "x" } });
   }
-  expect(run('[mcp_servers.other]\ncommand = "x"\n').mcp_servers).toEqual({ other: { command: "x" }, gh: { command: "uvx", args: ["gh-mcp"], required: true, startup_timeout_sec: 30, env_vars: ["GH_CONFIG_DIR", "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR"] } });
+  expect(run('[mcp_servers.other]\ncommand = "x"\n').mcp_servers).toEqual({ other: { command: "x" }, gh: direct });
 });
 
 test("the catalog input overrides TOML keys without changing other values", () => {
@@ -1972,7 +1979,7 @@ test("the catalog input overrides TOML keys without changing other values", () =
     expect(actual.model_catalog_json).toBe(join(env.CODEX_HOME, "models.json"));
     expect(actual.developer_instructions).toBe((Bun.TOML.parse(config) as any).developer_instructions);
     expect(actual.mcp_servers.other).toEqual({ command: "custom" });
-    expect(actual.mcp_servers.gh).toEqual({ command: "uvx", args: ["gh-mcp"], required: true, startup_timeout_sec: 30, env_vars: ["GH_CONFIG_DIR", "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR"] });
+    expect(actual.mcp_servers.gh).toMatchObject(ghServer);
     expect(actual.hooks.Stop[0].hooks[0].command).toBe(`bash ${root}/scripts/review-hook.sh`);
   }
 });
@@ -1991,6 +1998,47 @@ test("each run reports the tokens every turn spent", () => {
   expect(result.stdout.toString()).toContain("deepseek-flash usage: 2 turns · 15 input, 53.3% cached · 5 output, 20% reasoning");
   expect(readFileSync(join(dir, "summary.md"), "utf8")).toContain("**deepseek-flash usage** — 2 turns · 15 input, 53.3% cached · 5 output, 20% reasoning");
   expect(result.stdout.toString()).not.toContain(" · $");
+});
+
+test("usage reports model calls, context and compactions from this run's rollout", () => {
+  const { dir, env } = fixture();
+  const session = join(dir, "sessions/2026/12/05");
+  mkdirSync(session, { recursive: true });
+  const thread = "11111111-1111-1111-1111-111111111111", other = "22222222-2222-2222-2222-222222222222";
+  const rollout = (id: string) => join(session, `rollout-2026-12-05T00-00-00-${id}.jsonl`);
+  // One token_usage_record per model response; a token_count only supplies the window and may carry a zeroed usage.
+  const call = (response: string, input_tokens: number) => JSON.stringify({ type: "token_usage_record",
+    payload: { response_id: response, usage: { input_tokens } } }) + "\n";
+  const window = (model_context_window: number) => JSON.stringify({ type: "event_msg",
+    payload: { type: "token_count", info: { last_token_usage: { input_tokens: 0 }, model_context_window } } }) + "\n";
+  writeFileSync(join(dir, "last-thread-id"), thread);
+  writeFileSync(rollout(thread), call("resp_old", 900));
+  const cursor = Bun.spawnSync(["bun", join(scripts, "codex-patches.mjs"), "--baseline", thread], { env });
+  expect(cursor.exitCode).toBe(0);
+  writeFileSync(rollout(thread), call("resp_1", 100) + call("resp_2", 200) + window(1000) + '{"type":"compacted"}\n', { flag: "a" });
+  writeFileSync(rollout(other), call("resp_other", 700));
+  utimesSync(rollout(other), new Date(), new Date(Date.now() + 60_000));
+  writeFileSync(join(dir, "codex.jsonl"), JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } }));
+  const report = step("Run codex review").run.match(/^thread=\$\(cat "\$CODEX_HOME\/last-thread-id"\)\nrollouts=[\s\S]*?>> "\$GITHUB_STEP_SUMMARY"/m)![0];
+  const summary = (baseline: string) => {
+    writeFileSync(join(dir, "summary.md"), "");
+    const result = Bun.spawnSync(["bash", "-e", "-o", "pipefail", "-c", report], { env: { ...env, baseline, MODEL_NAME: "deepseek-flash" } });
+    expect(result.exitCode).toBe(0);
+    return readFileSync(join(dir, "summary.md"), "utf8");
+  };
+  expect(summary(cursor.stdout.toString())).toContain("2 calls · context 100→200 of 1k · 1 compaction");
+  // A copied fork writes the parent's records before the child's own settings.
+  writeFileSync(rollout(thread), [
+    JSON.stringify({ type: "session_meta", payload: { id: thread, forked_from_id: other } }),
+    call("resp_parent", 900).trimEnd(), '{"type":"compacted"}',
+    JSON.stringify({ type: "event_msg", payload: { type: "thread_settings_applied", thread_id: thread } }),
+    call("resp_child", 120).trimEnd(),
+  ].join("\n") + "\n");
+  expect(summary("")).toContain("1 call · context 120→120 · 10 input");
+  // Response IDs for a long run can exceed Linux's limit for one command-line argument.
+  const calls = Array.from({ length: 2400 }, (_, i) => call(`resp_${String(i).padStart(50, "0")}`, i + 1));
+  writeFileSync(rollout(thread), calls.join("") + calls[0]);
+  expect(summary("")).toContain("2400 calls · context 1→2.4k");
 });
 
 test("usage waits for the price table installed by its own step", () => {

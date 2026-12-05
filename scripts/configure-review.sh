@@ -61,9 +61,10 @@ EOF
     await Bun.write(path, text);
   }
   if (Bun.TOML.parse(text).mcp_servers?.gh) process.exit(0);
-  // uvx resolves gh-mcp where it runs, so the job installs nothing; required keeps the first tool catalog from missing it, since optional servers only get a moment.
+  const gh = Bun.which("gh-mcp");
+  const server = gh ? `command = ${JSON.stringify(gh)}` : `command = "uvx"\nargs = ["gh-mcp"]`;
   // Forward the uv directories to keep downloads inside the job. Codex already forwards PATH by default.
-  const config = text + "\n[mcp_servers.gh]\ncommand = \"uvx\"\nargs = [\"gh-mcp\"]\nrequired = true\nstartup_timeout_sec = 30\n" +
+  const config = text + `\n[mcp_servers.gh]\n${server}\nrequired = true\nstartup_timeout_sec = 30\n` +
     "env_vars = [\"GH_CONFIG_DIR\", \"UV_CACHE_DIR\", \"UV_TOOL_DIR\", \"UV_PYTHON_INSTALL_DIR\"]\n";
   try { Bun.TOML.parse(config); }
   catch { console.log("::warning::The supplied config writes mcp_servers inline, so gh-mcp stays out of this run."); process.exit(0); }
