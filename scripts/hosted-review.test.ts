@@ -359,7 +359,7 @@ exec '${process.execPath}' --config="$RUNNER_TEMP/mock-bun.toml" "$RUNNER_TEMP/d
   expect(calls.filter(call => call[2] === patches)).toEqual([args(patches)]);
   expect(calls.filter(call => call[2] === mux)).toEqual([args(mux), args(mux)]);
   expect(calls.filter(call => call[2] !== patches && call[2] !== mux)).toEqual([
-    ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "-e", ...(entry === "hosted" ? ["-e", join(actionPath, "scripts", "review-diff.mjs")] : []), ...launch,
+    ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "-e", ...(entry === "hosted" ? ["-e", "--no-env-file"] : []), ...launch,
   ].map(args));
 });
 
@@ -372,6 +372,8 @@ test("a head that moves during hosted review is superseded without publishing a 
 
 test("hosted review supplies concise current context after subscribing and refreshes threads and head before publishing", () => {
   const setup = fixture("prefetched-context");
+  // The checkout's developer-local Git settings must not alter the reviewer's diff.
+  writeFileSync(join(setup.checkout, ".env"), "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=diff.orderFile\nGIT_CONFIG_VALUE_0=developer-orderfile\n");
   expect(setup.run({EVENTS_URL:"https://sse.example/?fixture=1"}).exitCode).toBe(0);
   const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
   expect(prompt).toContain("Choose how to read the diff");

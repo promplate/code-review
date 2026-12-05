@@ -33,7 +33,7 @@ elif [ -n "$PR_NUMBER" ]; then
     In the PR title and description, fix only slips you are 100% sure are accidental, such as obvious typos, links or SHAs broken while pasting, stray spaces and unclosed backticks, and never change wording or meaning, except retitle a PR whose title clearly misdescribes the change, such as after commits changed its scope, the way merged PRs here are titled. \
     Edit them via gh api -X PATCH repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER -f title='<title>' or -F body=@-, and reply about it only when useful."
   # A ready PR that no longer merges cleanly still needs someone to merge its base in.
-  PR_DIFF=$("$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/review-diff.mjs" "origin/$BASE" "$HEAD_SHA") || PR_DIFF='{}'
+  PR_DIFF=$("$GITHUB_ACTION_PATH/scripts/review-bun.sh" --no-env-file "$GITHUB_ACTION_PATH/scripts/review-diff.mjs" "origin/$BASE" "$HEAD_SHA") || PR_DIFF='{}'
   case "$(jq -r '.mergeable' <<< "$PR_DIFF")" in
     true) MERGE_CONTEXT="No merge conflicts were found with $BASE in this checkout. " ;;
     false) CONFLICT="The PR conflicts with $BASE: if it is otherwise ready to merge, run git merge origin/$BASE, resolve the conflicts where the intent of both sides is clear, and commit the merge on its own with commit-fix.sh, passing the resolved paths and a subject like earlier merges in git log, then explain in a PR comment any resolution that is more than keeping both sides; otherwise point out the conflict. "
