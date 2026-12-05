@@ -17,6 +17,8 @@ rm -f -- "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/publ
 PRICE_PID=$!
 jq -n --arg sha "$HEAD_SHA" --arg id "$CHECK_ID" '{sha: $sha, id: $id}' >> "$CODEX_HOME/check-runs.jsonl"
 # Seed the hook receipts from the restored session before processing new activity.
+# The session rollout outlives this run, so its records are only this run's after this moment.
+RUN_START=$(date -u +%FT%TZ)
 if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[]' "$CODEX_HOME/sessions/.github-deliveries.json" > "$RUNNER_TEMP/injected-deliveries.log"; else : > "$RUNNER_TEMP/injected-deliveries.log"; fi
 rm -f "$RUNNER_TEMP/injected.size"
 if [ "$AGENT" = true ]; then
@@ -199,14 +201,33 @@ if [ "$AGENT" != true ] && ! verdict && [ -s "$CODEX_HOME/last-thread-id" ]; the
 fi
 # Tokens spent on this run, summed over every turn the hooks and the extra ask started.
 # The line and the turns the price reads come from one pass, so the price judges the same turns the counts describe.
-{ read -r usage; read -r turns; } < <(jq -Rrs '
+# One token_count per model call, so the rollout can say how many rounds the loop ran and how much context
+# each carried. A session that was resumed keeps earlier runs in the same file, so only this run's records count.
+rollout=$(ls -t "$CODEX_HOME"/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -1) || rollout=
+stats=
+[ -z "$rollout" ] || stats=$(JQ_TS=${RUN_START:-} jq -Rrs '
+  [split("\n")[] | fromjson? | objects | select((.timestamp // "") >= env.JQ_TS)] as $run
+  | [$run[] | select(.type == "event_msg" and .payload.type == "token_count" and .payload.info.last_token_usage)] as $calls
+  | if ($calls | length) == 0 then null else {
+      calls: ($calls | length),
+      start: ($calls[0].payload.info.last_token_usage.input_tokens // 0),
+      end: ($calls[-1].payload.info.last_token_usage.input_tokens // 0),
+      window: ($calls[-1].payload.info.model_context_window // 0),
+      compactions: ([$run[] | select(.type == "compacted")] | length)
+    } end' "$rollout" 2>/dev/null) || stats=
+stats=${stats:-null}
+{ read -r usage; read -r turns; } < <(jq -Rrs --argjson stats "${stats:-null}" '
   def h: if . >= 1000000 then "\(. / 100000 | round / 10)M" elif . >= 1000 then "\(. / 100 | round / 10)k" else "\(.)" end;
   [split("\n")[] | fromjson? | objects | select(.type == "turn.completed") | .usage] as $turns
   | ($turns | map(.input_tokens) | add // 0) as $input
   | ($turns | map(.cached_input_tokens) | add // 0) as $cached
   | ($turns | map(.output_tokens) | add // 0) as $output
   | ($turns | map(.reasoning_output_tokens) | add // 0) as $reasoning
-  | ("\($turns | length) turns · \($input | h) input, \(if $input > 0 then $cached * 1000 / $input | round / 10 else 0 end)% cached · \($output | h) output, \(if $output > 0 then $reasoning * 1000 / $output | round / 10 else 0 end)% reasoning",
+  | (if $stats == null then "\($turns | length) turns" else
+      "\($stats.calls) calls · context \($stats.start | h)→\($stats.end | h) of \($stats.window | h)"
+      + (if $stats.compactions == 1 then " · 1 compaction" elif $stats.compactions > 1 then " · \($stats.compactions) compactions" else "" end)
+    end) as $head
+  | ("\($head) · \($input | h) input, \(if $input > 0 then $cached * 1000 / $input | round / 10 else 0 end)% cached · \($output | h) output, \(if $output > 0 then $reasoning * 1000 / $output | round / 10 else 0 end)% reasoning",
      ($turns | map({input_tokens, cache_read_tokens: .cached_input_tokens, output_tokens}) | tojson))' < "$RUNNER_TEMP/codex.jsonl")
 # Each turn is priced on its own: a size tier applies per request, so summing first would charge every token at the tier the total reached.
 # The provider is whatever the config points at, and a model the table does not know has no price at all.

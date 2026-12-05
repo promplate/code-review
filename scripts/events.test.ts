@@ -1993,6 +1993,27 @@ test("each run reports the tokens every turn spent", () => {
   expect(result.stdout.toString()).not.toContain(" · $");
 });
 
+test("usage reports model calls, context and compactions from this run's rollout", () => {
+  const { dir, env } = fixture();
+  const session = join(dir, "sessions/2026/12/05");
+  mkdirSync(session, { recursive: true });
+  // One token_count per model call; only records at or after the run start describe this run.
+  const call = (ts: string, before: number, after: number) => JSON.stringify({ timestamp: ts, type: "event_msg",
+    payload: { type: "token_count", info: { last_token_usage: { input_tokens: after }, model_context_window: 1000 } } });
+  writeFileSync(join(session, "rollout-2026-12-05T00-00-00-11111111-1111-1111-1111-111111111111.jsonl"), [
+    call("2026-12-04T23:00:00Z", 0, 900),
+    call("2026-12-05T00:00:01Z", 0, 100),
+    call("2026-12-05T00:00:02Z", 0, 200),
+    JSON.stringify({ timestamp: "2026-12-05T00:00:03Z", type: "compacted" }),
+  ].join("\n") + "\n");
+  writeFileSync(join(dir, "codex.jsonl"), JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } }));
+  const report = step("Run codex review").run.match(/rollout=\$\(ls -t[\s\S]*?>> "\$GITHUB_STEP_SUMMARY"/)![0];
+  const result = Bun.spawnSync(["bash", "-ec", report], { env: { ...env, MODEL_NAME: "deepseek-flash", RUN_START: "2026-12-05T00:00:00Z" } });
+  expect(result.exitCode).toBe(0);
+  // The day-earlier call is another run's; this one made two, ended at 200 of 1000, and compacted once.
+  expect(result.stdout.toString()).toContain("2 calls · context 100→200 of 1k · 1 compaction");
+});
+
 test("usage waits for the price table installed by its own step", () => {
   const { dir, env } = fixture(), run = step("Run codex review").run;
   writeFileSync(join(dir, "codex.jsonl"), JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } }));
