@@ -64,10 +64,8 @@ case "$2" in
     exit 0 ;;
   *) exit 1 ;;
 esac
-if [[ " $* " == *" --slurp "* ]]; then
-  [[ " $* " == *" --paginate "* ]] || exit 1
-  cat "$RUNNER_TEMP/$kind.json"
-elif [[ "$kind" == pulls || "$kind" == reviews* ]]; then
+if [[ " $* " == *" --slurp "* ]]; then echo "unknown flag: --slurp" >&2; exit 1; fi
+if [[ "$kind" == pulls || "$kind" == reviews* ]]; then
   page='.[0]'
   [[ " $* " != *" --paginate "* ]] || page='.[]'
   jq "$page" "$RUNNER_TEMP/$kind.json"
