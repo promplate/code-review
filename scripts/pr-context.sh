@@ -1,53 +1,49 @@
 #!/usr/bin/env bash
 set -eo pipefail
-repo=$1 number=$2
-context=$RUNNER_TEMP/pr-context.json
-rm -f -- "$context"
-retry() { bash "$GITHUB_ACTION_PATH/scripts/retry.sh" "$@"; }
-
-# Use the same read that selects the checkout. A failed optional context read
-# must still allow the usual REST target resolution.
-if pr=$(retry gh api graphql -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$number" -f query='
+repo=$GITHUB_REPOSITORY
+# This optional read replaces the agent's initial PR lookup. An API failure
+# leaves the agent free to fetch what it needs using the usual tools.
+gh api graphql -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$PR_NUMBER" -f query='
   query($owner: String!, $name: String!, $number: Int!) {
     repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-      number title body state isDraft headRefOid headRefName baseRefName
-      headRepository { nameWithOwner } author { __typename login }
-      commits(last: 1) { nodes { commit { oid statusCheckRollup { state
+      title body state isDraft headRefOid baseRefName
+      commits(last: 1) { nodes { commit { oid statusCheckRollup {
         contexts(first: 30) {
-          pageInfo { hasNextPage endCursor }
-          nodes { ... on CheckRun { name status conclusion detailsUrl }
+          pageInfo { hasNextPage }
+          nodes { ... on CheckRun { databaseId name status conclusion detailsUrl }
                   ... on StatusContext { context state targetUrl } } } } } } }
       comments(last: 10) {
-        pageInfo { hasPreviousPage startCursor }
-        nodes { id body author { __typename login } } }
+        pageInfo { hasPreviousPage }
+        nodes { fullDatabaseId body author { __typename login } } }
       reviews(last: 10) {
-        pageInfo { hasPreviousPage startCursor }
-        nodes { id state body author { __typename login } } }
+        pageInfo { hasPreviousPage }
+        nodes { state body author { __typename login } } }
       reviewThreads(first: 20) {
-        pageInfo { hasNextPage endCursor }
+        pageInfo { hasNextPage }
         nodes { id path line isResolved isOutdated
           comments(first: 3) {
-            pageInfo { hasNextPage endCursor }
-            nodes { id body author { __typename login } } } } }
+            pageInfo { hasNextPage }
+            nodes { fullDatabaseId body author { __typename login } } } } }
     } }
-  }' --jq '.data.repository.pullRequest' </dev/null) &&
-  jq -e --argjson number "$number" '.number == $number and
-    ([.headRefOid, .headRefName, .baseRefName] | all(.[]; type == "string" and length > 0))' <<< "$pr" >/dev/null; then
-  # The draft and publication guards compare logins in the REST format.
-  pr=$(jq -c 'walk(if type == "object" and .__typename == "Bot" and (.login | endswith("[bot]") | not)
-    then .login += "[bot]" else . end)' <<< "$pr")
-  jq -c '
-    def clip($n): if length > $n then .[:$n] + " [truncated]" else . end;
-    def excerpts: .nodes |= map(.body |= clip(700));
-    .headRefOid as $head |
-    {number, title, body: (.body | clip(2000)), state, isDraft, headRefOid, baseRefName, author,
-      ci: ([.commits.nodes[].commit | select(.oid == $head) | .statusCheckRollup] | first // null),
-      comments: (.comments | excerpts),
-      reviews: (.reviews | excerpts),
-      reviewThreads: (.reviewThreads | .nodes |= map(.comments |= excerpts))}' <<< "$pr" > "$context"
-  # Keep the metadata shape expected by both target resolvers.
-  jq -c '{number, draft: .isDraft, head: {sha: .headRefOid, ref: .headRefName, repo: {full_name: .headRepository.nameWithOwner}},
-    base: {ref: .baseRefName}, user: {login: .author.login}}' <<< "$pr"
-else
-  retry gh api "repos/$repo/pulls/$number" </dev/null
-fi
+  }' --jq '.data.repository.pullRequest' | jq -ce --arg head "$HEAD_SHA" --arg base "$1" '
+  def clip($n): (. // "" | gsub("^\\s+|\\s+$"; "")) | if length > $n then .[:$n] + " [truncated]" else . end;
+  def compact: with_entries(select(.value != null and .value != "" and .value != []));
+  def author: .author | if .__typename == "Bot" then .login | rtrimstr("[bot]") + "[bot]" else .login end;
+  def message: {id: .fullDatabaseId, author: author, body: (.body | clip(700))} | compact;
+  def page($items; $more): {items: $items, more: (if $more then true else null end)} | compact | select(length > 0) // null;
+  def ci:
+    .statusCheckRollup.contexts | {
+      checks: ([.nodes[]?
+        | select(.databaseId == null or (.databaseId | tostring | IN(env.CHECK_ID, env.JOB_CHECK_RUN_ID) | not))
+        | {status: (.conclusion // .status // .state), name: (.name // .context), url: (.detailsUrl // .targetUrl)}]
+        | group_by(.status) | map({key: .[0].status, value: (map(
+          if .url and (.status | IN("SUCCESS", "SKIPPED", "NEUTRAL") | not) then {name, url} else .name end) | unique)}) | from_entries),
+      more: (if .pageInfo.hasNextPage then true else null end)} | compact;
+  select(.headRefOid == $head and .baseRefName == $base) |
+  {title, body: (.body | clip(2000)), state: (select(.state != "OPEN").state // null), draft: (if .isDraft then true else null end),
+    ci: (first(.commits.nodes[].commit | select(.oid == $head) | ci) // null),
+    comments: (.comments | page([.nodes[] | select(.author.__typename != "Bot" or author == env.BOT_LOGIN) | message | select(.body)]; .pageInfo.hasPreviousPage)),
+    reviews: (.reviews | page([.nodes[] | message + {state} | select(.body or .state == "CHANGES_REQUESTED")]; .pageInfo.hasPreviousPage)),
+    reviewThreads: (.reviewThreads | page([.nodes[] | select(.isResolved == false) |
+      {id, path, line, outdated: (if .isOutdated then true else null end),
+        comments: (.comments | page([.nodes[] | message]; .pageInfo.hasNextPage))} | compact]; .pageInfo.hasNextPage))} | compact'

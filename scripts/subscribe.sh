@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 curl_pid= parser_pid= sleep_pid= warned= pipe_dir= retry_delay=1 connection=0
+response_file=$RUNNER_TEMP/sse-response
 cleanup() {
   status=$?
   trap - EXIT
   for pid in "$curl_pid" "$parser_pid" "$sleep_pid"; do
     [ -z "$pid" ] || { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
   done
-  [ -z "$pipe_dir" ] || { rm -f "$pipe_dir/stream" "$pipe_dir/response" "$pipe_dir/reconnect"; rmdir "$pipe_dir"; }
+  rm -f -- "$response_file"
+  [ -z "$pipe_dir" ] || { rm -f "$pipe_dir/stream" "$pipe_dir/reconnect"; rmdir "$pipe_dir"; }
   # The same channel that reports interruptions reports the end of them, so a wait blocked on the stream wakes instead of timing out.
   if [ "$status" != 0 ] && [ "$status" != 130 ] && [ "$status" != 143 ]; then
     recovery subscription_failed "$status" >> "$RUNNER_TEMP/sse.jsonl"
@@ -23,21 +25,22 @@ recovery() {
     '"event: subscription_recovery\ndata: \(({event: "subscription_recovery", delivery: $delivery, writer: false, body: ({reason: $reason, status: $status} | tojson)} | tojson))\n"'
 }
 while true; do
-  : > "$pipe_dir/response"
+  : > "$response_file"
   : > "$pipe_dir/reconnect"
   # A recovery read during the outage cannot cover activity missed before the connection returns.
   [ "$connection" = 0 ] || recovery connection_restored > "$pipe_dir/reconnect"
   connection=$((connection + 1))
   started=$SECONDS
   # Separate children let cancellation interrupt wait and reap the entire subscription, including the frame parser.
-  bash "$GITHUB_ACTION_PATH/scripts/sse-frames.sh" "$pipe_dir/response" "$pipe_dir/reconnect" < "$pipe_dir/stream" >> "$RUNNER_TEMP/sse.jsonl" &
+  bash "$GITHUB_ACTION_PATH/scripts/sse-frames.sh" "$response_file" "$pipe_dir/reconnect" < "$pipe_dir/stream" >> "$RUNNER_TEMP/sse.jsonl" &
   parser_pid=$!
   # The broker pings every 15 seconds; a silent minute means the stream is dead even if TCP is still open, including while waiting for headers.
   curl -ifsSN --suppress-connect-headers --connect-timeout 30 --speed-limit 1 --speed-time 60 "$EVENTS_URL&pr=${PR_NUMBER:-}&sha=$HEAD_SHA&run=$GITHUB_RUN_ID" > "$pipe_dir/stream" 2>>"$RUNNER_TEMP/sse.err" &
   curl_pid=$!
   # curl closing the FIFO wakes the parser at EOF. If the parser exits first, it can stop a response that never ends.
   parser_status=0; wait "$parser_pid" || parser_status=$?; parser_pid=
-  response=$(cat "$pipe_dir/response")
+  response=$(cat "$response_file")
+  : > "$response_file"
   if [ "$parser_status" != 0 ] || [ "$response" != '200 text/event-stream' ]; then kill "$curl_pid" 2>/dev/null || true; fi
   curl_status=0; wait "$curl_pid" || curl_status=$?; curl_pid=
   [ "$parser_status" = 0 ] || exit "$parser_status"

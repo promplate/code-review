@@ -119,7 +119,7 @@ runs:
         CONFIG_FILE: ${{ inputs.codex-config-file }}
       run: |
         # Only drafts opened by this job can use its snapshot as proof their session was saved.
-        rm -f -- "$RUNNER_TEMP/forked-prs" "$RUNNER_TEMP/pr-context.json"
+        rm -f -- "$RUNNER_TEMP/forked-prs"
         # A queued webhook can name an old head; only its PR number remains authoritative.
         number=$(jq -r '.pull_request.number // .issue.number // empty' "$GITHUB_EVENT_PATH")
         # Two targets would restore one session under the other's group, so a dispatch names one of them.
@@ -141,7 +141,7 @@ runs:
         [ "$agent" != true ] || printf 'AGENT=true\nISSUE_NUMBER=%s\n' "$number" >> "$GITHUB_ENV"
         # A queued webhook can name an old head; only its PR number remains authoritative.
         pr=
-        [ "$agent" = true ] || [ -z "$number" ] || pr=$(bash "$GITHUB_ACTION_PATH/scripts/pr-context.sh" "$GITHUB_REPOSITORY" "$number" </dev/null)
+        [ "$agent" = true ] || [ -z "$number" ] || pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/${{ github.repository }}/pulls/$number" </dev/null)
         if [ -n "$pr" ]; then
           jq -e --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name == $repo' <<< "$pr" > /dev/null || { echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::Fork PRs are not reviewed."; }
           jq -r '"PR_NUMBER=\(.number)\nHEAD_SHA=\(.head.sha)\nHEAD_BRANCH=\(.head.ref)\nBASE=\(.base.ref)\nPR_AUTHOR=\(.user.login)"' <<< "$pr" >> "$GITHUB_ENV"
@@ -424,6 +424,7 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (env.AGENT != 'true' && env.SKIP != 'true')
       shell: bash
       run: |
+        rm -f -- "$RUNNER_TEMP/sse-response"
         # The webhook that started this run has the shape the broker relays, so the hooks read one stream and dedupe by id.
         mkdir -p "$CODEX_HOME/sessions"
         jq -nr --arg event "${EVENT_NAME:-$GITHUB_EVENT_NAME}" --arg delivery "$ACTIVITY_ID" --argjson writer "${ACTIVITY_WRITER:-false}" --rawfile body "$GITHUB_EVENT_PATH" \
