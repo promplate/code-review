@@ -17,7 +17,7 @@ pulls=$(api "commits/$head/pulls?per_page=100" --paginate --slurp \
 verdict= covered=
 while read -r number prhead; do
   [ -n "$number" ] || continue
-  prtree=$(api "git/commits/$prhead" | jq -r .tree.sha) || continue
+  prtree=$(api "git/commits/$prhead" | jq -er .tree.sha) || exit 1
   [ "$tree" = "$prtree" ] || continue
   # A successful commit check only says that commit introduced no blocker; an earlier commit may still have one.
   # Reviews are chronological. Take the latest App verdict before checking its head and state, so a dismissal
@@ -29,7 +29,7 @@ while read -r number prhead; do
       # Before the publisher pinned its reviews, GitHub defaulted commit_id to the head at submission, so an
       # older review can name a head it never read. Only reviews taken after that change vouch for their head.
       | select((.submitted_at // "") >= "2026-11-30T03:37:31Z")
-      | if .state == "APPROVED" then "success" elif .state == "CHANGES_REQUESTED" then "failure" else empty end') || conclusion=
+      | if .state == "APPROVED" then "success" elif .state == "CHANGES_REQUESTED" then "failure" else empty end') || exit 1
   [ -n "$conclusion" ] || continue
   # One commit can be associated with several merged PRs, and their verdicts can disagree; only an agreed
   # verdict describes the tree, so a conflict falls back to the normal review instead of following API order.

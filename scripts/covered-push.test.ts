@@ -74,7 +74,7 @@ else
   cat "$RUNNER_TEMP/$kind.json"
 fi
 # A later page can fail after gh has already printed an older approval.
-[ "$FAIL_API" != "$kind" ]
+[[ "$FAIL_API" != "$kind" && "$FAIL_API" != "$2" ]]
 `);
   chmodSync(join(bin, "gh"), 0o755);
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir, CODEX_HOME: join(dir, "session"),
@@ -168,6 +168,20 @@ test("malformed review data falls back to normal push review", () => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "reviews.json"), "[");
   const result = setup.run();
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toBe("");
+});
+
+test.each(["commit", "reviews"])("a failed %s read on a second PR can hide a conflicting verdict", kind => {
+  const setup = fixture();
+  setup.write("pulls", [[
+    { number: 7, merged_at: "2026-11-28T20:00:00Z", head: { sha: setup.tip } },
+    { number: 8, merged_at: "2026-11-28T21:00:00Z", head: { sha: setup.head } },
+  ]]);
+  setup.reviews([[review("APPROVED", setup.tip)]]);
+  setup.write("reviews8", [[review("CHANGES_REQUESTED", setup.head)]]);
+  const path = kind === "commit" ? `git/commits/${setup.head}` : "pulls/8/reviews?per_page=100";
+  const result = setup.run(setup.base, setup.head, { FAIL_API: `repos/owner/repo/${path}` });
   expect(result.exitCode).toBe(1);
   expect(result.stdout.toString()).toBe("");
 });
