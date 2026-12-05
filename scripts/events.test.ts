@@ -2028,6 +2028,10 @@ test("usage reports model calls, context and compactions from this run's rollout
     call("resp_child", 120).trimEnd(),
   ].join("\n") + "\n");
   expect(summary("")).toContain("1 call · context 120→120 · 10 input");
+  // Response IDs for a long run can exceed Linux's limit for one command-line argument.
+  const calls = Array.from({ length: 2400 }, (_, i) => call(`resp_${String(i).padStart(50, "0")}`, i + 1));
+  writeFileSync(rollout(thread), calls.join("") + calls[0]);
+  expect(summary("")).toContain("2400 calls · context 1→2.4k");
 });
 
 test("usage waits for the price table installed by its own step", () => {

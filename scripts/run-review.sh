@@ -221,7 +221,7 @@ if [ -n "$thread" ] && [ "${#rollouts[@]}" -eq 1 ] && [ -f "${rollouts[0]}" ]; t
         elif $r.type == "event_msg" and $r.payload.type == "token_count" and $r.payload.info.model_context_window != null then
           .window = $r.payload.info.model_context_window
         else . end)
-      | if .calls > 0 then . else null end') || stats=null
+      | if .calls > 0 then del(.seen) else null end') || stats=null
   fi
 fi
 { read -r usage; read -r turns; } < <(jq -Rrs --argjson stats "${stats:-null}" '
