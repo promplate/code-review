@@ -1999,14 +1999,17 @@ test("usage reports model calls, context and compactions from this run's rollout
   mkdirSync(session, { recursive: true });
   const thread = "11111111-1111-1111-1111-111111111111", other = "22222222-2222-2222-2222-222222222222";
   const rollout = (id: string) => join(session, `rollout-2026-12-05T00-00-00-${id}.jsonl`);
-  const call = (input_tokens: number, model_context_window: number | null = 1000) => JSON.stringify({ type: "event_msg",
-    payload: { type: "token_count", info: { last_token_usage: { input_tokens }, model_context_window } } }) + "\n";
+  // One token_usage_record per model response; a token_count only supplies the window and may carry a zeroed usage.
+  const call = (response: string, input_tokens: number) => JSON.stringify({ type: "token_usage_record",
+    payload: { response_id: response, usage: { input_tokens } } }) + "\n";
+  const window = (model_context_window: number) => JSON.stringify({ type: "event_msg",
+    payload: { type: "token_count", info: { last_token_usage: { input_tokens: 0 }, model_context_window } } }) + "\n";
   writeFileSync(join(dir, "last-thread-id"), thread);
-  writeFileSync(rollout(thread), call(900));
+  writeFileSync(rollout(thread), call("resp_old", 900));
   const cursor = Bun.spawnSync(["bun", join(scripts, "codex-patches.mjs"), "--baseline", thread], { env });
   expect(cursor.exitCode).toBe(0);
-  writeFileSync(rollout(thread), call(100) + call(200) + '{"type":"compacted"}\n', { flag: "a" });
-  writeFileSync(rollout(other), call(700));
+  writeFileSync(rollout(thread), call("resp_1", 100) + call("resp_2", 200) + window(1000) + '{"type":"compacted"}\n', { flag: "a" });
+  writeFileSync(rollout(other), call("resp_other", 700));
   utimesSync(rollout(other), new Date(), new Date(Date.now() + 60_000));
   writeFileSync(join(dir, "codex.jsonl"), JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } }));
   const report = step("Run codex review").run.match(/^thread=\$\(cat "\$CODEX_HOME\/last-thread-id"\)\nrollouts=[\s\S]*?>> "\$GITHUB_STEP_SUMMARY"/m)![0];
@@ -2020,9 +2023,9 @@ test("usage reports model calls, context and compactions from this run's rollout
   // A copied fork writes the parent's records before the child's own settings.
   writeFileSync(rollout(thread), [
     JSON.stringify({ type: "session_meta", payload: { id: thread, forked_from_id: other } }),
-    call(900).trimEnd(), '{"type":"compacted"}',
+    call("resp_parent", 900).trimEnd(), '{"type":"compacted"}',
     JSON.stringify({ type: "event_msg", payload: { type: "thread_settings_applied", thread_id: thread } }),
-    call(120, null).trimEnd(),
+    call("resp_child", 120).trimEnd(),
   ].join("\n") + "\n");
   expect(summary("")).toContain("1 call · context 120→120 · 10 input");
 });
