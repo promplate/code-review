@@ -1117,13 +1117,13 @@ esac
 
 test.each([
   ["git-refs", { SESSION_REF: "refs/agent-sessions/abc123" },
-    '**Session log** — [` pr-7 ` history](<https://github.com/owner/repo/commits/agent-sessions/abc123> "Snapshots saved for this conversation")'],
+    '**Agent trajectory** — [` pr-7 ` history](<https://github.com/owner/repo/commits/agent-sessions/abc123> "Snapshots saved for this conversation")'],
   ["workflow-artifacts", { ARTIFACT_ID: "42", ARTIFACT_RUN_ID: "10", RESTORED_CACHE_KEY: "older" },
-    '**Session log** — [download ` pr-7 ` snapshot](https://github.com/owner/repo/actions/runs/10/artifacts/42 "Download the snapshot for this run")'],
+    '**Agent trajectory** — [download ` pr-7 ` snapshot](https://github.com/owner/repo/actions/runs/10/artifacts/42 "Download the snapshot for this run")'],
   ["github-actions-cache", { SAVED_CACHE_KEY: "fresh", ARTIFACT_ID: "42", ARTIFACT_RUN_ID: "10" },
-    '**Session log** — cache ` fresh ` ([all caches](https://github.com/owner/repo/actions/caches "Actions caches for this repository"))'],
+    '**Agent trajectory** — cache ` fresh ` ([all caches](https://github.com/owner/repo/actions/caches "Actions caches for this repository"))'],
   ["a restored cache", { RESTORED_CACHE_KEY: "older" },
-    '**Session log** — cache ` older ` ([all caches](https://github.com/owner/repo/actions/caches "Actions caches for this repository"))'],
+    '**Agent trajectory** — cache ` older ` ([all caches](https://github.com/owner/repo/actions/caches "Actions caches for this repository"))'],
 ])("the summary links this run's session for %s", (_, extra, expected) => {
   const setup = fixture(), summary = join(setup.dir, "summary");
   writeFileSync(summary, "");
