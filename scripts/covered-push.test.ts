@@ -9,7 +9,7 @@ const skipStep = Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")).
   .find((step: any) => step.name === "Skip pushes reviewed PRs already cover").run
   .replaceAll("${{ github.repository }}", "owner/repo");
 
-const review = (state: string, commit_id: string, login = "reviewer[bot]") => ({ state, commit_id, user: { login } });
+const review = (state: string, commit_id: string, login = "reviewer[bot]", submitted_at = "2026-12-02T00:00:00Z") => ({ state, commit_id, submitted_at, user: { login } });
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "covered-push-"));
@@ -55,6 +55,7 @@ case "$2" in
   repos/owner/repo/commits/*/pulls*) kind=pulls ;;
   repos/owner/repo/git/commits/*) kind=commit ;;
   repos/owner/repo/pulls/7/reviews*) kind=reviews ;;
+  repos/owner/repo/pulls/*/reviews*) kind="reviews$(printf '%s' "$2" | cut -d/ -f5)" ;;
   repos/owner/repo/commits/*/check-runs*) kind=checks ;;
   repos/owner/repo/check-runs)
     printf '%s\\n' "$@" > "$RUNNER_TEMP/published-check"
@@ -65,7 +66,7 @@ esac
 if [[ " $* " == *" --slurp "* ]]; then
   [[ " $* " == *" --paginate "* ]] || exit 1
   cat "$RUNNER_TEMP/$kind.json"
-elif [[ "$kind" == pulls || "$kind" == reviews ]]; then
+elif [[ "$kind" == pulls || "$kind" == reviews* ]]; then
   page='.[0]'
   [[ " $* " != *" --paginate "* ]] || page='.[]'
   jq "$page" "$RUNNER_TEMP/$kind.json"
@@ -186,4 +187,25 @@ test.each([false, true])("the push step records a skip only with a full-tree ver
     expect(check).toContain(`head_sha=${setup.head}\n`);
     expect(JSON.parse(readFileSync(history, "utf8"))).toEqual({ sha: setup.head, id: "" });
   }
+});
+
+test("two merged PRs on one head must agree before their tree reuses a verdict", () => {
+  const setup = fixture();
+  // The same commit is the head of two merged PRs, one that asked for changes and one that approved.
+  setup.write("pulls", [[
+    { number: 7, merged_at: "2026-11-28T20:00:00Z", head: { sha: setup.tip } },
+    { number: 8, merged_at: "2026-11-28T21:00:00Z", head: { sha: setup.tip } },
+  ]]);
+  setup.write("reviews8", [[{ id: 9, ...review("APPROVED", setup.tip) }]]);
+  const result = setup.run();
+  // Following the API's order would publish a verdict for a tree two merged PRs disagree about.
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toBe("");
+});
+
+test("a review older than the pinned publisher cannot vouch for its head", () => {
+  const setup = fixture();
+  // GitHub defaulted this review's commit_id to the head at submission, so it may not describe that tree.
+  setup.reviews([[review("APPROVED", setup.tip, "reviewer[bot]", "2026-11-20T00:00:00Z")]]);
+  expect(setup.run().exitCode).toBe(1);
 });

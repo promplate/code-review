@@ -14,6 +14,7 @@ tree=$(git rev-parse "$head^{tree}")
 # Only a merged PR vouches for its head; the API also lists unmerged ones whose branch happens to share a commit.
 pulls=$(api "commits/$head/pulls?per_page=100" --paginate --slurp \
   | jq -r '.[][] | select(.merged_at != null) | "\(.number) \(.head.sha)"') || exit 1
+verdict= covered=
 while read -r number prhead; do
   [ -n "$number" ] || continue
   prtree=$(api "git/commits/$prhead" | jq -r .tree.sha) || continue
@@ -25,9 +26,15 @@ while read -r number prhead; do
     | jq -r --arg bot "$BOT_LOGIN" --arg head "$prhead" '
       [.[][] | select(.user.login == $bot and .state != "COMMENTED")] | last
       | select(.commit_id == $head)
+      # Before the publisher pinned its reviews, GitHub defaulted commit_id to the head at submission, so an
+      # older review can name a head it never read. Only reviews taken after that change vouch for their head.
+      | select((.submitted_at // "") >= "2026-11-30T03:37:31Z")
       | if .state == "APPROVED" then "success" elif .state == "CHANGES_REQUESTED" then "failure" else empty end') || conclusion=
   [ -n "$conclusion" ] || continue
-  printf '%s %s\n' "$conclusion" "$prhead"
-  exit 0
+  # One commit can be associated with several merged PRs, and their verdicts can disagree; only an agreed
+  # verdict describes the tree, so a conflict falls back to the normal review instead of following API order.
+  [ -z "$verdict" ] || [ "$verdict" = "$conclusion" ] || exit 1
+  verdict=$conclusion covered=$prhead
 done <<< "$pulls"
-exit 1
+[ -n "$verdict" ] || exit 1
+printf '%s %s\n' "$verdict" "$covered"
