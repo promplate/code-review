@@ -814,6 +814,7 @@ test("a live reconnect reconciles the whole outage and a later disconnect is fre
   } });
   const child = Bun.spawn(["bash", join(scripts, "subscribe.sh")], { env: { ...env, EVENTS_URL: `${server.url}?fixture=1` }, stdout: "pipe", stderr: "pipe" });
   const log = () => readFileSync(join(dir, "sse.jsonl"), "utf8");
+  const sseResponse = () => readFileSync(join(dir, "sse-response"), "utf8").trim();
   const until = async (condition: () => boolean) => {
     for (const deadline = performance.now() + 2000; !condition() && performance.now() < deadline;) await Bun.sleep(5);
     expect(condition()).toBe(true);
@@ -825,14 +826,17 @@ test("a live reconnect reconciles the whole outage and a later disconnect is fre
   };
   try {
     await until(() => log().includes(": ping"));
+    expect(sseResponse()).toBe("200 text/event-stream");
     expect(log()).not.toContain("subscription_recovery");
     streams[0]!.close();
     await until(() => requests === 2 && log().includes("connection_failed"));
+    expect(sseResponse()).toBe("");
     expect(hook()).toContain("connection_failed");
     expect(hook()).toBe("");
     // The first recovery read happened before the new connection was established.
     reconnect(response());
     await until(() => log().includes("connection_restored"));
+    expect(sseResponse()).toBe("200 text/event-stream");
     expect(child.exitCode).toBeNull();
     expect(hook()).toContain("connection_restored");
     expect(hook()).toBe("");

@@ -27,23 +27,31 @@ exec '${process.execPath}' "$@"
 `);
   executable("tail", "#!/bin/sh\nexit 0\n");
   executable("sleep", "#!/bin/sh\nexit 0\n");
+  executable("curl", "#!/bin/sh\n[ \"$TEST_MODE\" = late-connection ] || printf 'HTTP/2 200\\r\\nContent-Type: text/event-stream\\r\\n\\r\\n'\nexec /bin/sleep 30\n");
   executable("gh", `#!${process.execPath}
 import {appendFileSync, existsSync, readFileSync} from 'node:fs';
 const args=process.argv.slice(2), path=args[1], mode=process.env.TEST_MODE, temp=process.env.RUNNER_TEMP;
 appendFileSync(temp+'/calls', JSON.stringify(args)+'\\n');
 if(args[0]==='pr' && path==='merge' && mode==='merge-fails') process.exit(1);
 if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
- if(mode==='initial-read-fails'||mode==='context-fallback') process.exit(1);
- const sha=mode==='initial-moved'?'new-head':process.env.HEAD_SHA;
- const pageInfo={hasNextPage:false};
- const draft=mode==='app-draft';
+ if(mode==='context-fallback') process.exit(1);
+ const sha=mode==='context-head-moved'?'new-head':process.env.HEAD_SHA;
+ const pageInfo={hasNextPage:false}, author={__typename:'User',login:'author'};
  console.log(JSON.stringify({
-  number:7,title:'Context fixture',body:'Fixture PR body',state:'OPEN',isDraft:draft,
-  headRefOid:sha,headRefName:'feature',baseRefName:'main',headRepository:{nameWithOwner:'owner/repo'},
-  author:draft?{__typename:'Bot',login:'reviewer'}:{__typename:'User',login:'author'},
-  commits:{nodes:[{commit:{oid:sha,statusCheckRollup:{state:'SUCCESS',contexts:{pageInfo,nodes:[{name:'fixture-ci',conclusion:'SUCCESS'}]}}}}]},
-  comments:{nodes:[]},reviews:{nodes:[]},
-  reviewThreads:{pageInfo,nodes:[{id:'fixture-thread',path:'src/app.ts',line:1,comments:{pageInfo,nodes:[{body:'Fixture review thread'}]}}]},
+  title:'Context fixture',body:'Fixture PR body',state:'OPEN',isDraft:false,headRefOid:sha,baseRefName:'main',
+  commits:{nodes:[{commit:{oid:sha,statusCheckRollup:{contexts:{pageInfo,nodes:[
+   {name:'fixture-ci',conclusion:'SUCCESS',detailsUrl:'https://details.example'},
+   {databaseId:10,name:'fixture-own-check',status:'IN_PROGRESS'},
+   {name:'fixture-failing-ci',conclusion:'FAILURE',detailsUrl:'https://failure.example'}
+  ]}}}}]},
+  comments:{nodes:[{author,fullDatabaseId:11,body:'   '},{author,fullDatabaseId:12,body:'Fixture discussion'},
+   {author:{__typename:'Bot',login:'other'},fullDatabaseId:14,body:'Automated chatter'},
+   {author:{__typename:'Bot',login:'reviewer'},fullDatabaseId:15,body:'Worth checking: fixture risk'}]},
+  reviews:{nodes:[{author,state:'APPROVED',body:''},{author,state:'CHANGES_REQUESTED',body:''}]},
+  reviewThreads:{pageInfo:{hasNextPage:true,endCursor:'fixture-cursor'},nodes:[
+   {id:'fixture-thread',path:'src/app.ts',line:1,isResolved:false,isOutdated:true,comments:{pageInfo,nodes:[{author,fullDatabaseId:13,body:'Fixture review thread'}]}},
+   {id:'resolved-thread',path:'src/app.ts',line:2,isResolved:true,comments:{pageInfo,nodes:[{author,body:'Resolved fixture discussion'}]}}
+  ]},
  }));
 } else if(path?.endsWith('/pulls/7') && !args.includes('-X')) {
  if(mode==='initial-read-fails') process.exit(1);
@@ -53,7 +61,7 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
   console.log(query==='.user.login'?'author':query.includes('.state')?'open '+process.env.HEAD_SHA:moved?'new-head':process.env.HEAD_SHA);
   process.exit(0);
  }
- console.log(JSON.stringify({head:{sha:mode==='initial-moved'?'new-head':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:'author'},draft:false}));
+ console.log(JSON.stringify({head:{sha:mode==='initial-moved'?'new-head':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:mode==='app-draft'?'reviewer[bot]':'author'},draft:mode==='app-draft'}));
 } else if(path?.startsWith('repos/') && path.includes('/pulls/7/reviews')) {
  if(args.includes('--input')) { const body=readFileSync(args[args.indexOf('--input')+1],'utf8'); appendFileSync(process.env.RUNNER_TEMP+'/reviews',body); if(mode==='publish-fails') process.exit(1); }
  else console.log('[]');
@@ -124,7 +132,7 @@ if(mode==='stderr-after-verdict') {
   const env={...process.env, PATH:`${bin}:${process.env.PATH}`, TEST_MODE:mode, GITHUB_ACTION_PATH:root,GITHUB_REPOSITORY:"owner/repo",PR_NUMBER:"7", HEAD_SHA:head, CODEX_HOME:state,
     RUNNER_TEMP:temp, GH_CONFIG_DIR:join(dir,"gh"),BOT_LOGIN:"reviewer[bot]", GITHUB_EVENT_PATH:event,ACTIVITY_ID:"delivery",DETAILS_URL:"https://platform.example/reviews/run",DEFAULT_BRANCH:"main",
     CODEX_CONFIG_FILE:config,CODEX_AUTH_FILE:auth,REVIEW_RUN_ID:"job-id",EVENT_NAME:"pull_request",CHECK_ID:"",EYES_REACTION_ID:"",EYES_REACTION_PATH:"",
-    REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:""};
+    REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:"",EVENTS_URL:""};
   return {head,state,temp,env,bin,checkout, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
 }
 
@@ -344,17 +352,23 @@ test("a head that moves during hosted review is superseded without publishing a 
   expect(Bun.file(join(setup.temp,"reviews")).size).toBe(0);
 });
 
-test("hosted review supplies context from target selection and refreshes threads and head before publishing", () => {
+test("hosted review supplies concise current context after subscribing and refreshes threads and head before publishing", () => {
   const setup = fixture("prefetched-context");
-  expect(setup.run().exitCode).toBe(0);
+  expect(setup.run({EVENTS_URL:"https://sse.example/?fixture=1"}).exitCode).toBe(0);
   const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
   expect(prompt).toContain("Choose how to read the diff");
   expect(prompt).toContain("origin/main...HEAD");
   expect(prompt).toContain(setup.head);
   expect(prompt).toMatch(/Diffstat:\n.*src\/app\.ts/);
-  expect(prompt).toContain("PR context captured during target selection");
-  expect(prompt).toContain("fixture-ci");
-  expect(prompt).toContain("Fixture review thread");
+  const context = JSON.parse(prompt.split("\n").at(-1)!);
+  expect(context).toEqual({
+    title:"Context fixture", body:"Fixture PR body",
+    ci:{checks:{SUCCESS:["fixture-ci"],FAILURE:[{name:"fixture-failing-ci",url:"https://failure.example"}]}},
+    comments:{items:[{id:12,author:"author",body:"Fixture discussion"},{id:15,author:"reviewer[bot]",body:"Worth checking: fixture risk"}]},
+    reviews:{items:[{author:"author",state:"CHANGES_REQUESTED"}]},
+    reviewThreads:{items:[{id:"fixture-thread",path:"src/app.ts",line:1,outdated:true,
+      comments:{items:[{id:13,author:"author",body:"Fixture review thread"}]}}],more:true},
+  });
   const calls: string[][] = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
   expect(calls.filter(args => args.some(arg => arg.includes("statusCheckRollup")))).toHaveLength(1);
   const threads = calls.findIndex(args => args.some(arg => arg.includes("resolvedBy")));
@@ -365,15 +379,16 @@ test("hosted review supplies context from target selection and refreshes threads
   expect(published).toBeGreaterThan(head);
 });
 
-test("hosted target resolution falls back to REST and drops stale context", () => {
-  const setup = fixture("context-fallback");
-  writeFileSync(join(setup.temp, "pr-context.json"), JSON.stringify({ number: 7, headRefOid: setup.head, body: "Stale fixture context" }));
-  expect(setup.run().exitCode).toBe(0);
-  expect(existsSync(join(setup.temp, "pr-context.json"))).toBe(false);
-  expect(readFileSync(join(setup.temp, "prompt.txt"), "utf8")).not.toContain("Stale fixture context");
+test.each(["late-connection", "context-fallback", "context-head-moved"])("hosted leaves reads to the agent when context is unavailable (%s)", mode => {
+  const setup = fixture(mode);
+  writeFileSync(join(setup.temp, "sse-response"), "200 text/event-stream\n");
+  expect(setup.run({EVENTS_URL:"https://sse.example/?fixture=1"}).exitCode).toBe(0);
+  expect(readFileSync(join(setup.temp, "prompt.txt"), "utf8")).not.toContain("Current PR context.");
+  const calls = readFileSync(join(setup.temp, "calls"), "utf8");
+  expect(calls.includes("statusCheckRollup")).toBe(mode !== "late-connection");
 });
 
-test("hosted target resolution skips the App's own draft with a GraphQL bot login", () => {
+test("hosted target resolution skips the App's own draft", () => {
   const setup = fixture("app-draft");
   expect(setup.run().exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8"))).toMatchObject({status:"skipped",published:false});
@@ -475,7 +490,7 @@ test("a consumed delivery preserves the existing published check", () => {
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"skipped",checkId:"42"});
   const calls=readFileSync(join(setup.temp,"calls"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
   expect(calls).toHaveLength(2);
-  expect(calls[0].slice(0, 2)).toEqual(["api","graphql"]);
+  expect(calls[0]).toEqual(["api","repos/owner/repo/pulls/7"]);
   expect(calls[1]).toEqual(["api","repos/owner/repo/check-runs/42","--jq",".status"]);
 });
 
@@ -538,8 +553,7 @@ test("initial lookup failures leave supplied published checks untouched", () => 
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"failed",checkId:"42",published:false});
   const calls=readFileSync(join(setup.temp,"calls"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
   expect(calls.length).toBeGreaterThan(0);
-  expect(calls[0].slice(0, 2)).toEqual(["api","graphql"]);
-  expect(calls.slice(1).every(args=>args[0]==="api"&&args[1]==="repos/owner/repo/pulls/7")).toBe(true);
+  expect(calls.every(args=>args[0]==="api"&&args[1]==="repos/owner/repo/pulls/7")).toBe(true);
 });
 
 test("the optional hosted step index points into the combined process log", () => {
