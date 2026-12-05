@@ -9,7 +9,8 @@ const skipStep = Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")).
   .find((step: any) => step.name === "Skip pushes reviewed PRs already cover").run
   .replaceAll("${{ github.repository }}", "owner/repo");
 
-const review = (state: string, commit_id: string, login = "reviewer[bot]", submitted_at = "2026-12-02T00:00:00Z") => ({ state, commit_id, submitted_at, user: { login } });
+const marker = (head: string) => `<!-- code-review:reviewed-head=${head} -->`;
+const review = (state: string, commit_id: string, login = "reviewer[bot]", body = marker(commit_id)) => ({ state, commit_id, body, user: { login } });
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "covered-push-"));
@@ -83,7 +84,7 @@ fi
   const run = (from = base, to = head, extra: Record<string, string> = {}) => Bun.spawnSync(
     ["bash", join(root, "scripts/covered-push.sh"), from, to], { cwd: repo, env: { ...env, ...extra }, timeout: 3000 });
   const action = () => Bun.spawnSync(["bash", "-eo", "pipefail", "-c", skipStep], { cwd: repo, env, timeout: 3000 });
-  return { dir, base, blocker, tip, head, tree, git, write, reviews, run, action };
+  return { dir, repo, env, base, blocker, tip, head, tree, git, write, reviews, run, action };
 }
 
 afterEach(() => { for (const dir of homes.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -217,9 +218,43 @@ test("two merged PRs on one head must agree before their tree reuses a verdict",
   expect(result.stdout.toString()).toBe("");
 });
 
-test("a review older than the pinned publisher cannot vouch for its head", () => {
+test.each(["", "stale marker"])("a newer approval without valid publisher evidence does not revive an older one (%s)", body => {
   const setup = fixture();
-  // GitHub defaulted this review's commit_id to the head at submission, so it may not describe that tree.
-  setup.reviews([[review("APPROVED", setup.tip, "reviewer[bot]", "2026-11-20T00:00:00Z")]]);
+  setup.reviews([[review("APPROVED", setup.tip)], [
+    { ...review("APPROVED", setup.tip, "reviewer[bot]", body ? marker(setup.blocker) : ""), submitted_at: "2026-12-05T00:00:00Z" },
+  ]]);
   expect(setup.run().exitCode).toBe(1);
+});
+
+test("the publisher attests to its checkout even for a bodyless approval, and does not duplicate an attested approval", () => {
+  const setup = fixture();
+  const gh = join(setup.dir, "bin", "gh");
+  writeFileSync(gh, `#!/bin/bash
+case "$2" in
+  repos/owner/repo/pulls/7) printf '%s\\n' "$HEAD_SHA";;
+  repos/owner/repo/pulls/7/reviews\?*) cat "$RUNNER_TEMP/pr-reviews.json";;
+  repos/owner/repo/pulls/7/files\?*) echo '{}';;
+  graphql) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}';;
+  repos/owner/repo/pulls/7/reviews) cp "$4" "$RUNNER_TEMP/submitted-review.json";;
+  *) exit 1;;
+esac
+`);
+  setup.write("review", { conclusion: "success", summary: "", annotations: [], commits: [{ sha: setup.head }] });
+  const publish = () => Bun.spawnSync(["bash", join(root, "scripts/publish-pr.sh")], {
+    cwd: setup.repo,
+    env: { ...setup.env, PR_NUMBER: "7", PR_AUTHOR: "contributor", REVIEW_HOSTED: "false", GITHUB_SERVER_URL: "https://github.com" },
+    timeout: 3000,
+  });
+  setup.write("pr-reviews", [review("APPROVED", setup.head, "reviewer[bot]", "")]);
+  const posted = join(setup.dir, "submitted-review.json");
+  const first = publish();
+  expect(first.stderr.toString()).toBe("");
+  expect(first.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(posted, "utf8"))).toEqual({
+    event: "APPROVE", body: marker(setup.head), commit_id: setup.head,
+  });
+  rmSync(posted);
+  setup.write("pr-reviews", [review("APPROVED", setup.head)]);
+  expect(publish().exitCode).toBe(0);
+  expect(existsSync(posted)).toBe(false);
 });

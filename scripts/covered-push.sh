@@ -23,12 +23,10 @@ while read -r number prhead; do
   # Reviews are chronological. Take the latest App verdict before checking its head and state, so a dismissal
   # or a review of another head cannot revive an older approval. Comments carry no tree verdict.
   conclusion=$(api "pulls/$number/reviews?per_page=100" --paginate --slurp \
-    | jq -r --arg bot "$BOT_LOGIN" --arg head "$prhead" '
+    | jq -r -L "$GITHUB_ACTION_PATH/scripts" --arg bot "$BOT_LOGIN" --arg head "$prhead" '
+      include "summary";
       [.[][] | select(.user.login == $bot and .state != "COMMENTED")] | last
-      | select(.commit_id == $head)
-      # Before the publisher pinned its reviews, GitHub defaulted commit_id to the head at submission, so an
-      # older review can name a head it never read. Only reviews taken after that change vouch for their head.
-      | select((.submitted_at // "") >= "2026-11-30T03:37:31Z")
+      | select(attests_to_head($head))
       | if .state == "APPROVED" then "success" elif .state == "CHANGES_REQUESTED" then "failure" else empty end') || exit 1
   [ -n "$conclusion" ] || continue
   # One commit can be associated with several merged PRs, and their verdicts can disagree; only an agreed
