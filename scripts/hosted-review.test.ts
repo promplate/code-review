@@ -13,8 +13,31 @@ function fixture(mode = "success") {
   for (const path of [checkout, bin, state, temp]) mkdirSync(path);
   const git = (...args: string[]) => Bun.spawnSync(["git", "-C", checkout, "-c", "user.name=test", "-c", "user.email=test@example.com", ...args]);
   git("init", "-q", "-b", "main"); git("commit", "--allow-empty", "-qm", "base");
-  const head = git("rev-parse", "HEAD").stdout.toString().trim(); git("update-ref", "refs/remotes/origin/main", head);
+  const base = git("rev-parse", "HEAD").stdout.toString().trim();
+  git("update-ref", "refs/remotes/origin/main", base);
+  let priorHead = "";
+  if (mode === "prefetched-context" || mode === "slow-diffstat") {
+    mkdirSync(join(checkout, "src")); writeFileSync(join(checkout, "src/app.ts"), "export const value = 1;\n");
+    git("add", "src/app.ts"); git("commit", "-qm", "change");
+  } else if (mode === "empty-diff") {
+    git("commit", "--allow-empty", "-qm", "empty change");
+  } else if (mode === "force-push") {
+    writeFileSync(join(checkout, "old-head-only.txt"), "Only on the replaced head\n");
+    git("add", "."); git("commit", "-qm", "old head");
+    priorHead = git("rev-parse", "HEAD").stdout.toString().trim();
+    git("checkout", "--detach", base);
+    const content = "Lines added by the force push\n".repeat(512);
+    for (let i = 0; i < 75; i++) writeFileSync(join(checkout, `change-${i}.txt`), content);
+    git("add", "."); git("commit", "-qm", "replacement head");
+  } else if (mode === "no-merge-base") {
+    const disconnected = git("commit-tree", "HEAD^{tree}", "-m", "unrelated base").stdout.toString().trim();
+    git("update-ref", "refs/remotes/origin/main", disconnected);
+  }
+  const head = git("rev-parse", "HEAD").stdout.toString().trim();
   const executable = (name: string, contents: string) => { const path = join(bin, name); writeFileSync(path, contents); chmodSync(path, 0o755); };
+  if (mode === "slow-diffstat") executable("git", `#!/bin/sh
+case " $* " in *" --stat "*) exec /bin/sleep 20 ;; esac
+exec '${Bun.which("git")}' "$@"\n`);
   executable("bun", `#!/usr/bin/env bash
 if [ "$1" = add ] || [ "$PWD" = "$RUNNER_TEMP/prices" ]; then exit 0; fi
 if [ -n "$REVIEW_BUN_LOG" ]; then printf '%s\\t%s\\t%s\\n' "$PWD" "$1" "$2" >> "$REVIEW_BUN_LOG"; fi
@@ -22,12 +45,33 @@ exec '${process.execPath}' "$@"
 `);
   executable("tail", "#!/bin/sh\nexit 0\n");
   executable("sleep", "#!/bin/sh\nexit 0\n");
+  executable("curl", "#!/bin/sh\n[ \"$TEST_MODE\" = late-connection ] || printf 'HTTP/2 200\\r\\nContent-Type: text/event-stream\\r\\n\\r\\n'\nexec /bin/sleep 30\n");
   executable("gh", `#!${process.execPath}
 import {appendFileSync, existsSync, readFileSync} from 'node:fs';
 const args=process.argv.slice(2), path=args[1], mode=process.env.TEST_MODE, temp=process.env.RUNNER_TEMP;
 appendFileSync(temp+'/calls', JSON.stringify(args)+'\\n');
 if(args[0]==='pr' && path==='merge' && mode==='merge-fails') process.exit(1);
-if(path?.endsWith('/pulls/7') && !args.includes('-X')) {
+if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
+ if(mode==='context-fallback') process.exit(1);
+ const sha=mode==='context-head-moved'?'new-head':process.env.HEAD_SHA;
+ const pageInfo={hasNextPage:false}, author={__typename:'User',login:'author'};
+ console.log(JSON.stringify({
+  title:'Context fixture',body:'    if ready:\\n        publish()',state:'OPEN',isDraft:false,headRefOid:sha,baseRefName:'main',
+  commits:{nodes:[{commit:{oid:sha,statusCheckRollup:{contexts:{pageInfo,nodes:[
+   {name:'fixture-ci',conclusion:'SUCCESS',detailsUrl:'https://details.example'},
+   {databaseId:10,name:'fixture-own-check',status:'IN_PROGRESS'},
+   {name:'fixture-failing-ci',conclusion:'FAILURE',detailsUrl:'https://failure.example'}
+  ]}}}}]},
+  comments:{nodes:[{author,fullDatabaseId:11,body:'   '},{author,fullDatabaseId:12,body:'Fixture discussion'},
+   {author:{__typename:'Bot',login:'other'},fullDatabaseId:14,body:'Automated chatter'},
+   {author:{__typename:'Bot',login:'reviewer'},fullDatabaseId:15,body:'Worth checking: fixture risk'}]},
+  reviews:{nodes:[{author,state:'APPROVED',body:''},{author,state:'CHANGES_REQUESTED',body:''},{author,state:'APPROVED',body:''}]},
+  reviewThreads:{pageInfo:{hasNextPage:true,endCursor:'fixture-cursor'},nodes:[
+   {id:'fixture-thread',path:'src/app.ts',line:1,isResolved:false,isOutdated:true,comments:{pageInfo,nodes:[{author,fullDatabaseId:13,body:'Fixture review thread'}]}},
+   {id:'resolved-thread',path:'src/app.ts',line:2,isResolved:true,comments:{pageInfo,nodes:[{author,body:'Resolved fixture discussion'}]}}
+  ]},
+ }));
+} else if(path?.endsWith('/pulls/7') && !args.includes('-X')) {
  if(mode==='initial-read-fails') process.exit(1);
  if(args.includes('--jq')) {
   const query=args[args.indexOf('--jq')+1];
@@ -35,7 +79,7 @@ if(path?.endsWith('/pulls/7') && !args.includes('-X')) {
   console.log(query==='.user.login'?'author':query.includes('.state')?'open '+process.env.HEAD_SHA:moved?'new-head':process.env.HEAD_SHA);
   process.exit(0);
  }
- console.log(JSON.stringify({head:{sha:mode==='initial-moved'?'new-head':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:'author'},draft:false}));
+ console.log(JSON.stringify({head:{sha:mode==='initial-moved'?'new-head':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:mode==='app-draft'?'reviewer[bot]':'author'},draft:mode==='app-draft'}));
 } else if(path?.startsWith('repos/') && path.includes('/pulls/7/reviews')) {
  if(args.includes('--input')) { const body=readFileSync(args[args.indexOf('--input')+1],'utf8'); appendFileSync(process.env.RUNNER_TEMP+'/reviews',body); if(mode==='publish-fails') process.exit(1); }
  else console.log('[]');
@@ -65,6 +109,7 @@ else if(args.includes('--input') && args[args.indexOf('--input')+1]==='-') {
   executable("codex", `#!${process.execPath}
 if(process.argv.includes('--version')) {console.log('codex 0.169.0'); process.exit(0);}
 const mode=process.env.TEST_MODE, retry=process.argv.includes('resume');
+await Bun.write(process.env.RUNNER_TEMP+'/prompt.txt',process.argv.at(-1)!);
 if(process.env.REVIEW_TRACE_RELAY_URL||process.env.TEST_TRACE_ENV==='true') await Bun.write(process.env.RUNNER_TEMP+'/trace-env.json', JSON.stringify({
   stockEnabled:process.env.TRACE_TO_LANGFUSE, projectKeyPresent:['LANGFUSE_PUBLIC_KEY','LANGFUSE_SECRET_KEY','LANGFUSE_CODEX_PUBLIC_KEY','LANGFUSE_CODEX_SECRET_KEY'].some(key=>!!process.env[key]),
   relayTokenPresent:!!process.env.REVIEW_TRACE_RELAY_TOKEN
@@ -98,8 +143,8 @@ if(mode==='stderr-after-verdict') {
   const env={...process.env, PATH:`${bin}:${process.env.PATH}`, TEST_MODE:mode, GITHUB_ACTION_PATH:root,GITHUB_REPOSITORY:"owner/repo",PR_NUMBER:"7", HEAD_SHA:head, CODEX_HOME:state,
     RUNNER_TEMP:temp, GH_CONFIG_DIR:join(dir,"gh"),BOT_LOGIN:"reviewer[bot]", GITHUB_EVENT_PATH:event,ACTIVITY_ID:"delivery",DETAILS_URL:"https://platform.example/reviews/run",DEFAULT_BRANCH:"main",
     CODEX_CONFIG_FILE:config,CODEX_AUTH_FILE:auth,REVIEW_RUN_ID:"job-id",EVENT_NAME:"pull_request",CHECK_ID:"",EYES_REACTION_ID:"",EYES_REACTION_PATH:"",
-    REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:""};
-  return {head,state,temp,env,bin,checkout, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
+    REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:"",EVENTS_URL:""};
+  return {base,head,priorHead,state,temp,env,bin,checkout, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
 }
 
 test("hosted relay disables installed content tracing and installs metadata hooks without storing its token in the session", () => {
@@ -305,7 +350,7 @@ exec '${process.execPath}' --config="$RUNNER_TEMP/mock-bun.toml" "$RUNNER_TEMP/d
   expect(calls.filter(call => call[2] === patches)).toEqual([args(patches)]);
   expect(calls.filter(call => call[2] === mux)).toEqual([args(mux), args(mux)]);
   expect(calls.filter(call => call[2] !== patches && call[2] !== mux)).toEqual([
-    ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "-e", ...(entry === "hosted" ? ["-e"] : []), ...launch,
+    ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "-e", ...(entry === "hosted" ? ["-e", "--no-env-file"] : []), ...launch,
   ].map(args));
 });
 
@@ -314,6 +359,82 @@ test("a head that moves during hosted review is superseded without publishing a 
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"superseded",currentHead:"new-head",published:false});
   expect(Bun.file(join(setup.temp,"reviews")).size).toBe(0);
+});
+
+test("hosted review supplies concise current context after subscribing and refreshes threads and head before publishing", () => {
+  const setup = fixture("prefetched-context");
+  // The checkout's developer-local Git settings must not alter the reviewer's diff.
+  writeFileSync(join(setup.checkout, ".env"), "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=diff.orderFile\nGIT_CONFIG_VALUE_0=developer-orderfile\n");
+  expect(setup.run({EVENTS_URL:"https://sse.example/?fixture=1"}).exitCode).toBe(0);
+  const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
+  expect(prompt).toContain("Choose how to read the diff");
+  expect(prompt).toContain(`${setup.base}..${setup.head}`);
+  expect(prompt).toMatch(/Diffstat:\n.*src\/app\.ts/);
+  const context = JSON.parse(prompt.split("\n").at(-1)!);
+  expect(context).toEqual({
+    title:"Context fixture", body:"    if ready:\n        publish()",
+    ci:{checks:{SUCCESS:["fixture-ci"],FAILURE:[{name:"fixture-failing-ci",url:"https://failure.example"}]}},
+    comments:{items:[{id:12,author:"author",body:"Fixture discussion"},{id:15,author:"reviewer[bot]",body:"Worth checking: fixture risk"}]},
+    reviews:{items:[{author:"author",state:"CHANGES_REQUESTED"},{author:"author",state:"APPROVED"}]},
+    reviewThreads:{items:[{id:"fixture-thread",path:"src/app.ts",line:1,outdated:true,
+      comments:{items:[{id:13,author:"author",body:"Fixture review thread"}]}}],more:true},
+  });
+  const calls: string[][] = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  expect(calls.filter(args => args.some(arg => arg.includes("statusCheckRollup")))).toHaveLength(1);
+  const threads = calls.findIndex(args => args.some(arg => arg.includes("resolvedBy")));
+  const head = calls.findLastIndex(args => args.includes(".head.sha"));
+  const published = calls.findIndex(args => args.includes("repos/owner/repo/pulls/7/reviews") && args.includes("--input"));
+  expect(threads).toBeGreaterThan(0);
+  expect(head).toBeGreaterThan(threads);
+  expect(published).toBeGreaterThan(head);
+});
+
+test("comment-triggered review distinguishes an empty PR diff from a missing summary", () => {
+  const setup = fixture("empty-diff");
+  expect(setup.head).not.toBe(setup.base);
+  expect(setup.run({EVENT_NAME:"issue_comment"}).exitCode).toBe(0);
+  const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
+  expect(prompt).toContain(`No file changes in \`${setup.base}..${setup.head}\``);
+  expect(prompt).not.toContain("Diffstat:");
+});
+
+test("a large force push keeps the pinned PR range and at most thirty file rows", () => {
+  const setup = fixture("force-push");
+  expect(setup.run({BEFORE:setup.priorHead}).exitCode).toBe(0);
+  const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
+  expect(prompt).toContain(`${setup.base}..${setup.head}`);
+  expect(prompt).not.toContain(setup.priorHead);
+  expect(prompt).not.toContain("old-head-only.txt");
+  expect(prompt.match(/^ change-\d+\.txt\s+\|/gm)).toHaveLength(30);
+  expect(prompt).toContain("75 files changed, 38400 insertions(+)");
+});
+
+test.each([
+  ["no-merge-base", "no usable merge base with origin/main"],
+  ["slow-diffstat", "The diffstat is unavailable"],
+])("review can proceed without a local diffstat (%s)", (mode, guidance) => {
+  const setup = fixture(mode);
+  expect(setup.run().exitCode).toBe(0);
+  const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
+  expect(prompt).toContain(guidance);
+  expect(prompt).not.toContain("No file changes");
+  expect(prompt).not.toContain("Diffstat:");
+});
+
+test.each(["late-connection", "context-fallback", "context-head-moved"])("hosted leaves reads to the agent when context is unavailable (%s)", mode => {
+  const setup = fixture(mode);
+  writeFileSync(join(setup.temp, "sse-response"), "200 text/event-stream\n");
+  expect(setup.run({EVENTS_URL:"https://sse.example/?fixture=1"}).exitCode).toBe(0);
+  expect(readFileSync(join(setup.temp, "prompt.txt"), "utf8")).not.toContain("Current PR context.");
+  const calls = readFileSync(join(setup.temp, "calls"), "utf8");
+  expect(calls.includes("statusCheckRollup")).toBe(mode !== "late-connection");
+});
+
+test("hosted target resolution skips the App's own draft", () => {
+  const setup = fixture("app-draft");
+  expect(setup.run().exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8"))).toMatchObject({status:"skipped",published:false});
+  expect(existsSync(join(setup.temp, "prompt.txt"))).toBe(false);
 });
 
 test.each(["stale-verdict", "moved-on-retry", "moved-on-retry-error"])("hosted %s supersedes an invalid verdict without posting a diagnostic", mode => {
