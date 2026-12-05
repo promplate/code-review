@@ -1971,8 +1971,8 @@ test("the gh MCP server prefers an installed gh-mcp and falls back to uvx", () =
   const configured = Bun.spawnSync(["bash", "-ec", region], { env: { ...env, CODEX_CONFIG: 'model = "m"\n', GITHUB_ACTION_PATH: root } });
   expect(configured.exitCode).toBe(0);
   const gh = (Bun.TOML.parse(readFileSync(join(env.CODEX_HOME, "config.toml"), "utf8")) as any).mcp_servers.gh;
-  // A real gh-mcp earlier on the host's PATH must not decide what this test observes.
-  const launch = () => Bun.spawnSync([Bun.which("bash")!, ...gh.args], { env: { ...env, PATH: `${dir}:/usr/bin:/bin` } });
+  // Only the fixture's executables should participate in the launcher's PATH lookup.
+  const launch = () => Bun.spawnSync([Bun.which(gh.command)!, ...gh.args], { env: { ...env, PATH: dir } });
   executable(dir, "gh-mcp", "#!/bin/sh\nprintf 'installed\\n'\n");
   executable(dir, "uvx", "#!/bin/sh\nprintf 'uvx\\n'\n");
   expect(launch().stdout.toString()).toBe("installed\n");
