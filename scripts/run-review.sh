@@ -170,26 +170,28 @@ fi
 # A commit without a conclusion, or without the one being reviewed, would fail the publish step instead of this one.
 # A failure that names nothing is unreadable on the pull request, so it is asked again like a missing verdict.
 # The review's own verdict and the head's check run are what readers see; an older commit that introduced a defect keeps its failure.
-verdict() { jq -e '.summary and (.commits | type == "array" and length > 0) and all(.commits[]; .conclusion == "success" or .conclusion == "failure") and any(.commits[]; .sha == env.HEAD_SHA)
-  and (if .conclusion == "failure" or any(.commits[]; .sha == env.HEAD_SHA and .conclusion == "failure") then (.summary | test("\\S")) or any(.annotations[]; .level == "failure") else true end)' "$RUNNER_TEMP/review.json" > /dev/null 2>&1; }
+verdict_problem() {
+  jq -sr -f "$GITHUB_ACTION_PATH/scripts/review-verdict.jq" "$RUNNER_TEMP/review.json" 2>/dev/null ||
+    printf '%s\n' 'Return a complete JSON review object.'
+}
 # A hosted run can see the new head through live activity while its check still belongs to the scheduled head.
 supersede_stale_hosted_check() {
   [ "$REVIEW_HOSTED" != true ] || bash "$GITHUB_ACTION_PATH/scripts/publish-check.sh" --superseded-only
 }
-if [ "$AGENT" != true ] && ! verdict && [ -s "$CODEX_HOME/last-thread-id" ]; then
+if [ "$AGENT" != true ] && [ -s "$CODEX_HOME/last-thread-id" ] && problem=$(verdict_problem) && [ -n "$problem" ]; then
   supersede_stale_hosted_check
   if [ ! -s "$RUNNER_TEMP/superseded" ]; then
     # A capacity error leaves the thread intact but clears on its own schedule; one pause is cheaper than a failed review.
     if grep -Eq 'capacity|overloaded|too many requests' "$RUNNER_TEMP/codex.jsonl"; then
       sleep 30 | bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs"
     fi
-    echo "::warning::Codex ended without a verdict; asking for the review object once."
+    echo "::warning::Review verdict rejected: $problem Asking once more."
     retry_baseline=$(codex_patches --baseline "$(cat "$CODEX_HOME/last-thread-id")")
     ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
       --output-schema "$GITHUB_ACTION_PATH/review-schema.json" \
       --output-last-message "$RUNNER_TEMP/review.json" \
       "$(cat "$CODEX_HOME/last-thread-id")" \
-      "Reply with the full review JSON for $SUBJECT now, running no further commands, with every field named as in $GITHUB_ACTION_PATH/review-schema.json. Include a commits entry for $HEAD_SHA — the commit this run publishes for. Put whatever remains unknown into the summary and judge on what you verified." \
+      "Reply with the full review JSON for $SUBJECT now, running no further commands, with every field named as in $GITHUB_ACTION_PATH/review-schema.json. Validation: $problem Include a commits entry for $HEAD_SHA — the commit this run publishes for. Put whatever remains unknown into the summary and judge on what you verified." \
       < /dev/null 2>&1 | tee -a "$RUNNER_TEMP/codex.jsonl" | log "$retry_baseline" || {
         retry_status=$?
         supersede_stale_hosted_check
@@ -267,12 +269,12 @@ echo "**$MODEL_NAME usage** — $detail" >> "$GITHUB_STEP_SUMMARY"
 mkdir -p "$CODEX_HOME/sessions"
 [ ! -s "$RUNNER_TEMP/forked-prs" ] || cat "$RUNNER_TEMP/forked-prs" >> "$CODEX_HOME/sessions/.github-pending-drafts"
 # Failing here leaves a red check the author cannot read, so the response that failed is posted where they do read.
-if [ "$AGENT" != true ] && [ ! -s "$RUNNER_TEMP/superseded" ] && ! verdict; then
+if [ "$AGENT" != true ] && [ ! -s "$RUNNER_TEMP/superseded" ] && problem=$(verdict_problem) && [ -n "$problem" ]; then
   supersede_stale_hosted_check
   [ ! -s "$RUNNER_TEMP/superseded" ] || exit 0
   # Branch instructions leave the commit to the reviewer; this diagnostic belongs to the reviewed head.
-  [ ! -s "$RUNNER_TEMP/review.json" ] || printf 'This review ended without a usable verdict. The reviewer returned:\n\n```json\n%s\n```\n' \
-    "$(head -c 2000 "$RUNNER_TEMP/review.json")" | ${COMMENT//<sha>/$HEAD_SHA} || true
-  echo "::error::Codex returned no verdict: $(head -c 300 "$RUNNER_TEMP/review.json" 2>/dev/null)"
+  [ ! -s "$RUNNER_TEMP/review.json" ] || printf 'This review ended without a usable verdict. %s\n\nThe reviewer returned:\n\n```json\n%s\n```\n' \
+    "$problem" "$(head -c 2000 "$RUNNER_TEMP/review.json")" | ${COMMENT//<sha>/$HEAD_SHA} || true
+  echo "::error::Review verdict rejected: $problem"
   exit 1
 fi

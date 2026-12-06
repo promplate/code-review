@@ -1290,3 +1290,44 @@ exit 23
   expect(existsSync(join(setup.dir, "clean-at-start"))).toBe(true);
   expect(readFileSync(join(setup.dir, "sessions", ".github-published-head"), "utf8")).toBe("recorded head");
 });
+
+test("verdict retry requests the rejected field and keeps the head's separate conclusion", () => {
+  const failure = { conclusion: "failure", summary: "", commits: [{ sha: "head", conclusion: "success" }],
+    annotations: [{ path: "src/main.rs", line: 1, level: "warning", message: "Fixture warning" }] };
+  const explained = { ...failure, summary: "The response drops a terminal event." };
+  for (const [first, second, diagnostic, exitCode] of [
+    [failure, explained, "A failure needs a nonblank summary", 0],
+    [{ ...explained, commits: [{ sha: "other", conclusion: "success" }] }, explained, "Include the exact reviewed head SHA", 0],
+    [failure, failure, "A failure needs a nonblank summary", 1],
+    [{ ...failure, annotations: [{ ...failure.annotations[0], level: "failure" }] }, null, "", 0],
+  ] as const) {
+    const setup = fixture();
+    writeFileSync(join(setup.dir, "first.json"), JSON.stringify(first));
+    writeFileSync(join(setup.dir, "second.json"), JSON.stringify(second));
+    executable(setup.dir, "bun", "#!/bin/sh\nexit 0\n");
+    executable(setup.dir, "gh", "#!/bin/sh\ncat >/dev/null\n");
+    executable(setup.dir, "codex", `#!/bin/sh
+if [ "$2" = "-C" ]; then
+  for last; do :; done
+  printf '%s\\n' "$last" >> "$RUNNER_TEMP/retries"
+  cp "$RUNNER_TEMP/second.json" "$RUNNER_TEMP/review.json"
+else
+  cp "$RUNNER_TEMP/first.json" "$RUNNER_TEMP/review.json"
+fi
+printf '%s\\n' '{"type":"thread.started","thread_id":"test-thread"}'
+`);
+    const result = run("Run codex review", setup, {
+      AGENT: "false", BASE: "main", CODEX_BIN: join(setup.dir, "codex"), CODEX_RUNTIME: "", GITHUB_STEP_SUMMARY: join(setup.dir, "summary"),
+    });
+    expect(result.exitCode).toBe(exitCode);
+    const retry = join(setup.dir, "retries");
+    if (second === null) {
+      expect(existsSync(retry)).toBe(false);
+    } else {
+      expect(readFileSync(retry, "utf8").trim().split("\n")).toHaveLength(1);
+      expect(readFileSync(retry, "utf8")).toContain(diagnostic);
+      expect(result.stdout.toString()).toContain(diagnostic);
+      expect(JSON.parse(readFileSync(join(setup.dir, "review.json"), "utf8"))).toEqual(second);
+    }
+  }
+});
