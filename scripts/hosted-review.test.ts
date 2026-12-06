@@ -63,7 +63,7 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
    {name:'fixture-failing-ci',conclusion:'FAILURE',detailsUrl:'https://failure.example'}
   ]}}}}]},
   comments:{nodes:[{author,fullDatabaseId:11,body:'   '},{author,fullDatabaseId:12,body:'Fixture discussion'},
-   {author:{__typename:'Bot',login:'other'},fullDatabaseId:14,body:'Automated chatter'},
+   {author:{__typename:'Bot',login:'other'},fullDatabaseId:14,body:'External bot: null input bypasses validation'},
    {author:{__typename:'Bot',login:'reviewer'},fullDatabaseId:15,body:'Worth checking: fixture risk'}]},
   reviews:{nodes:[{author,state:'APPROVED',body:''},{author,state:'CHANGES_REQUESTED',body:''},{author,state:'APPROVED',body:''}]},
   reviewThreads:{pageInfo:{hasNextPage:true,endCursor:'fixture-cursor'},nodes:[
@@ -383,7 +383,7 @@ test("hosted review supplies concise current context after subscribing and refre
   expect(context).toEqual({
     title:"Context fixture", body:"    if ready:\n        publish()",
     ci:{checks:{SUCCESS:["fixture-ci"],FAILURE:[{name:"fixture-failing-ci",url:"https://failure.example"}]}},
-    comments:{items:[{id:12,author:"author",body:"Fixture discussion"},{id:15,author:"reviewer[bot]",body:"Worth checking: fixture risk"}]},
+    comments:{items:[{id:12,author:"author",body:"Fixture discussion"},{id:14,author:"other[bot]",body:"External bot: null input bypasses validation"},{id:15,author:"reviewer[bot]",body:"Worth checking: fixture risk"}]},
     reviews:{items:[{author:"author",state:"CHANGES_REQUESTED"},{author:"author",state:"APPROVED"}]},
     reviewThreads:{items:[{id:"fixture-thread",path:"src/app.ts",line:1,outdated:true,
       comments:{items:[{id:13,author:"author",body:"Fixture review thread"}]}}],more:true},

@@ -47,7 +47,7 @@ gh api graphql -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$PR_NUMBER"
   select(.headRefOid == $head and .baseRefName == $base) |
   {title, body: (.body | clip(2000)), state: (select(.state != "OPEN").state // null), draft: (if .isDraft then true else null end),
     ci: (first(.commits.nodes[].commit | select(.oid == $head) | ci) // null),
-    comments: (.comments | page([.nodes[] | select(.author.__typename != "Bot" or author == env.BOT_LOGIN) | message | select(.body)]; .pageInfo.hasPreviousPage)),
+    comments: (.comments | page([.nodes[] | message | select(.body)]; .pageInfo.hasPreviousPage)),
     reviews: (.reviews | page(reviews; .pageInfo.hasPreviousPage)),
     reviewThreads: (.reviewThreads | page([.nodes[] | select(.isResolved == false) |
       {id, path, line, outdated: (if .isOutdated then true else null end),
