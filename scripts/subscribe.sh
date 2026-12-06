@@ -35,23 +35,12 @@ while true; do
   # The broker pings every 15 seconds; a silent minute means the stream is dead even if TCP is still open, including while waiting for headers.
   curl -ifsSN --suppress-connect-headers --connect-timeout 30 --speed-limit 1 --speed-time 60 "$EVENTS_URL&pr=${PR_NUMBER:-}&sha=$HEAD_SHA&run=$GITHUB_RUN_ID" > "$pipe_dir/stream" 2>>"$RUNNER_TEMP/sse.err" &
   curl_pid=$!
-  curl_status=0 parser_status=0 first_status=0 finished=
-  wait -n -p finished "$curl_pid" "$parser_pid" || first_status=$?
-  if [ "${finished:-}" = "$parser_pid" ]; then
-    parser_status=$first_status; parser_pid=
-    # Invalid headers or a failed writer must stop even a response body that never ends.
-    if [ "$parser_status" != 0 ] || [ "$(cat "$pipe_dir/response")" != '200 text/event-stream' ]; then kill "$curl_pid" 2>/dev/null || true; fi
-    wait "$curl_pid" || curl_status=$?; curl_pid=
-  elif [ "${finished:-}" = "$curl_pid" ]; then
-    curl_status=$first_status; curl_pid=
-    wait "$parser_pid" || parser_status=$?; parser_pid=
-  else
-    # Both children can exit before wait -n observes a running job.
-    wait "$curl_pid" || curl_status=$?; curl_pid=
-    wait "$parser_pid" || parser_status=$?; parser_pid=
-  fi
-  [ "$parser_status" = 0 ] || exit "$parser_status"
+  # curl closing the FIFO wakes the parser at EOF. If the parser exits first, it can stop a response that never ends.
+  parser_status=0; wait "$parser_pid" || parser_status=$?; parser_pid=
   response=$(cat "$pipe_dir/response")
+  if [ "$parser_status" != 0 ] || [ "$response" != '200 text/event-stream' ]; then kill "$curl_pid" 2>/dev/null || true; fi
+  curl_status=0; wait "$curl_pid" || curl_status=$?; curl_pid=
+  [ "$parser_status" = 0 ] || exit "$parser_status"
   if [ "$response" != '200 text/event-stream' ]; then
     printf 'Expected HTTP 200 text/event-stream, received %s (curl %s).\n' "${response:-no response}" "$curl_status" >> "$RUNNER_TEMP/sse.err"
     curl_status=invalid_response

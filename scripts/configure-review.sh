@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Source this file to keep the selected executable and runtime in the calling shell.
-[ "$AGENT" = true ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH \
-  -f "output[title]=Setting up Codex…" -f "output[summary]=Installing Codex and the review hooks." </dev/null > /dev/null
+[ "$AGENT" = true ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH \
+  -f "output[title]=Review in progress…" -f "output[summary]=Open the run log to follow the review." </dev/null > /dev/null
 # The checkout keeps no credentials, so git fetches with the refreshed token as well; the empty helper skips credentials the runner's own helpers hold.
 # Reused checkouts already have both helpers; a plain set refuses to overwrite multiple values.
 git config --replace-all credential.https://github.com.helper ""
@@ -36,13 +36,8 @@ printf '%s\n' "$CODEX_CONFIG" > "$CODEX_HOME/config.toml"
 [ -z "$CATALOG" ] || printf '%s' "$CATALOG" > "$CODEX_HOME/models.json"
 [ -n "$CODEX_AUTH" ] || [ -z "$CODEX_AUTH_FILE" ] || CODEX_AUTH=$(cat "$CODEX_AUTH_FILE")
 [ -z "$CODEX_AUTH" ] || printf '%s' "$CODEX_AUTH" > "$CODEX_HOME/auth.json"
-# A PostToolUse hook delivers the round's activity once its tools finish, before the model writes the next message; blocking Stop alone would only deliver it after the verdict. It must run synchronously: an async hook's context is drained after the turn and can be dropped when the session ends. The check-run label keeps its own entry so a slow PATCH cannot delay delivery.
+# PostToolUse delivers new context before the model continues. Async hook output can be dropped when the turn ends.
 cat >> "$CODEX_HOME/config.toml" <<EOF
-[[hooks.PreToolUse]]
-matcher = ".*"
-[[hooks.PreToolUse.hooks]]
-type = "command"
-command = "bash $GITHUB_ACTION_PATH/scripts/review-hook.sh"
 [[hooks.PostToolUse]]
 matcher = ".*"
 [[hooks.PostToolUse.hooks]]
@@ -66,9 +61,10 @@ EOF
     await Bun.write(path, text);
   }
   if (Bun.TOML.parse(text).mcp_servers?.gh) process.exit(0);
-  // uvx resolves gh-mcp where it runs, so the job installs nothing; required keeps the first tool catalog from missing it, since optional servers only get a moment.
+  const gh = Bun.which("gh-mcp");
+  const server = gh ? `command = ${JSON.stringify(gh)}` : `command = "uvx"\nargs = ["gh-mcp"]`;
   // Forward the uv directories to keep downloads inside the job. Codex already forwards PATH by default.
-  const config = text + "\n[mcp_servers.gh]\ncommand = \"uvx\"\nargs = [\"gh-mcp\"]\nrequired = true\nstartup_timeout_sec = 30\n" +
+  const config = text + `\n[mcp_servers.gh]\n${server}\nrequired = true\nstartup_timeout_sec = 30\n` +
     "env_vars = [\"GH_CONFIG_DIR\", \"UV_CACHE_DIR\", \"UV_TOOL_DIR\", \"UV_PYTHON_INSTALL_DIR\"]\n";
   try { Bun.TOML.parse(config); }
   catch { console.log("::warning::The supplied config writes mcp_servers inline, so gh-mcp stays out of this run."); process.exit(0); }

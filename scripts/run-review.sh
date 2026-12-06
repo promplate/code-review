@@ -10,13 +10,11 @@ if [ -n "${REVIEW_TRACE_RELAY_URL:-}" ]; then
 fi
 # Self-hosted runners can retain temp files from an earlier job. Neither its verdict
 # nor its supersession marker can authorize publishing (or skipping) this review.
-rm -f -- "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/last-message.md"
+rm -f -- "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/published-head" "$RUNNER_TEMP/last-message.md"
 # Prices come from https://github.com/pydantic/genai-prices; installing it while Codex reviews keeps it off the critical path.
 # Start it in this step so the shell that reports usage can wait for its own child.
 (mkdir -p "$RUNNER_TEMP/prices" && cd "$RUNNER_TEMP/prices" && bun add --silent @pydantic/genai-prices > install.log 2>&1) &
 PRICE_PID=$!
-[ "$AGENT" = true ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH \
-  -f "output[title]=Reviewing…" -f "output[summary]=Codex is reading the diff." </dev/null > /dev/null
 jq -n --arg sha "$HEAD_SHA" --arg id "$CHECK_ID" '{sha: $sha, id: $id}' >> "$CODEX_HOME/check-runs.jsonl"
 # Seed the hook receipts from the restored session before processing new activity.
 if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[]' "$CODEX_HOME/sessions/.github-deliveries.json" > "$RUNNER_TEMP/injected-deliveries.log"; else : > "$RUNNER_TEMP/injected-deliveries.log"; fi
@@ -78,17 +76,21 @@ if [ "$AGENT" = true ]; then
   CONTINUE=$(printf 'New GitHub activity on %s:\n%s\nContinue what you were doing in a fresh checkout at HEAD_SHA=%s (base=%s, action path=%s, runtime=%s). The trigger was %s from %s (%s). This run context supersedes older head, paths and trigger metadata; do not rely on earlier filesystem state or artifacts. Re-read the issue if the discussion moved on, finish the response, and reply there.' \
     "$SUBJECT" "$delivery" "$HEAD_SHA" "$BASE" "$GITHUB_ACTION_PATH" "$RUNTIME_INFO" "$GITHUB_EVENT_NAME" "$TRIGGER_SENDER" "$TRIGGER_TYPE")
 fi
+GITHUB_READ_EXAMPLES="GraphQL examples in $GITHUB_ACTION_PATH/scripts/github-graphql.md."
 fresh() {
   ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \
-    "$OPEN"
+    "$OPEN $GITHUB_READ_EXAMPLES"
 }
 codex_patches() { "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/codex-patches.mjs" "$@"; }
-log() { codex_patches "${1:-}" | jq --unbuffered -rR --arg stop "$(openssl rand -hex 16)" -f "$GITHUB_ACTION_PATH/scripts/codex-log.jq"; }
+# One process owns stdout: the activity worker renders into a file and this multiplexer prints it between records.
+# Tool progress goes to this log because a delayed Check PATCH could overwrite the verdict.
+log() { codex_patches "${1:-}" | jq --unbuffered -c --arg stop "$(openssl rand -hex 16)" -f "$GITHUB_ACTION_PATH/scripts/codex-log.jq" | bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs"; }
 # Hook deliveries never reach the exec stream, so the hook writes them aside and this tail shows them as they land.
-# This writer escapes command syntax instead of stopping commands, since the tool log above holds the runner's one suppression token.
+# The worker frames each formatted record for the same writer as the tool log, including while Codex is quiet.
 : > "$RUNNER_TEMP/injected.log"
-rm -f "$RUNNER_TEMP/injected.done"
-REVIEW_ACTIONS_TOKEN="${REVIEW_ACTIONS_TOKEN:-}" bash "$GITHUB_ACTION_PATH/scripts/injected-log.sh" "$RUNNER_TEMP/injected.log" &
+: > "$RUNNER_TEMP/injected.rendered"
+rm -f "$RUNNER_TEMP/injected.done" "$RUNNER_TEMP/injected.offset"
+LOG_RENDERED="$RUNNER_TEMP/injected.rendered" REVIEW_ACTIONS_TOKEN="${REVIEW_ACTIONS_TOKEN:-}" bash "$GITHUB_ACTION_PATH/scripts/injected-log.sh" "$RUNNER_TEMP/injected.log" &
 INJECTED_TAIL=$!
 # Only the background log worker needs the GitHub Actions lookup credential.
 unset REVIEW_ACTIONS_TOKEN
@@ -98,6 +100,8 @@ finish_injected() {
     kill "$INJECTED_TAIL" 2>/dev/null || true
   fi
   wait "$INJECTED_TAIL" 2>/dev/null || true
+  # The worker can finish after the tool stream; print what it rendered in the meantime.
+  bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs" --drain </dev/null || true
   # The hosted parent flushes during cleanup. Actions runs this script directly.
   if [ "${REVIEW_HOSTED:-}" != true ] && [ -n "${REVIEW_TRACE_RELAY_URL:-}" ]; then
     "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/review-trace.mjs" --flush || true
@@ -120,16 +124,19 @@ if [ -n "$FORK_KEY" ]; then
   cp -R "$fork/sessions" "$fork/last-thread-id" "$CODEX_HOME/"
   # The conversation transfers, but events filtered for the source PR were never consumed for this one.
   rm -f "$CODEX_HOME/sessions/.github-deliveries.json" "$CODEX_HOME/sessions/.github-published-head"
-  ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec fork --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
+  # Codex starts stdio MCP servers in the resumed thread's recorded working directory. On another
+  # runner that path does not exist, and a required server then fails with ENOENT before the first
+  # turn, so pin every resumed thread to this checkout.
+  ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" fork --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
     --output-schema "$GITHUB_ACTION_PATH/review-schema.json" \
     --output-last-message "$RUNNER_TEMP/review.json" \
     "$(cat "$CODEX_HOME/last-thread-id")" \
     "You opened PR #$PR_NUMBER to keep that fix out of the change you were reviewing; now review it as its own PR. The workspace is a fresh checkout of its head; do not rely on earlier filesystem state or artifacts. \
-     Run \`git diff $RANGE\`, inspect the changed files, and output the JSON review for PR #$PR_NUMBER. $INSTRUCTIONS"
+     Run \`git diff $RANGE\`, inspect the changed files, and output the JSON review for PR #$PR_NUMBER. $INSTRUCTIONS $GITHUB_READ_EXAMPLES"
 elif [ -s "$CODEX_HOME/last-thread-id" ]; then
-  ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \
+  ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \
     "$(cat "$CODEX_HOME/last-thread-id")" \
-    "$CONTINUE"
+    "$CONTINUE $GITHUB_READ_EXAMPLES"
 else
   fresh
 fi
@@ -150,10 +157,10 @@ if grep -Eq '^(Error: .*|.*"type":"(error|turn\.failed)".*)(unsupported_persiste
   fresh < /dev/null 2>&1 | tee "$RUNNER_TEMP/codex.jsonl" | log && ran=1
 fi
 # A turn that fails after the review is complete, such as when the provider is at capacity for the next turn, still leaves the verdict it produced.
-[ "$AGENT" = true ] || [ "$ran" = 1 ] || jq -Rrs '[split("\n")[] | fromjson? // empty | select(.type == "item.completed" and .item.type == "agent_message") | .item.text] | last // empty' \
+[ "$AGENT" = true ] || [ "$ran" = 1 ] || jq -Rrs '[split("\n")[] | fromjson? | objects | select(.type == "item.completed" and .item.type == "agent_message") | .item.text] | last // empty' \
   < "$RUNNER_TEMP/codex.jsonl" > "$RUNNER_TEMP/review.json"
 # Recorded before the verdict check, so a fresh review can resume the thread it just started.
-jq -Rrs '[split("\n")[] | fromjson? // empty | select(.type == "thread.started")] | first | .thread_id // empty' \
+jq -Rrs '[split("\n")[] | fromjson? | objects | select(.type == "thread.started")] | first | .thread_id // empty' \
   < "$RUNNER_TEMP/codex.jsonl" > "$CODEX_HOME/last-thread-id"
 # A successfully resumed thread remembers the policy and pre-run compaction count in its next snapshot.
 if [ "$ran" = 1 ] && [ -s "$CODEX_HOME/last-thread-id" ]; then
@@ -173,15 +180,17 @@ if [ "$AGENT" != true ] && ! verdict && [ -s "$CODEX_HOME/last-thread-id" ]; the
   supersede_stale_hosted_check
   if [ ! -s "$RUNNER_TEMP/superseded" ]; then
     # A capacity error leaves the thread intact but clears on its own schedule; one pause is cheaper than a failed review.
-    if grep -Eq 'capacity|overloaded|too many requests' "$RUNNER_TEMP/codex.jsonl"; then sleep 30; fi
+    if grep -Eq 'capacity|overloaded|too many requests' "$RUNNER_TEMP/codex.jsonl"; then
+      sleep 30 | bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs"
+    fi
     echo "::warning::Codex ended without a verdict; asking for the review object once."
-    baseline=$(codex_patches --baseline "$(cat "$CODEX_HOME/last-thread-id")")
-    ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
+    retry_baseline=$(codex_patches --baseline "$(cat "$CODEX_HOME/last-thread-id")")
+    ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
       --output-schema "$GITHUB_ACTION_PATH/review-schema.json" \
       --output-last-message "$RUNNER_TEMP/review.json" \
       "$(cat "$CODEX_HOME/last-thread-id")" \
       "Reply with the full review JSON for $SUBJECT now, running no further commands, with every field named as in $GITHUB_ACTION_PATH/review-schema.json. Include a commits entry for $HEAD_SHA — the commit this run publishes for. Put whatever remains unknown into the summary and judge on what you verified." \
-      < /dev/null 2>&1 | tee -a "$RUNNER_TEMP/codex.jsonl" | log "$baseline" || {
+      < /dev/null 2>&1 | tee -a "$RUNNER_TEMP/codex.jsonl" | log "$retry_baseline" || {
         retry_status=$?
         supersede_stale_hosted_check
         [ -s "$RUNNER_TEMP/superseded" ] || exit "$retry_status"
@@ -190,14 +199,44 @@ if [ "$AGENT" != true ] && ! verdict && [ -s "$CODEX_HOME/last-thread-id" ]; the
 fi
 # Tokens spent on this run, summed over every turn the hooks and the extra ask started.
 # The line and the turns the price reads come from one pass, so the price judges the same turns the counts describe.
-{ read -r usage; read -r turns; } < <(jq -Rrs '
+# The exec stream names the review thread even when another rollout was written later.
+thread=$(cat "$CODEX_HOME/last-thread-id")
+rollouts=("$CODEX_HOME"/sessions/*/*/*/rollout-*-"$thread".jsonl)
+stats=null
+if [ -n "$thread" ] && [ "${#rollouts[@]}" -eq 1 ] && [ -f "${rollouts[0]}" ]; then
+  # A resumed rollout keeps earlier runs. Use the pre-review cursor, including after a second verdict request.
+  offset=$(jq -nr --arg thread "$thread" --argjson baseline "${baseline:-null}" 'if $baseline.thread == $thread then $baseline.offset // -1 else 0 end')
+  if [ "$offset" -ge 0 ]; then
+    stats=$(tail -c "+$((offset + 1))" "${rollouts[0]}" | jq -Rn --arg thread "$thread" '
+      reduce (inputs | fromjson? | objects) as $r ({calls: 0, compactions: 0};
+        if $r.type == "session_meta" and $r.payload.id == $thread then .inherited = ($r.payload.forked_from_id != null)
+        elif $r.type == "event_msg" and $r.payload.type == "thread_settings_applied" and $r.payload.thread_id == $thread then .inherited = false
+        elif .inherited then .
+        elif $r.type == "compacted" then .compactions += 1
+        # One token_usage_record per model response; token_count also fires after compactions and rate-limit
+        # updates with a zeroed usage, so it can only supply the window, never a call or its context.
+        elif $r.type == "token_usage_record" and (($r.payload.response_id) as $id | ((.seen // []) | index($id)) == null) then
+          .seen = ((.seen // []) + [$r.payload.response_id])
+          | .calls += 1 | .end = ($r.payload.usage.input_tokens // 0) | .start //= .end
+        elif $r.type == "event_msg" and $r.payload.type == "token_count" and $r.payload.info.model_context_window != null then
+          .window = $r.payload.info.model_context_window
+        else . end)
+      | if .calls > 0 then del(.seen) else null end') || stats=null
+  fi
+fi
+{ read -r usage; read -r turns; } < <(jq -Rrs --argjson stats "${stats:-null}" '
   def h: if . >= 1000000 then "\(. / 100000 | round / 10)M" elif . >= 1000 then "\(. / 100 | round / 10)k" else "\(.)" end;
-  [split("\n")[] | fromjson? // empty | select(.type == "turn.completed") | .usage] as $turns
+  [split("\n")[] | fromjson? | objects | select(.type == "turn.completed") | .usage] as $turns
   | ($turns | map(.input_tokens) | add // 0) as $input
   | ($turns | map(.cached_input_tokens) | add // 0) as $cached
   | ($turns | map(.output_tokens) | add // 0) as $output
   | ($turns | map(.reasoning_output_tokens) | add // 0) as $reasoning
-  | ("\($turns | length) turns · \($input | h) input, \(if $input > 0 then $cached * 1000 / $input | round / 10 else 0 end)% cached · \($output | h) output, \(if $output > 0 then $reasoning * 1000 / $output | round / 10 else 0 end)% reasoning",
+  | (if $stats == null then "\($turns | length) turns" else
+      "\($stats.calls) \(if $stats.calls == 1 then "call" else "calls" end) · context \($stats.start | h)→\($stats.end | h)"
+      + (if $stats.window then " of \($stats.window | h)" else "" end)
+      + (if $stats.compactions == 1 then " · 1 compaction" elif $stats.compactions > 1 then " · \($stats.compactions) compactions" else "" end)
+    end) as $head
+  | ("\($head) · \($input | h) input, \(if $input > 0 then $cached * 1000 / $input | round / 10 else 0 end)% cached · \($output | h) output, \(if $output > 0 then $reasoning * 1000 / $output | round / 10 else 0 end)% reasoning",
      ($turns | map({input_tokens, cache_read_tokens: .cached_input_tokens, output_tokens}) | tojson))' < "$RUNNER_TEMP/codex.jsonl")
 # Each turn is priced on its own: a size tier applies per request, so summing first would charge every token at the tier the total reached.
 # The provider is whatever the config points at, and a model the table does not know has no price at all.

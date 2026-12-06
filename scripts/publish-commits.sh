@@ -8,13 +8,16 @@ jq -c --arg head "$HEAD_SHA" '.commits[] | select(.sha != $head)' "$RUNNER_TEMP/
   if [ "$SUPERSEDED" = true ]; then [ -z "$id" ] && [ "$(GH_TOKEN=$REVIEW_ACTIONS_TOKEN bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha" \
     --jq 'any(.workflow_runs[]; .name == env.GITHUB_WORKFLOW)' </dev/null)" != true ] || continue; fi
   # A superseded review may have already posted verdicts for commits CI pushed during it.
+  # A check another app happens to name the same is not a verdict; only this App's completed conclusion counts.
   if [ -z "$id" ]; then
-    count=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=code-review" --jq .total_count </dev/null) || exit 1
+    count=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=code-review&filter=all&per_page=100" --paginate </dev/null \
+      | jq -s -L "$GITHUB_ACTION_PATH/scripts" --arg bot "$BOT_LOGIN" 'include "checks"; [.[].check_runs[] | select(our_verdict($bot))] | length') || exit 1
     [ "$count" = 0 ] || continue
   fi
-  # Commits CI pushed during the review have no check run yet.
-  jq -n --arg sha "$sha" --arg conclusion "$conclusion" --arg summary "$(jq -L "$GITHUB_ACTION_PATH/scripts" -r --arg conclusion "$conclusion" 'include "summary"; summary_line($conclusion)' "$RUNNER_TEMP/review.json")" '{name: "code-review", head_sha: $sha, status: "completed", conclusion: $conclusion, output: {
-    title: (if $conclusion == "failure" then "Blocking defect introduced here" else "Innocent commit" end), summary: $summary}}' \
-    | if [ -n "$id" ]; then jq 'del(.head_sha)' | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$id -X PATCH --input -
+  # A commit verdict stands on its own: the pull request review carries the findings, so this check names the conclusion only.
+  jq -n -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$sha" --arg conclusion "$conclusion" --arg details "${DETAILS_URL:-$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID}" 'include "summary"; {name: "code-review", head_sha: $sha, status: "completed", conclusion: $conclusion, details_url: $details, output: {
+    title: commit_title($conclusion),
+    summary: commit_summary($conclusion)}}' \
+    | if [ -n "$id" ]; then jq 'del(.head_sha)' | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/$GITHUB_REPOSITORY/check-runs/$id -X PATCH --input -
       else bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs --input - > /dev/null; fi
 done

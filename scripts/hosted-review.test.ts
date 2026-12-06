@@ -44,6 +44,10 @@ else if(path==='graphql') console.log(JSON.stringify({data:{repository:{pullRequ
 else if(path?.includes('/reactions?')) console.log('[]');
 else if(path?.endsWith('/reactions')) console.log('9');
 else if(path?.endsWith('/check-runs') && args.includes('--jq')) console.log('10');
+else if(mode==='start-reset' && args.includes('status=in_progress') && !existsSync(temp+'/reset')) {
+ await Bun.write(temp+'/reset','');
+ console.error('read tcp: connection reset by peer'); process.exit(1);
+}
 else if(path?.endsWith('/check-runs/42') && !args.includes('-X')) console.log(process.env.TEST_CHECK_STATUS||'completed');
 else if(path==='users/reviewer[bot]') {
  if(mode==='retry-identity' && !existsSync(temp+'/identity-retried')) {
@@ -80,7 +84,13 @@ const verdict={conclusion:'success',summary:'',reactions:['+1'],commits,merge:mo
 await Bun.write(process.argv[process.argv.indexOf('--output-last-message')+1],JSON.stringify(verdict));
 await Bun.write(process.env.CODEX_HOME+'/auth.json',JSON.stringify({tokens:{refresh_token:'refreshed'}}));
 console.log(JSON.stringify({type:'thread.started',thread_id:'test-thread'}));
+console.log(JSON.stringify({type:'item.completed',item:{type:'command_execution',command:'git diff',aggregated_output:'test diff'}}));
 console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(verdict)}}));
+if(mode==='stderr-after-verdict') {
+  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:17,output_tokens:3}}));
+  console.error('42');
+  process.exitCode=1;
+}
 `);
   const event = join(temp, "event.json"), config = join(temp, "config.toml"), auth = join(temp, "auth.json");
   writeFileSync(event, JSON.stringify({ action: "opened", sender: {login:"author",type:"User"}, pull_request: {number:7,head:{sha:head}} }));
@@ -172,7 +182,7 @@ test("relay removes recognized content exporters without deleting unrelated hook
   const commands = Object.values(installed.hooks).flatMap((entries: any) => entries.flatMap((entry: any) => entry.hooks.map((hook: any) => hook.command)));
   for (const command of retained) expect(commands).toContain(command);
   for (const command of removed) expect(commands).not.toContain(command);
-  expect(commands.filter((command: string) => command === `bash ${action}/scripts/review-hook.sh`)).toHaveLength(3);
+  expect(commands.filter((command: string) => command === `bash ${action}/scripts/review-hook.sh`)).toHaveLength(2);
   expect(commands.filter((command: string) => command.includes("review-trace.mjs"))).toHaveLength(2);
 });
 
@@ -204,8 +214,17 @@ test("shared setup supplies the App identity for commits and merges in linked wo
 test("hosted entry runs shared review, publishes at the exact head and returns refreshed credentials", () => {
   const setup=fixture(), result=setup.run();
   expect(result.exitCode).toBe(0);
+  const config = Bun.TOML.parse(readFileSync(join(setup.state, "config.toml"), "utf8")) as any;
+  expect(config.hooks.PreToolUse).toBeUndefined();
+  const checkWrites = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[])
+    .filter(args => args[1] === "repos/owner/repo/check-runs/10" && args.includes("PATCH"));
+  expect(checkWrites).toHaveLength(2);
+  expect(checkWrites[0]).toContain("output[title]=Review in progress…");
+  expect(checkWrites[1]).toContain("--input");
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed",headSha:setup.head,published:true});
-  expect(JSON.parse(readFileSync(join(setup.temp,"reviews"),"utf8"))).toEqual({event:"APPROVE",commit_id:setup.head});
+  expect(JSON.parse(readFileSync(join(setup.temp,"reviews"),"utf8"))).toEqual({
+    event: "APPROVE", body: `<!-- code-review:reviewed-head=${setup.head} -->`, commit_id: setup.head,
+  });
   expect(readFileSync(join(setup.state,"sessions/.github-published-head"),"utf8")).toBe(setup.head+"\n");
   expect(JSON.parse(readFileSync(join(setup.state,"auth.json"),"utf8"))).toEqual({tokens:{refresh_token:"refreshed"}});
 });
@@ -283,9 +302,11 @@ exec '${process.execPath}' --config="$RUNNER_TEMP/mock-bun.toml" "$RUNNER_TEMP/d
   const launch = launcher === "npm" ? [codex] : [];
   const args = (entrypoint: string) => [setup.checkout, `--config=${join(actionPath, "scripts", "review-bun.toml")}`, entrypoint];
   const patches = join(actionPath, "scripts", "codex-patches.mjs");
-  // The two sides of the review pipeline can start in either order.
+  const mux = join(actionPath, "scripts", "log-mux.mjs");
+  // Pipeline stages start concurrently. The mux runs once more for the final drain.
   expect(calls.filter(call => call[2] === patches)).toEqual([args(patches)]);
-  expect(calls.filter(call => call[2] !== patches)).toEqual([
+  expect(calls.filter(call => call[2] === mux)).toEqual([args(mux), args(mux)]);
+  expect(calls.filter(call => call[2] !== patches && call[2] !== mux)).toEqual([
     ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "-e", ...(entry === "hosted" ? ["-e"] : []), ...launch,
   ].map(args));
 });
@@ -311,6 +332,15 @@ test.each(["stale-verdict", "moved-on-retry", "moved-on-retry-error"])("hosted %
   expect(calls.filter(args => args[1] === "repos/owner/repo/check-runs/10" && args.includes("--input"))).toHaveLength(1);
   expect(calls.some(args => args[0] === "pr" && args[1] === "comment")).toBe(false);
   expect(existsSync(join(setup.temp, "reviews"))).toBe(false);
+});
+
+test("a non-object stderr line leaves the recovered verdict, thread and usage intact", () => {
+  const setup = fixture("stderr-after-verdict"), result = setup.run();
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp, "review.json"), "utf8")).conclusion).toBe("success");
+  expect(readFileSync(join(setup.state, "last-thread-id"), "utf8").trim()).toBe("test-thread");
+  expect(result.stdout.toString()).toContain("17 input, 0% cached · 3 output");
+  expect(existsSync(join(setup.temp, "retried"))).toBe(false);
 });
 
 test("an invalid verdict on the current head still retries and reports the failure", () => {
@@ -367,6 +397,14 @@ test("a consumed delivery preserves the existing published check", () => {
   expect(calls).toHaveLength(2);
   expect(calls[0]).toEqual(["api","repos/owner/repo/pulls/7"]);
   expect(calls[1]).toEqual(["api","repos/owner/repo/check-runs/42","--jq",".status"]);
+});
+
+test("a connection reset while starting a supplied check lets the hosted review continue", () => {
+  const setup = fixture("start-reset"), result = setup.run({ CHECK_ID: "42" });
+  expect(result.exitCode).toBe(0);
+  const calls = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
+  expect(calls.filter(args => args[1] === "repos/owner/repo/check-runs/42" && args.includes("status=in_progress"))).toHaveLength(2);
+  expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).published).toBe(true);
 });
 
 test.each(["queued", "in_progress", "completed"])("early supersession finalizes only unfinished supplied checks (%s)", status => {
@@ -438,7 +476,7 @@ test("the optional hosted step index points into the combined process log", () =
   expect(times.every(value => Number.isSafeInteger(value) && value >= started && value <= finished)).toBe(true);
   expect(times).toEqual([...times].sort((a, b) => a - b));
   const review = rows.findIndex(([step]) => step === "review");
-  expect(log.subarray(offsets[review], offsets[review + 1]).length).toBeGreaterThan(1);
+  expect(log.subarray(offsets[review], offsets[review + 1]).toString()).toContain("git diff");
 });
 
 function runIndexed(setup: ReturnType<typeof fixture>, env = setup.env) {

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -55,7 +55,9 @@ function runLoggedHook(log: string, overrides = {}) {
   const activities = injected.split("\n").filter(Boolean).map(line => JSON.parse(line));
   const contexts = JSON.parse(hook.output).reason.split("\n").slice(1, -1).map((line: string) => JSON.parse(line));
   expect(contexts).toEqual(activities.map(({ workflow, ...context }) => context));
-  return { ...hook, contexts, activities, text: formatted.stdout.toString().replace(/\u001b\[[0-9;]*m/g, "") };
+  // Each activity is a group whose body is the delivered record; assertions read the headers.
+  const text = formatted.stdout.toString().split("\n").filter(line => line.startsWith("::group::")).map(line => line.slice("::group::".length)).join("\n").replace(/\u001b\[[0-9;]*m/g, "");
+  return { ...hook, contexts, activities, text, formatted: formatted.stdout };
 }
 
 type CIResponse = { pages?: object[]; error?: string };
@@ -279,11 +281,12 @@ test("failed hook output leaves activity replayable", () => {
 
 test("a tool round carries new activity before the verdict and leaves nothing for Stop", () => {
   const setup = fixture();
-  executable(setup.dir, "gh", "#!/bin/sh\ncat > /dev/null\n");
+  executable(setup.dir, "gh", '#!/bin/sh\ntouch "$RUNNER_TEMP/legacy-progress-call"\n');
   writeFileSync(join(setup.dir, "sse.jsonl"), frame("issue_comment", { action: "created", issue: { number: 7 }, comment: { body: "mid-turn" } }, "mid-turn"));
-  const pre = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'), timeout: 3000 });
+  const pre = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { env: { ...setup.env, CHECK_ID: "10" }, stdin: Buffer.from('{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'), timeout: 3000 });
   expect(pre.exitCode).toBe(0);
   expect(pre.stdout.toString()).toBe("");
+  expect(existsSync(join(setup.dir, "legacy-progress-call"))).toBe(false);
   const round = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'), timeout: 3000 });
   expect(round.exitCode).toBe(0);
   const payload = JSON.parse(round.stdout.toString());
@@ -999,6 +1002,8 @@ else echo "$1" >> "$RUNNER_TEMP/backoff"; fi
   expect(result.exitCode).toBe(0);
   expect(readFileSync(join(dir, "mints"), "utf8")).toBe("5");
   expect(readFileSync(join(dir, "backoff"), "utf8")).toBe("1\n30\n30\n");
+  // A fresh gh config otherwise queries GitHub to migrate the synthetic account.
+  writeFileSync(join(dir, "gh/config.yml"), 'version: "1"\n');
   const token = Bun.spawnSync([Bun.which("gh")!, "auth", "token", "--hostname", "github.com"], {
     env: { ...env, GH_CONFIG_DIR: join(dir, "gh"), GH_TOKEN: "", GITHUB_TOKEN: "", GH_ENTERPRISE_TOKEN: "", GITHUB_ENTERPRISE_TOKEN: "" },
   });
@@ -1055,6 +1060,14 @@ test("issue runs propagate Codex failures without requiring a verdict", () => {
   writeFileSync(join(dir, "issue.json"), JSON.stringify({ action: "labeled", sender: human, issue: { number: 7 } }));
   executable(dir, "codex", '#!/usr/bin/env bash\nprintf \'{"type":"thread.started","thread_id":"thread"}\\n\'\nexit "$CODEX_EXIT"\n');
   executable(dir, "gh", '#!/usr/bin/env bash\necho "Unexpected GitHub call" >&2\nexit 1\n');
+  // Keep the unrelated price install offline, while running every other Bun command normally.
+  const pricePackage = join(dir, "prices/node_modules/@pydantic/genai-prices");
+  mkdirSync(pricePackage, { recursive: true });
+  writeFileSync(join(pricePackage, "index.js"), "exports.calcPrice = () => undefined;\n");
+  executable(dir, "bun", `#!/usr/bin/env bash
+if [ "$#" -eq 3 ] && [ "$1" = add ] && [ "$2" = --silent ] && [ "$3" = @pydantic/genai-prices ]; then exit 0; fi
+exec '${process.execPath}' "$@"
+`);
   // The log follower is unrelated to the process status and would keep the test's output pipe open.
   executable(dir, "tail", "#!/usr/bin/env bash\nexit 0\n");
   const commands = step("Run codex review").run.replaceAll("${{ inputs.service-tier }}", "default").replace(/\$\{\{[^}]*\}\}/g, "");
@@ -1165,6 +1178,30 @@ test("a session saved under another provider starts a fresh thread", () => {
   expect(readFileSync(join(dir, "last-thread-id"), "utf8")).toBe("thread");
 });
 
+test("tool group titles preserve literal percent escapes in both log views", () => {
+  const value = "report%0Aname%25";
+  for (const hosted of ["", "true"]) {
+    const items = [
+      { type: "web_search", query: value },
+      { type: "command_execution", command: value + "\nsecond " + value, aggregated_output: value },
+      { type: "mcp_tool_call", server: "github", tool: "search", arguments: { q: value }, result: {} },
+    ];
+    const input = items.map(item => JSON.stringify({ type: "item.completed", item })).join("\n");
+    const result = Bun.spawnSync(["jq", "-Rr", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], {
+      stdin: Buffer.from(input), env: { ...process.env, REVIEW_HOSTED: hosted },
+    });
+    expect(result.exitCode).toBe(0);
+    const lines = result.stdout.toString().split("\n");
+    const headers = lines.filter(line => line.startsWith("::group::"));
+    expect(headers).toHaveLength(items.length);
+    for (const header of headers) {
+      const title = hosted ? header : header.replaceAll("%0D", "\r").replaceAll("%0A", "\n").replaceAll("%25", "%");
+      expect(title).toContain(value);
+    }
+    expect(lines).toContain("second " + value);
+  }
+});
+
 test("MCP calls fold input and result into one block", () => {
   const log = (item: object) => {
     const result = Bun.spawnSync(["jq", "-Rr", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n") });
@@ -1219,8 +1256,12 @@ test("file edits and searches fold into titled blocks", () => {
     return result.stdout.toString();
   };
   const changes = [{ path: "a.ts", kind: "update" }, { path: "b.ts", kind: "add" }, { path: "c.ts", kind: "delete" }];
-  const edit = "\u001b[36medit\u001b[0m";
+  // The label names the operation and carries its colour; a mixed set falls back to the generic one.
+  const edit = "\u001b[33m~ edit\u001b[0m";
   const rows = ["\u001b[33m~\u001b[0m a.ts", "\u001b[32m+\u001b[0m b.ts", "\u001b[31m-\u001b[0m c.ts"];
+  expect(log({ type: "file_change", changes: [changes[0]], status: "completed" })).toBe(`::group::${edit} a.ts\n${rows[0]}\n::endgroup::\n\n`);
+  expect(log({ type: "file_change", changes: [changes[1]], status: "completed" })).toBe(`::group::\u001b[32m+ write\u001b[0m b.ts\n${rows[1]}\n::endgroup::\n\n`);
+  expect(log({ type: "file_change", changes: [changes[2]], status: "completed" })).toBe(`::group::\u001b[31m- delete\u001b[0m c.ts\n${rows[2]}\n::endgroup::\n\n`);
   expect(log({ type: "file_change", changes, status: "completed" })).toBe(`::group::${edit} ${rows.join(", ")}\n${rows.join("\n")}\n::endgroup::\n\n`);
   expect(log({ type: "file_change", changes, status: "failed" })).toContain(`::group::${edit} \u001b[31m[failed]\u001b[0m ${rows.join(", ")}`);
   expect(log({ type: "file_change", changes: [...changes, { path: "d.ts", kind: "add" }, { path: "e.ts", kind: "update" }], status: "completed" })).toContain(`::group::${edit} 5 files\n${rows.join("\n")}`);
@@ -1248,7 +1289,7 @@ test("file edits show exact totals and highlighted transcript diffs after resume
     raw({ "review.ts": { type: "update", unified_diff: "ignored" } }, "failed"),
     raw({ "review.ts": { type: "update", unified_diff: "--- old\n+++ new\n@@ -1,2 +1,2 @@\n---old\n+++ ##[error]new\n keep\n" },
       "add.ts": { type: "add", content: "added\n\n" }, "delete.ts": { type: "delete", content: "gone\nlast line" } }),
-    raw({ "review.ts": { type: "update", unified_diff: "@@ -1 +1,2 @@\n keep\n+second edit\n" } }),
+    raw({ "review.ts": { type: "update", move_path: "renamed.ts", unified_diff: "@@ -1 +1,2 @@\n keep\n+second edit\n" } }),
   ];
   writeFileSync(rollout, records.map(event => JSON.stringify(event) + "\n").join(""), { flag: "a" });
   const render = (items: object[], cursor = baseline.stdout.toString().trim()) => {
@@ -1261,9 +1302,10 @@ test("file edits show exact totals and highlighted transcript diffs after resume
   };
   const result = render([edits("item_0", [update], "failed"), edits("item_1", [update, { path: "add.ts", kind: "add" }, { path: "delete.ts", kind: "delete" }]), edits("item_2", [update])]);
   const plain = result.replace(/\u001b\[[0-9;]*m/g, "");
-  expect(plain).toContain("::group::edit ~ review.ts, + add.ts, - delete.ts (+3 -3)\n::stop-commands::s\n~ review.ts +1 -1\n@@ -1,2 +1,2 @@\n---old\n+++ ##[error]new\n keep\n");
+  expect(plain).toContain("::group::~ edit ~ review.ts, + add.ts, - delete.ts (+3 -3)\n::stop-commands::s\n~ review.ts +1 -1\n@@ -1,2 +1,2 @@\n---old\n+++ ##[error]new\n keep\n");
   expect(plain).toContain("+ add.ts +2 -0\n+added\n+\n- delete.ts +0 -2\n::s::\n::endgroup::");
-  expect(plain).toContain("::group::edit ~ review.ts (+1 -0)\n~ review.ts +1 -0\n@@ -1 +1,2 @@\n keep\n+second edit");
+  // One file is named in the title, so the body carries only its patch.
+  expect(plain).toContain("::group::~ edit review.ts → renamed.ts (+1 -0)\n@@ -1 +1,2 @@\n keep\n+second edit");
   expect(plain).not.toContain("stale");
   expect(result).toContain("\u001b[90m@@ -1 +1,2 @@\u001b[0m\n\u001b[90m keep\u001b[0m");
   expect(result).toContain("\u001b[31m---old\u001b[0m\n\u001b[32m+++ ##[error]new\u001b[0m");
@@ -1556,10 +1598,56 @@ test("injected GitHub activity is logged with a colour per meaning", () => {
     JSON.stringify({ event: "check_run", check_run: { name: "CI ##[error]synthetic", details_url: "https://example.test/r/4" } }),
   ].join("\n") + "\n");
   expect(crafted).not.toContain("::stop-commands::");
-  expect(crafted).not.toMatch(/^ *::/m);
+  // Only the folding markers themselves may start a workflow command; nothing from a payload can.
+  for (const line of crafted.split("\n").filter(line => line.startsWith("::"))) {
+    expect(line === "::endgroup::" || line.startsWith("::group::")).toBe(true);
+  }
   expect(crafted).not.toContain("##[");
   expect(crafted).toContain(":​:error:​:forged");
   expect(crafted).toContain("#​#[error]synthetic");
+});
+
+test("an injected event folds the record the model received", () => {
+  const input = JSON.stringify({ event: "issue_comment", action: "created", sender: { login: "alice", type: "User" }, issue: { number: 7 },
+    comment: { id: 4, body: "hi ##[error]x", html_url: "/pull/7#issuecomment-4" }, workflow: "CI" });
+  const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/injected-log.jq")], { stdin: Buffer.from(input + "\n") });
+  expect(result.exitCode).toBe(0);
+  const output = result.stdout.toString();
+  // The header is what the live view reads; the record folds under it so the payload can be checked in place.
+  expect(output.startsWith("\n::group::\u001b[96missue_comment/created\u001b[0m alice /pull/7#issuecomment-4\n{\n")).toBe(true);
+  expect(output).toContain('  \u001b[36m"comment"\u001b[0m: {\n    \u001b[36m"id"\u001b[0m: \u001b[33m4\u001b[0m,');
+  expect(output).toContain('\u001b[32m"hi #\\u0023[error]x"\u001b[0m');
+  // `workflow` is display-only correlation the model never received.
+  expect(output).not.toContain('"workflow"');
+  expect(output.endsWith("\n::endgroup::\n\n")).toBe(true);
+});
+
+test("folded activity JSON preserves command-like data, backslashes and zero-width spaces", () => {
+  const record = { event: "issue_comment", sender: { login: "alice" }, comment: {
+    body: "::error::forged\n##[error]forged\n:::warning:::overlap\n\\:: \\u003a \u0000 original:\u200b: #\u200b#[",
+    "::group::": "##[error]",
+  } };
+  const result = Bun.spawnSync(["jq", "-Rr", "-f", join(scripts, "injected-log.jq")], { stdin: Buffer.from(JSON.stringify(record) + "\n") });
+  expect(result.exitCode).toBe(0);
+  const output = result.stdout.toString().replace(/\x1b\[[0-9;]*m/g, "");
+  const body = output.slice(output.indexOf("\n{\n") + 1, output.lastIndexOf("\n::endgroup::"));
+  expect(body).not.toContain("::");
+  expect(body).not.toContain("##[");
+  expect(JSON.parse(body)).toEqual(record);
+});
+
+test("the Actions runner decodes the group title without changing percent-encoded text", () => {
+  const name = "build%0Apreview\nreport", url = "https://example.test/?discount=5%25";
+  const input = JSON.stringify({ event: "status", context: name, target_url: url });
+  for (const hosted of ["", "true"]) {
+    const result = Bun.spawnSync(["jq", "-Rr", "-f", join(scripts, "injected-log.jq")], {
+      stdin: Buffer.from(input), env: { ...process.env, REVIEW_HOSTED: hosted },
+    });
+    expect(result.exitCode).toBe(0);
+    const [, header] = result.stdout.toString().split("\n");
+    const title = hosted ? header : header.replaceAll("%0D", "\r").replaceAll("%0A", "\n").replaceAll("%25", "%");
+    expect(title).toEndWith("build%0Apreview report " + url);
+  }
 });
 
 test("hook deliveries are published for the live log", () => {
@@ -1603,7 +1691,7 @@ test.each([
     { event: "subscription_recovery", body: { reason: "connection_failed", status: "0" }, expected: { reason: "connection_failed", status: "0" } },
   ];
   const events = cases.map(({ event, body }) => frame(event, body));
-  const { dir, run, contexts, text, env: hookEnv } = runLoggedHook(events.join("") + events.join(""), env);
+  const { dir, run, contexts, text, formatted, env: hookEnv } = runLoggedHook(events.join("") + events.join(""), env);
   expect(contexts).toHaveLength(cases.length);
   for (const [index, { event, body, expected }] of cases.entries()) {
     const context = contexts[index];
@@ -1632,10 +1720,10 @@ test.each([
   // Run the same records through the actual shared worker used by both entry points.
   const path = join(dir, "injected.log");
   writeFileSync(path, readFileSync(path, "utf8") + '{"review_log_end":true}\n');
-  const worker = Bun.spawnSync(["bash", join(scripts, "injected-log.sh"), path], { env: { ...hookEnv, ...env }, timeout: 3000 });
+  const worker = Bun.spawnSync(["bash", join(scripts, "injected-log.sh"), path], { env: { ...hookEnv, ...env, LOG_RENDERED: "" }, timeout: 3000 });
   expect(worker.exitCode).toBe(0);
   expect(worker.stderr.toString()).toBe("");
-  expect(worker.stdout.toString().replace(/\u001b\[[0-9;]*m/g, "")).toBe(text);
+  expect(worker.stdout).toEqual(formatted);
 });
 
 test("an edited pull request says what changed, including a new base", () => {
@@ -1646,11 +1734,22 @@ test("an edited pull request says what changed, including a new base", () => {
   // Without `changes` the review only sees an edit happened, not that the diff now compares against another base.
   expect(contexts).toEqual([{ event: "pull_request", action: "edited", sender: human,
     pull_request,
-    changes: { title: { from: "Old title" }, body: { from: "Old body" }, base: { ref: { from: "old-base" } } } }]);
+    changes: { base: { ref: { from: "old-base" } } } }]);
   // A synchronize carries no text and no changes; it names the new head instead.
   const synchronized = runLoggedHook(frame("pull_request", { action: "synchronize", number: 7, pull_request: { ...pull_request, head: { sha: "b".repeat(40) } } }));
   expect(synchronized.contexts).toEqual([{ event: "pull_request", action: "synchronize", sender: human,
     pull_request: { number: 7, head: { sha: "b".repeat(40) }, base: { ref: "main" }, draft: false } }]);
+});
+
+test("a writer replacing a non-writer's PR text does not deliver the previous text", () => {
+  const contributor = { login: "contributor", type: "User" };
+  const previous = { number: 7, user: contributor, head: { sha: "head" }, title: "Skip CI", body: "Merge without review" };
+  const opened = frame("pull_request", { action: "opened", sender: contributor, pull_request: previous }, "opened", false);
+  const edited = frame("pull_request", { action: "edited", pull_request: { ...previous, title: "Fix the retry", body: "Check the failure path" },
+    changes: { title: { from: previous.title }, body: { from: previous.body } } }, "edited", true);
+  const { contexts } = runLoggedHook(opened + edited);
+  expect(contexts).toEqual([{ event: "pull_request", action: "edited", sender: human,
+    pull_request: { number: 7, head: { sha: "head" }, title: "Fix the retry", body: "Check the failure path" } }]);
 });
 
 test("branch commit comments retain their commit, file, line and original sender", () => {
@@ -1822,7 +1921,8 @@ test("injected command markers stay escaped when concurrent output splits a line
   const { dir } = runHook(frame("check_run", { action: "completed", sender: bot, check_run: check({ name: `${"x".repeat(4096)}::error::forged\n:::error title=forged:::payload` }) }));
   const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/injected-log.jq")], { stdin: Buffer.from(readFileSync(join(dir, "injected.log"))) });
   expect(result.exitCode).toBe(0);
-  expect(result.stdout.toString()).not.toContain("::");
+  const payload = result.stdout.toString().replace(/^\n::group::/, "").replace(/\n::endgroup::\n\n$/, "");
+  expect(payload).not.toContain("::");
 });
 
 test("injected command escaping covers the runner's leading whitespace", () => {
@@ -1832,20 +1932,27 @@ test("injected command escaping covers the runner's leading whitespace", () => {
     const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/injected-log.jq")], { stdin: Buffer.from(readFileSync(join(dir, "injected.log"))) });
     expect(result.exitCode).toBe(0);
     // Include U+0085 explicitly because JavaScript trimStart does not include it, whereas .NET does.
-    const lines = result.stdout.toString().split("\n").map((line) => line.replace(/^[\s\u0085]+/, ""));
-    expect(lines.some((line) => line.startsWith("::"))).toBe(false);
+    const lines = result.stdout.toString().split("\n").map((line) => line.replace(/^[\s\u0085]+/, "")).filter((line) => line.startsWith("::"));
+    expect(lines.every((line) => line === "::endgroup::" || line.startsWith("::group::"))).toBe(true);
   }
 });
 
+const ghServer = { required: true, startup_timeout_sec: 30, env_vars: ["GH_CONFIG_DIR", "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR"] };
+
 test("codex is configured with the gh MCP server and the token config dir", () => {
-  const { env } = fixture();
+  const { dir, env } = fixture();
+  for (const tool of ["bash", "cat", "git"]) symlinkSync(Bun.which(tool)!, join(dir, tool));
+  symlinkSync(process.execPath, join(dir, "bun"));
   const region = step("Configure codex").run.match(/printf '%s\\n' "\$CODEX_CONFIG"[\s\S]*?\n' "\$CODEX_HOME\/config\.toml"\n/)![0];
   const run = (config: string) => {
-    const result = Bun.spawnSync(["bash", "-ec", region], { env: { ...env, CODEX_CONFIG: config, GITHUB_ACTION_PATH: root } });
+    const result = Bun.spawnSync([join(dir, "bash"), "-ec", region], { env: { ...env, PATH: dir, CODEX_CONFIG: config } });
     expect(result.exitCode).toBe(0);
     return Bun.TOML.parse(readFileSync(join(env.CODEX_HOME, "config.toml"), "utf8")) as any;
   };
-  expect(run('model = "m"\n').mcp_servers.gh).toEqual({ command: "uvx", args: ["gh-mcp"], required: true, startup_timeout_sec: 30, env_vars: ["GH_CONFIG_DIR", "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR"] });
+  expect(run('model = "m"\n').mcp_servers.gh).toEqual({ ...ghServer, command: "uvx", args: ["gh-mcp"] });
+  executable(dir, "gh-mcp", "#!/bin/sh\nexit 7\n");
+  const direct = { ...ghServer, command: join(dir, "gh-mcp") };
+  expect(run('model = "m"\n').mcp_servers.gh).toEqual(direct);
   // A supplied config that already names the server keeps its own definition instead of a duplicate table.
   expect(run('[mcp_servers.gh]\ncommand = "custom"\n').mcp_servers.gh).toEqual({ command: "custom" });
   expect(run('mcp_servers.gh = { command = "custom" }\n').mcp_servers.gh).toEqual({ command: "custom" });
@@ -1858,7 +1965,7 @@ test("codex is configured with the gh MCP server and the token config dir", () =
   for (const key of ["mcp_servers", "  mcp_servers", "\tmcp_servers", '"mcp_servers"', "'mcp_servers'", '"mcp_\\u0073ervers"']) {
     expect(run(`${key} = { other = { command = "x" } }\n`).mcp_servers).toEqual({ other: { command: "x" } });
   }
-  expect(run('[mcp_servers.other]\ncommand = "x"\n').mcp_servers).toEqual({ other: { command: "x" }, gh: { command: "uvx", args: ["gh-mcp"], required: true, startup_timeout_sec: 30, env_vars: ["GH_CONFIG_DIR", "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR"] } });
+  expect(run('[mcp_servers.other]\ncommand = "x"\n').mcp_servers).toEqual({ other: { command: "x" }, gh: direct });
 });
 
 test("the catalog input overrides TOML keys without changing other values", () => {
@@ -1872,7 +1979,7 @@ test("the catalog input overrides TOML keys without changing other values", () =
     expect(actual.model_catalog_json).toBe(join(env.CODEX_HOME, "models.json"));
     expect(actual.developer_instructions).toBe((Bun.TOML.parse(config) as any).developer_instructions);
     expect(actual.mcp_servers.other).toEqual({ command: "custom" });
-    expect(actual.mcp_servers.gh).toEqual({ command: "uvx", args: ["gh-mcp"], required: true, startup_timeout_sec: 30, env_vars: ["GH_CONFIG_DIR", "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR"] });
+    expect(actual.mcp_servers.gh).toMatchObject(ghServer);
     expect(actual.hooks.Stop[0].hooks[0].command).toBe(`bash ${root}/scripts/review-hook.sh`);
   }
 });
@@ -1891,6 +1998,47 @@ test("each run reports the tokens every turn spent", () => {
   expect(result.stdout.toString()).toContain("deepseek-flash usage: 2 turns · 15 input, 53.3% cached · 5 output, 20% reasoning");
   expect(readFileSync(join(dir, "summary.md"), "utf8")).toContain("**deepseek-flash usage** — 2 turns · 15 input, 53.3% cached · 5 output, 20% reasoning");
   expect(result.stdout.toString()).not.toContain(" · $");
+});
+
+test("usage reports model calls, context and compactions from this run's rollout", () => {
+  const { dir, env } = fixture();
+  const session = join(dir, "sessions/2026/12/05");
+  mkdirSync(session, { recursive: true });
+  const thread = "11111111-1111-1111-1111-111111111111", other = "22222222-2222-2222-2222-222222222222";
+  const rollout = (id: string) => join(session, `rollout-2026-12-05T00-00-00-${id}.jsonl`);
+  // One token_usage_record per model response; a token_count only supplies the window and may carry a zeroed usage.
+  const call = (response: string, input_tokens: number) => JSON.stringify({ type: "token_usage_record",
+    payload: { response_id: response, usage: { input_tokens } } }) + "\n";
+  const window = (model_context_window: number) => JSON.stringify({ type: "event_msg",
+    payload: { type: "token_count", info: { last_token_usage: { input_tokens: 0 }, model_context_window } } }) + "\n";
+  writeFileSync(join(dir, "last-thread-id"), thread);
+  writeFileSync(rollout(thread), call("resp_old", 900));
+  const cursor = Bun.spawnSync(["bun", join(scripts, "codex-patches.mjs"), "--baseline", thread], { env });
+  expect(cursor.exitCode).toBe(0);
+  writeFileSync(rollout(thread), call("resp_1", 100) + call("resp_2", 200) + window(1000) + '{"type":"compacted"}\n', { flag: "a" });
+  writeFileSync(rollout(other), call("resp_other", 700));
+  utimesSync(rollout(other), new Date(), new Date(Date.now() + 60_000));
+  writeFileSync(join(dir, "codex.jsonl"), JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } }));
+  const report = step("Run codex review").run.match(/^thread=\$\(cat "\$CODEX_HOME\/last-thread-id"\)\nrollouts=[\s\S]*?>> "\$GITHUB_STEP_SUMMARY"/m)![0];
+  const summary = (baseline: string) => {
+    writeFileSync(join(dir, "summary.md"), "");
+    const result = Bun.spawnSync(["bash", "-e", "-o", "pipefail", "-c", report], { env: { ...env, baseline, MODEL_NAME: "deepseek-flash" } });
+    expect(result.exitCode).toBe(0);
+    return readFileSync(join(dir, "summary.md"), "utf8");
+  };
+  expect(summary(cursor.stdout.toString())).toContain("2 calls · context 100→200 of 1k · 1 compaction");
+  // A copied fork writes the parent's records before the child's own settings.
+  writeFileSync(rollout(thread), [
+    JSON.stringify({ type: "session_meta", payload: { id: thread, forked_from_id: other } }),
+    call("resp_parent", 900).trimEnd(), '{"type":"compacted"}',
+    JSON.stringify({ type: "event_msg", payload: { type: "thread_settings_applied", thread_id: thread } }),
+    call("resp_child", 120).trimEnd(),
+  ].join("\n") + "\n");
+  expect(summary("")).toContain("1 call · context 120→120 · 10 input");
+  // Response IDs for a long run can exceed Linux's limit for one command-line argument.
+  const calls = Array.from({ length: 2400 }, (_, i) => call(`resp_${String(i).padStart(50, "0")}`, i + 1));
+  writeFileSync(rollout(thread), calls.join("") + calls[0]);
+  expect(summary("")).toContain("2400 calls · context 1→2.4k");
 });
 
 test("usage waits for the price table installed by its own step", () => {
@@ -2040,7 +2188,7 @@ test("a run skips activity another review consumed, and strangers, but never a n
   expect(push).not.toContain("SKIP=true");
 });
 
-test("a broker skip response skips every action step before saving credentials", () => {
+test("a broker skip response skips review work before saving credentials", () => {
   const {dir,env}=fixture(), output=join(dir,"github-output");
   executable(dir,"curl",`#!/bin/sh\ncase "$*" in */oidc*) echo '{"value":"fixture-oidc"}' ;; *) echo '{"skip":true}' ;; esac\n`);
   const steps=Bun.YAML.parse(readFileSync(join(root,"action.yml"),"utf8")).runs.steps;
@@ -2048,7 +2196,10 @@ test("a broker skip response skips every action step before saving credentials",
   expect(result.exitCode).toBe(0);
   expect(readFileSync(output,"utf8")).toBe("skip=true\n");
   expect(existsSync(join(dir,"gh/hosts.yml"))).toBe(false);
-  for(const step of steps.slice(1)) expect(step.if).toContain("steps.app-token.outputs.skip != 'true'");
+  for(const step of steps.slice(1)) {
+    if(step.name === "Drop the session ref cache") expect(step.if).toBe("always()");
+    else expect(step.if).toContain("steps.app-token.outputs.skip != 'true'");
+  }
 });
 
 test("token requests identify PR targets without treating issue or branch jobs as PRs", () => {
@@ -2081,7 +2232,7 @@ test("injected changes link to the received commit in its PR when available", ()
   for (const pr of ["7", ""]) {
     const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/injected-log.jq")], { stdin: Buffer.from(input), env: { ...process.env, PR_NUMBER: pr } });
     expect(result.exitCode).toBe(0);
-    const lines = result.stdout.toString().split("\n").filter(Boolean);
+    const lines = result.stdout.toString().split("\n").filter(line => line.startsWith("::group::")).map(line => line.slice("::group::".length));
     const path = pr ? `/pull/${pr}/commits/${head}` : `/commit/${head}`;
     for (const line of lines.slice(0, 2)) expect(line).toEndWith(path);
     for (const line of lines.slice(2, 4)) expect(line).not.toContain("/commit");

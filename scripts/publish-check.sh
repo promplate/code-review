@@ -3,6 +3,7 @@ set -eo pipefail
 PUSHED=$(jq -Rrs '[split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty | .event as $event | .body | fromjson
   | select(if env.PR_NUMBER then $event == "pull_request" and .number == (env.PR_NUMBER | tonumber) and .action == "synchronize" and .after != null else $event == "push" and .ref == env.GITHUB_REF end)
   | .after] | .[]' < "$RUNNER_TEMP/sse.jsonl")
+tree=$(git rev-parse HEAD)
 # Pushes made with GITHUB_TOKEN, such as CI autofixes, start no workflow, so this review covers them instead of leaving them to a newer run.
 # The branch may move after the last Stop hook, before the SSE writer catches up.
 if [ -n "$PR_NUMBER" ]; then
@@ -17,7 +18,7 @@ if [ "$REVIEW_HOSTED" = true ]; then
   [ -z "$current" ] || [ "$current" = "$HEAD_SHA" ] || NEWER=$current
 else
 # CI may push before this run subscribes, so whether a run exists tells them apart, not the push sender.
-for sha in $(git rev-parse HEAD) $PUSHED; do
+for sha in $tree $PUSHED; do
   if [ "$sha" = "$HEAD_SHA" ]; then continue; fi
   [ "$(GH_TOKEN=$REVIEW_ACTIONS_TOKEN bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha" \
     --jq 'any(.workflow_runs[]; .name == env.GITHUB_WORKFLOW)' </dev/null)" = true ] || continue
@@ -28,30 +29,51 @@ for sha in $(git rev-parse HEAD) $PUSHED; do
 done
 fi
 if [ -n "$NEWER" ]; then
-  [ -z "${GITHUB_ENV:-}" ] || echo "SUPERSEDED=true" >> "$GITHUB_ENV"
-  printf '%s\n' "$NEWER" > "$RUNNER_TEMP/superseded"
-  # A check left in progress would wait forever on a commit nothing will finish reviewing.
-  # Neutral, not cancelled: GitHub counts a cancelled check as a failing one in the merge box, and this commit simply has a successor.
-  jq -n --arg newer "$NEWER" '{status: "completed", conclusion: "neutral", output: {
-    title: ("Superseded by " + $newer[0:7] + " — review continues there"),
-    summary: "A newer commit was pushed during this review, so no verdict is posted for this commit."}}' \
-    | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -
-  # The run that continues on the newer commit keeps its own reaction; this one is done waiting.
-  [ -z "$EYES_REACTION_ID" ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/$EYES_REACTION_PATH" -X DELETE </dev/null
-  exit 0
+  bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$NEWER"
+  # An inline run keeps the verdict for the head it reviewed: every reviewed commit keeps its check, and only PR-level publication yields.
+  # A hosted attempt hands the newer head to its scheduler, so its own check only closes.
+  if [ "$REVIEW_HOSTED" = true ]; then
+    # Neutral, not cancelled: GitHub counts a cancelled check as a failing one in the merge box, and this commit simply has a successor.
+    jq -n --arg newer "$NEWER" '{status: "completed", conclusion: "neutral", output: {
+      title: ("Superseded by " + $newer[0:7] + " — review continues there"),
+      summary: "A newer commit was pushed during this review, so no verdict is posted for this commit."}}' \
+      | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -
+    exit 0
+  fi
 fi
 # Hosted verdict recovery only needs to close a superseded check. Its verdict may be missing or invalid.
 [ "${1:-}" != --superseded-only ] || exit 0
-if [ -n "$current" ] && ! jq -e --arg sha "$current" 'any(.commits[]; .sha == $sha)' "$RUNNER_TEMP/review.json" > /dev/null; then
+if [ -n "$current" ] && ! jq -e -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$current" 'include "summary"; reviewed($sha)' "$RUNNER_TEMP/review.json" > /dev/null; then
   echo "::warning::PR #$PR_NUMBER moved to $current after this review. A subsequent review run is needed for that head."
 fi
-jq -n -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$HEAD_SHA" --rawfile document "$RUNNER_TEMP/review.json" '
+payload=$(jq -n -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$HEAD_SHA" --arg tree "$tree" --rawfile document "$RUNNER_TEMP/review.json" '
 include "summary";
-($document | fromjson) as $review | ($review.commits[] | select(.sha == $sha)) as $commit | {
+($document | fromjson) as $review | ($review.commits[] | select(.sha == $sha)) as $commit | ($tree == $sha) as $here | {
 name: "code-review", head_sha: $sha, status: "completed",
 conclusion: $commit.conclusion,
 output: {
-  title: (if $commit.conclusion == "failure" then "Blocking defect introduced here" else "Innocent commit" end),
-  summary: ($review | summary_line($commit.conclusion)),
-  annotations: [$review.annotations[:50][] | {path, start_line: .line, end_line: .line, annotation_level: .level, message}]
-}}' | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -
+  title: commit_title($commit.conclusion),
+  # Annotations and the PR summary describe the tree the review actually reached, which a CI autofix can move past this head.
+  summary: (if $here then ($review | summary_line($commit.conclusion)) else commit_summary($commit.conclusion) end),
+  annotations: (if $here then [$review.annotations[:50][] | {path, start_line: .line, end_line: .line, annotation_level: .level, message}] else [] end)
+}}')
+# Repeating a verdict PATCH appends any annotations it carries.
+retry=(bash "$GITHUB_ACTION_PATH/scripts/retry.sh")
+if jq -e '.output.annotations == []' <<< "$payload" > /dev/null; then retry+=(--idempotent); fi
+if ! printf '%s' "$payload" | "${retry[@]}" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -; then
+  # A dropped reply can follow a successful write. A reused check may also hold an earlier verdict.
+  endpoint="repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID"
+  check=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "$endpoint" </dev/null) || exit 1
+  printf '%s\n' "$payload" "$check" | jq -en '
+    def verdict: [.head_sha, .status, .conclusion, .output.title, .output.summary];
+    (input | verdict) == (input | verdict)' > /dev/null || exit 1
+  if jq -e '.output.annotations == []' <<< "$payload" > /dev/null; then exit 0; fi
+  # GitHub appends annotations across attempts. Read all pages on stdin so their size is independent of argv limits.
+  {
+    printf '%s\n' "$payload"
+    bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "$endpoint/annotations?per_page=100" --paginate </dev/null
+  } | jq -en '
+    def identity: [.path, .start_line, .end_line, .annotation_level, .message];
+    (input.output.annotations | map(identity)) as $want | [inputs[] | identity] as $have
+    | all($want | group_by(.)[]; . as $group | ([$have[] | select(. == $group[0])] | length) >= ($group | length))' > /dev/null || exit 1
+fi

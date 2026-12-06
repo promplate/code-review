@@ -43,15 +43,19 @@ def pretty($depth):
 def body_render: (try fromjson catch null) as $j | if $j == null then dim else $j | json end;
 # Keep each operation recognizable when the viewer strips ANSI colours.
 def edit_mark: ({add: "\u001b[32m+\u001b[0m", update: "\u001b[33m~\u001b[0m", delete: "\u001b[31m-\u001b[0m"}[. // ""] // . // "?");
-def edit_path: "\(.kind | edit_mark) \(.path)";
+def edit_path: "\(.kind | edit_mark) \(.path)" + (if .patch.move_path then " → \(.patch.move_path)" else "" end);
+# The label names the operation, in its own colour: a whole edit is `~ edit`, a new file `+ write`, a removal `- delete`.
+def edit_kind($kind): if $kind == "add" then "\u001b[32m+ write\u001b[0m" elif $kind == "delete" then "\u001b[31m- delete\u001b[0m" else "\u001b[33m~ edit\u001b[0m" end;
 def edit_stats: "\u001b[32m+\(.added)\u001b[0m \u001b[31m-\(.removed)\u001b[0m";
 # A reset also keeps the final whitespace cleanup from trimming diff context.
 def edit_line: "\(if startswith("+") then "\u001b[32m" elif startswith("-") then "\u001b[31m" else "\u001b[90m" end)\(.)\u001b[0m";
 def edit_body: edit_path + (if .patch then " \(.patch | edit_stats)" + (.patch.lines | map("\n" + edit_line) | join("")) else "" end);
+# Actions decodes percent escapes on the group command line. A multiline shell command continues as ordinary output.
+def group: "::group::" + (if env.REVIEW_HOSTED == "true" then . else sub("^(?<title>[^\n]*)"; .title | gsub("%"; "%25")) end);
 # Item titles are data too; break command markers there and suppress commands while printing their bodies.
 def fold($title; $body):
   ($body | gsub("\r"; "")) as $out
-  | "::group::\($title | gsub("\r"; "") | gsub("##\\["; "#​#[") | gsub(":(?=:)"; ":​"))"
+  | ($title | gsub("\r"; "") | gsub("##\\["; "#​#[") | gsub(":(?=:)"; ":​") | group)
     + (if $out == "" then ""
        elif $out | test("##\\[|::") then "\n::stop-commands::\($stop)\n" + $out + "\n::\($stop)::"
        else "\n" + $out end)
@@ -61,7 +65,7 @@ def prose: gsub("\r"; "") | gsub("(?m)[ \t]+$"; "")
   | if . == "" then "" else split("\n") | map(if . == "" then . else "\u001b[1;34m\(.)\u001b[0m" end) | join("\n") end;
 # The settled verdict is one JSON record, marked by its conclusion so it does not read as more prose.
 def verdict: (. | fromjson? // null) as $v | if ($v | type) == "object" and $v.conclusion then "\u001b[1;\(if $v.conclusion == "failure" then 31 else 32 end)m\(if $v.conclusion == "failure" then "✗" else "✓" end)\u001b[0m \($v | json)" else prose end;
-fromjson? // {type: "error", message: .}
+if type == "string" then fromjson? // {type: "error", message: .} else . end
 | if .type == "error" then .message
   elif .type == "turn.failed" then .error.message
   elif .type == "item.completed" and .item.type == "agent_message" then (.item.text // "" | verdict)
@@ -71,7 +75,7 @@ fromjson? // {type: "error", message: .}
   elif .type == "item.completed" and .item.type == "command_execution" then
     (.item.aggregated_output | gsub("\r"; "") | rtrimstr("\n") | gsub("(?m)[ \t]+$"; "")) as $out
     # Multiline scripts reach stdout before output suppression; break command markers as in injected activity.
-    | ("::group::\u001b[90m$\u001b[0m \(.item.command | script | gsub("\r"; "") | gsub("(?m)[ \t]+$"; "") | gsub("##\\["; "#​#[") | gsub(":(?=:)"; ":​"))"
+    | (("\u001b[90m$\u001b[0m \(.item.command | script | gsub("\r"; "") | gsub("(?m)[ \t]+$"; "") | gsub("##\\["; "#​#[") | gsub(":(?=:)"; ":​"))" | group)
       + (if ($out | test("##\\[")) or ($out | test("(?m)^\\s*::")) then "\n::stop-commands::\($stop)\n" + ($out | dim) + "\n::\($stop)::"
          elif $out == "" then "" else "\n" + ($out | dim) end)
       + "\n::endgroup::")
@@ -85,8 +89,9 @@ fromjson? // {type: "error", message: .}
       + (if $body == "" then "" else "\n" + ($body | gsub("\r"; "") | gsub("(?m)[ \t]+$"; "") | body_render) end)
       + (if $call.error then "\n\u001b[31m\($call.error.message | gsub("\r"; "") | gsub("(?m)[ \t]+$"; ""))\u001b[0m" else "" end)
       | gsub("\r"; "")) as $out
-    | ("::group::\($call.server).\($call.tool)"
+    | (("\($call.server).\($call.tool)"
       + (if $args == "" then "" else " " + ($args | if length > 160 then .[0:160] else . end | jsontext) + (if ($args | length) > 160 then "\u001b[90m…\u001b[0m" else "" end) end)
+      | group)
       # Results and errors can contain workflow commands, including legacy markers after ANSI escapes.
       + (if $out | test("##\\[|::") then "\n::stop-commands::\($stop)" + $out + "\n::\($stop)::" else $out end)
       + "\n::endgroup::")
@@ -94,9 +99,17 @@ fromjson? // {type: "error", message: .}
   elif .type == "item.completed" and .item.type == "file_change" then
     (.item.changes // []) as $changes
     | ($changes | length) as $count
-    | (if $count == 0 or $count > 4 then "\($count) files" else ($changes | map(edit_path) | join(", ")) end) as $preview
+    | (if $count == 0 or $count > 4 then "\($count) files"
+       # A single file is named without its operation mark, but a rename still shows its destination.
+       elif $count == 1 then $changes[0] | if .patch.move_path then "\(.path) → \(.patch.move_path)" else .path end
+       else ($changes | map(edit_path) | join(", ")) end) as $preview
     | (if $count > 0 and all($changes[]; .patch != null) then ($changes | {added: (map(.patch.added) | add), removed: (map(.patch.removed) | add)} | " (\(edit_stats))") else "" end) as $stats
-    | fold("\u001b[36medit\u001b[0m \(if .item.status == "failed" then "\u001b[31m[failed]\u001b[0m " else "" end)\($preview)\($stats)"; $changes | map(edit_body) | join("\n"))
+    # One label for the set only when every change is the same operation; `edit_kind` names the rest `~ edit`.
+    | edit_kind(if all($changes[]; .kind == $changes[0].kind) then $changes[0].kind else null end) as $operation
+    # One file is already named in the title, so its body is just the patch.
+    | (if $count == 1 and $changes[0].patch != null then ($changes[0].patch.lines | map(edit_line) | join("\n"))
+       else ($changes | map(edit_body) | join("\n")) end) as $body
+    | fold("\($operation) \(if .item.status == "failed" then "\u001b[31m[failed]\u001b[0m " else "" end)\($preview)\($stats)"; $body)
   # A search folds its query and results; the other actions name their target instead.
   elif .type == "item.completed" and .item.type == "web_search" then
     .item as $search

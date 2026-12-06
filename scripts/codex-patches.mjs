@@ -25,7 +25,7 @@ function filePatch(change) {
   } else if (change.type === "add") {
     lines = lines.map(line => "+" + line);
   }
-  return { lines, added: lines.filter(line => line.startsWith("+")).length, removed: lines.filter(line => line.startsWith("-")).length };
+  return { lines, move_path: change.move_path, added: lines.filter(line => line.startsWith("+")).length, removed: lines.filter(line => line.startsWith("-")).length };
 }
 
 function attach(item, changes) {
@@ -92,6 +92,8 @@ if (process.argv[2] === "--baseline") {
         if (paired) { console.log(JSON.stringify(event)); continue; }
       } catch { paired = false; }
     }
-    console.log(line);
+    // Keep stderr readable while feeding JSON to jq: its older raw-input reader corrupts split UTF-8 characters.
+    if (event !== null && typeof event === "object" && !Array.isArray(event)) console.log(line);
+    else console.log(JSON.stringify({ type: "error", message: line }));
   }
 }

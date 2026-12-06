@@ -40,7 +40,7 @@ finish_without_review() {
     # A caller may queue a check before scheduling us; preserve completed verdicts while closing unused pending checks.
     status=$(retry gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" --jq .status </dev/null)
     if [ "$status" != completed ]; then
-      retry gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" -X PATCH -f status=completed -f conclusion=neutral \
+      retry --idempotent gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" -X PATCH -f status=completed -f conclusion=neutral \
         -f 'output[title]=Hosted review skipped' -f 'output[summary]=The scheduled review is no longer needed for this pull request.' </dev/null >/dev/null
     fi
   fi
@@ -59,11 +59,11 @@ cleanup() {
     result failed
     # A supplied check may hold an earlier verdict until this attempt successfully starts it.
     if [ "$check_started" = true ] && [ "$check_published" != true ]; then
-      retry gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" -X PATCH -f status=completed -f conclusion=neutral \
+      retry --idempotent gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" -X PATCH -f status=completed -f conclusion=neutral \
         -f 'output[title]=Review failed' -f 'output[summary]=The hosted review failed before completing publication. See the hosted run for details.' </dev/null >/dev/null || true
     fi
   fi
-  [ -z "${EYES_REACTION_PATH:-}" ] || retry gh api "repos/$GITHUB_REPOSITORY/$EYES_REACTION_PATH" -X DELETE </dev/null >/dev/null || true
+  [ -z "${EYES_REACTION_PATH:-}" ] || retry --idempotent gh api "repos/$GITHUB_REPOSITORY/$EYES_REACTION_PATH" -X DELETE </dev/null >/dev/null || true
   rm -rf "$CODEX_HOME/.tmp"
   exit "$code"
 }
@@ -90,7 +90,7 @@ if [ -z "${CHECK_ID:-}" ]; then
   CHECK_ID=$(retry gh api "repos/$GITHUB_REPOSITORY/check-runs" -f name=code-review -f head_sha="$HEAD_SHA" -f status=in_progress \
     -f details_url="$DETAILS_URL" -f "external_id=$SESSION_KEY" -f 'output[title]=Restoring the Codex session…' -f 'output[summary]=Preparing the hosted review.' --jq .id </dev/null)
 else
-  retry gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" -X PATCH -f status=in_progress -f details_url="$DETAILS_URL" </dev/null >/dev/null
+  retry --idempotent gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" -X PATCH -f status=in_progress -f details_url="$DETAILS_URL" </dev/null >/dev/null
 fi
 check_started=true
 export CHECK_ID

@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# Only the caller of this command can opt a write into replay.
+idempotent=false
+if [[ $1 == --idempotent ]]; then
+  idempotent=true
+  shift
+fi
 # Preserve stdin so retries can replay --input - payloads.
 input=$(cat)
 err=$(mktemp)
@@ -68,10 +74,13 @@ if [[ $endpoint == graphql ]]; then
   fi
 elif [[ -n $method ]]; then
   # gh sends field flags as query parameters when GET is explicit.
-  if [[ ${method^^} == GET ]]; then writes=false; else writes=true; fi
+  # A macOS runner's bash is 3.2, which has no ${method^^}; a case pattern compares the spelling instead.
+  case $method in [Gg][Ee][Tt]) writes=false ;; *) writes=true ;; esac
 elif [[ $fields == true ]]; then
   writes=true
 fi
+# Only reads and writes the caller marked repeatable can be retried after an ambiguous response.
+can_replay() { [[ "$writes" = false || "$idempotent" = true ]]; }
 delay=1
 max_delay=30
 for attempt in 1 2 3 4 5 6 7 8; do
@@ -97,16 +106,24 @@ for attempt in 1 2 3 4 5 6 7 8; do
     fi
   elif grep -Eiq 'unexpected end of JSON input|Something went wrong while executing your query' "$err"; then
     # A reply that never arrived whole, or a failed GraphQL execution, says nothing about whether a write committed.
-    [[ "$writes" = false ]] || give_up "$@"
+    can_replay || give_up "$@"
   elif grep -Eiq 'the remote end hung up unexpectedly|(^|[^[:alnum:]])(unexpected )?EOF([^[:alnum:]]|$)' "$err"; then
-    # A dropped connection can follow a request the server already applied, so a write never replays it.
-    [[ "$writes" = false ]] || give_up "$@"
+    # A dropped connection can follow a request the server already applied.
+    can_replay || give_up "$@"
   else
-    # GraphQL validation, local command errors and unknown failures are terminal.
-    grep -Eiq \
-      -e 'i/o timeout|TLS handshake timeout|Client.Timeout|context deadline exceeded|connection timed out|operation timed out' \
-      -e 'connection (reset|refused|aborted)|could not resolve (host|proxy)|could not connect|failed to connect|error connecting to ' \
-      -e 'no such host|temporary failure in name resolution|network is unreachable' "$err" || give_up "$@"
+    # A failure that proves the request never reached the server is safe to repeat even for a write.
+    if grep -Eiq \
+      -e 'could not resolve (host|proxy)|could not connect|failed to connect|error connecting to |no such host|temporary failure in name resolution|network is unreachable|connection refused' \
+      -e 'net/http: TLS handshake timeout$|dial tcp [^[:space:]]+: (i/o timeout|connect: connection timed out)$' "$err"; then
+      :
+    elif grep -Eiq 'connection (reset|aborted)|i/o timeout|TLS handshake timeout|Client.Timeout|context deadline exceeded|connection timed out|operation timed out' "$err"; then
+      # A connection that dropped mid-request may follow a write the server already applied, so a write ends
+      # here unless the caller states that repeating it reaches the same state (--idempotent).
+      can_replay || give_up "$@"
+    else
+      # GraphQL validation, local command errors and unknown failures are terminal.
+      give_up "$@"
+    fi
   fi
   [ "$attempt" = 8 ] || sleep "$delay"
   delay=$((delay * 2 > max_delay ? max_delay : delay * 2))

@@ -19,12 +19,20 @@ on:
         description: Codex session this run continues; one per PR, or per branch for pushes, by default.
         type: string
         default: ""
+      session-data-storage:
+        description: "Where session snapshots live: `workflow-artifacts` (default), `git-refs`, or `github-actions-cache`."
+        type: string
+        default: workflow-artifacts
+      session-data-storage-prefix:
+        description: "Optional prefix for the selected backend; defaults are `agent-session`, `agent-sessions`, and `code-review`."
+        type: string
+        default: ""
       broker:
         description: Service that exchanges the job's OIDC token for an installation token of the App and relays webhooks.
         type: string
         default: https://cf-webhook-sse-poc.admin-c9f.workers.dev
       encrypt-snapshots:
-        description: Encrypt session and debug artifacts with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
+        description: Encrypt session snapshots in artifacts or git refs, and debug artifacts, with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
         type: boolean
         default: false
       setup:
@@ -55,6 +63,10 @@ on:
         description: Contents of a Codex model catalog; takes precedence over `model-catalog-file`.
         type: string
         default: ""
+      shared-uv-cache:
+        description: Share uv's download cache with every job on this runner. Only enable where every job that can write the cache is trusted with this review's credential.
+        type: boolean
+        default: false
     secrets:
       # Existing callers can pass the config as a secret.
       codex-config:
@@ -74,8 +86,9 @@ jobs:
   agent:
     needs: authorize
     # A disabled check admits the run; an enabled one must have found write access.
-    # Discussion on a closed target has nothing left to review, while a pull request closing still gets its merge reviewed.
-    if: ${{ !cancelled() && github.event.issue.state != 'closed' && (github.event.pull_request.state != 'closed' || github.event.action == 'closed') && (needs.authorize.result == 'skipped' || needs.authorize.outputs.writer == 'true') }}
+    # A comment still deserves an answer on a closed target, while the other triggers have nothing left to review there;
+    # a pull request closing still gets its merge reviewed.
+    if: ${{ !cancelled() && (github.event_name == 'issue_comment' || (github.event.issue.state != 'closed' && (github.event.pull_request.state != 'closed' || github.event.action == 'closed'))) && (needs.authorize.result == 'skipped' || needs.authorize.outputs.writer == 'true') }}
     concurrency:
       # Runs that restore the same session queue behind one another, so the group follows the action's own session key:
       # `pr-<number>`, `issue-<number>` or `ref-<name>`, and an explicit key as given.
@@ -90,8 +103,11 @@ jobs:
           codex-auth: ${{ secrets.codex-auth }}
           service-tier: ${{ inputs.service-tier }}
           session-key: ${{ inputs.session-key }}
+          session-data-storage: ${{ inputs.session-data-storage }}
+          session-data-storage-prefix: ${{ inputs.session-data-storage-prefix }}
           broker: ${{ inputs.broker }}
           encrypt-snapshots: ${{ inputs.encrypt-snapshots }}
+          shared-uv-cache: ${{ inputs.shared-uv-cache }}
           debug-retention-days: ${{ vars.REVIEW_DEBUG_RETENTION_DAYS }}
           session-retention-days: ${{ vars.REVIEW_SESSION_RETENTION_DAYS }}
           setup: ${{ inputs.setup }}

@@ -30,7 +30,7 @@ console.error("success diagnostic");
   return { dir, env,
     calls: () => existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [],
     delays: () => existsSync(join(dir, "delays")) ? readFileSync(join(dir, "delays"), "utf8").trim().split("\n").map(Number) : [],
-    run: (args = ["api", "graphql"], input = "") => Bun.spawnSync(["bash", join(scripts, "retry.sh"), "gh", ...args], { env, stdin: Buffer.from(input), timeout: 3000 }),
+    run: (args = ["api", "graphql"], input = "", options: string[] = []) => Bun.spawnSync(["bash", join(scripts, "retry.sh"), ...options, "gh", ...args], { env, stdin: Buffer.from(input), timeout: 3000 }),
   };
 }
 
@@ -186,10 +186,9 @@ test.each([
   'curl: (22) The requested URL returned error: 503',
   'fatal: unable to access remote: The requested URL returned error: 502',
   'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com: no such host',
-  'Get "https://api.github.com": net/http: TLS handshake timeout',
-  'Get "https://api.github.com": i/o timeout',
-  'curl: (28) Operation timed out after 1000 milliseconds',
-  'read tcp: connection reset by peer',
+  'Post "https://api.github.com/graphql": net/http: TLS handshake timeout',
+  'Post "https://api.github.com/graphql": dial tcp 192.0.2.1:443: i/o timeout',
+  'Post "https://api.github.com/graphql": dial tcp [2001:db8::1]:443: connect: connection timed out',
   'dial tcp: connect: connection refused',
   'error connecting to api.github.com',
   'fatal: unable to access remote: Could not resolve host: github.com',
@@ -203,6 +202,27 @@ test.each([
   expect(result.stderr.toString()).toBe(error + "\nsuccess diagnostic\n");
   expect(setup.calls()).toEqual([{ args, input }, { args, input }]);
   expect(setup.delays()).toEqual([1]);
+});
+
+test.each([
+  'Get "https://api.github.com": i/o timeout',
+  'curl: (28) Operation timed out after 1000 milliseconds',
+  'read tcp: connection reset by peer',
+])("a connection that drops mid-request retries a read but not a write: %s", error => {
+  const read = fixture([error]);
+  expect(read.run(["api", "repos/owner/repo/pulls/7/reviews"]).exitCode).toBe(0);
+  expect(read.calls()).toHaveLength(2);
+  const write = fixture([error]);
+  const result = write.run(["api", "graphql", "--input", "-"], '{"query":"mutation { example }"}');
+  expect(result.exitCode).toBe(1);
+  expect(write.calls()).toHaveLength(1);
+});
+
+test.each(["read tcp: connection reset by peer", "unexpected EOF", "unexpected end of JSON input"])("a repeatable write retries after %s", error => {
+  const setup = fixture([error]);
+  const result = setup.run(["api", "repos/owner/repo/check-runs/1", "-X", "PATCH", "-f", "output[title]=Reviewing…"], undefined, ["--idempotent"]);
+  expect(result.exitCode).toBe(0);
+  expect(setup.calls()).toHaveLength(2);
 });
 
 test.each([
