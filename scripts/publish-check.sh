@@ -46,9 +46,9 @@ fi
 if [ -n "$current" ] && ! jq -e -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$current" 'include "summary"; reviewed($sha)' "$RUNNER_TEMP/review.json" > /dev/null; then
   echo "::warning::PR #$PR_NUMBER moved to $current after this review. A subsequent review run is needed for that head."
 fi
-payload=$(jq -n -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$HEAD_SHA" --arg tree "$tree" --argjson review "$(cat "$RUNNER_TEMP/review.json")" '
+payload=$(jq -n -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$HEAD_SHA" --arg tree "$tree" --rawfile document "$RUNNER_TEMP/review.json" '
 include "summary";
-($review.commits[] | select(.sha == $sha)) as $commit | ($tree == $sha) as $here | {
+($document | fromjson) as $review | ($review.commits[] | select(.sha == $sha)) as $commit | ($tree == $sha) as $here | {
 name: "code-review", head_sha: $sha, status: "completed",
 conclusion: $commit.conclusion,
 output: {

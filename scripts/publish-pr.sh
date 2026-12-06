@@ -25,10 +25,11 @@ HUNKS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSI
 # GraphQL bot logins omit the [bot] suffix used by REST.
 THREADS=$(bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null \
   | jq -c --arg bot "$BOT_LOGIN" '[.[] | select(.isResolved == false and .firstComment.author == ($bot | rtrimstr("[bot]"))) | {path, line, body: .firstComment.body}]')
-jq -n -L "$GITHUB_ACTION_PATH/scripts" --argjson review "$(cat "$RUNNER_TEMP/review.json")" --argjson hunks "$HUNKS" --argjson threads "$THREADS" \
+jq -n -L "$GITHUB_ACTION_PATH/scripts" --rawfile document "$RUNNER_TEMP/review.json" \
   --arg blob "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tree" \
-  --argjson verdict "$VERDICT" --arg author "$PR_AUTHOR" --arg last "$LAST" --arg lastComment "$LAST_COMMENT" --arg commit "$current" '
+  --arg author "$PR_AUTHOR" --arg last "$LAST" --rawfile lastComment <(printf %s "$LAST_COMMENT") --arg commit "$current" '
   include "summary";
+  ($document | fromjson) as $review | input as $hunks | input as $threads | input as $verdict |
   def in_diff: .line as $line | any($hunks[.path][]?; .[0] <= $line and $line < .[1]);
   # The same wording on the same path is the same finding; a thread GitHub marked outdated keeps only its path and body to compare.
   def reported: . as $issue | any($threads[]; .path == $issue.path and .body == $issue.message and (.line == null or .line == $issue.line));
@@ -57,7 +58,7 @@ jq -n -L "$GITHUB_ACTION_PATH/scripts" --argjson review "$(cat "$RUNNER_TEMP/rev
   | . + {commit_id: $commit}
   | if .event == "COMMENT" then . else
       .body = ([.body // "" | select(test("\\S"))] + [reviewed_head_marker($commit)] | join("\n\n"))
-    end' > "$RUNNER_TEMP/pr-review.json"
+    end' <(printf '%s\n' "$HUNKS" "$THREADS" "$VERDICT") > "$RUNNER_TEMP/pr-review.json"
 # Reactions and the checkpoint also depend on this head when the review itself is a duplicate.
 latest=$(head_sha) || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
 if [ "$latest" != "$current" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$latest"; exit 0; fi
