@@ -2034,7 +2034,7 @@ test("usage reports model calls, context and compactions from this run's rollout
   const rollout = (id: string) => join(session, `rollout-2026-12-05T00-00-00-${id}.jsonl`);
   // One token_usage_record per model response; a token_count only supplies the window and may carry a zeroed usage.
   const call = (response: string, input_tokens: number) => JSON.stringify({ type: "token_usage_record",
-    payload: { response_id: response, usage: { input_tokens } } }) + "\n";
+    payload: { response_id: response, usage: { input_tokens, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } } }) + "\n";
   const window = (model_context_window: number) => JSON.stringify({ type: "event_msg",
     payload: { type: "token_count", info: { last_token_usage: { input_tokens: 0 }, model_context_window } } }) + "\n";
   writeFileSync(join(dir, "last-thread-id"), thread);
@@ -2060,11 +2060,49 @@ test("usage reports model calls, context and compactions from this run's rollout
     JSON.stringify({ type: "event_msg", payload: { type: "thread_settings_applied", thread_id: thread } }),
     call("resp_child", 120).trimEnd(),
   ].join("\n") + "\n");
-  expect(summary("")).toContain("1 call · context 120→120 · 10 input");
-  // Response IDs for a long run can exceed Linux's limit for one command-line argument.
+  expect(summary("")).toContain("1 call · context 120→120 · 120 input");
+  // Response IDs and per-response usage can exceed Linux's per-argument/environment limit.
   const calls = Array.from({ length: 2400 }, (_, i) => call(`resp_${String(i).padStart(50, "0")}`, i + 1));
   writeFileSync(rollout(thread), calls.join("") + calls[0]);
-  expect(summary("")).toContain("2400 calls · context 1→2.4k");
+  const pkg = join(dir, "prices/node_modules/@pydantic/genai-prices");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@pydantic/genai-prices", type: "module", main: "index.js" }));
+  writeFileSync(join(pkg, "index.js"), `export function calcPrice(usage) {
+    return { total_price: usage.input_tokens / 1000000, model_price: { input_mtok: 1, output_mtok: 1 } };
+  }`);
+  const longSummary = summary("");
+  expect(longSummary).toContain("2400 calls · context 1→2.4k");
+  expect(longSummary).toContain(" · $2.88");
+});
+
+test("resumed usage and prices count this run's responses instead of cumulative exec totals", () => {
+  const { dir, env } = fixture(), thread = "11111111-1111-1111-1111-111111111111";
+  const session = join(dir, "sessions/2026/12/05"), pkg = join(dir, "prices/node_modules/@pydantic/genai-prices");
+  mkdirSync(session, { recursive: true });
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@pydantic/genai-prices", type: "module", main: "index.js" }));
+  writeFileSync(join(pkg, "index.js"), `export function calcPrice(usage) {
+    return { total_price: usage.input_tokens > 250 ? 10 : 1,
+      model_price: { input_mtok: { base: 1, tiers: [{ start: 250, price: 10 }] }, output_mtok: 1 } };
+  }`);
+  const rollout = join(session, `rollout-2026-12-05T00-00-00-${thread}.jsonl`);
+  const record = (response_id: string, input_tokens: number, cached_input_tokens: number, output_tokens: number, reasoning_output_tokens: number) =>
+    JSON.stringify({ type: "token_usage_record", payload: { response_id, usage: { input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens } } }) + "\n";
+  writeFileSync(join(dir, "last-thread-id"), thread);
+  writeFileSync(rollout, record("old", 900, 600, 20, 5));
+  const cursor = Bun.spawnSync(["bun", join(scripts, "codex-patches.mjs"), "--baseline", thread], { env });
+  expect(cursor.exitCode).toBe(0);
+  writeFileSync(rollout, record("first", 100, 80, 10, 3) + record("retry", 200, 100, 20, 4) + record("retry", 200, 100, 20, 4), { flag: "a" });
+  writeFileSync(join(dir, "codex.jsonl"), [
+    { type: "turn.completed", usage: { input_tokens: 1000, cached_input_tokens: 680, output_tokens: 30, reasoning_output_tokens: 8 } },
+    { type: "turn.completed", usage: { input_tokens: 1200, cached_input_tokens: 780, output_tokens: 50, reasoning_output_tokens: 12 } },
+  ].map(record => JSON.stringify(record)).join("\n"));
+  const report = step("Run codex review").run.match(/^thread=\$\(cat "\$CODEX_HOME\/last-thread-id"\)\nrollouts=[\s\S]*?>> "\$GITHUB_STEP_SUMMARY"/m)![0];
+  const result = Bun.spawnSync(["bash", "-e", "-o", "pipefail", "-c", `true & PRICE_PID=$!\n${report}`], {
+    env: { ...env, baseline: cursor.stdout.toString(), MODEL_NAME: "test-model" },
+  });
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(join(dir, "summary.md"), "utf8")).toContain("2 calls · context 100→200 · 300 input, 60% cached · 30 output, 23.3% reasoning · ~$2.00");
 });
 
 test("usage waits for the price table installed by its own step", () => {

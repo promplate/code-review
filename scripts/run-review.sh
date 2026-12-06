@@ -199,8 +199,8 @@ if [ "$AGENT" != true ] && ! verdict && [ -s "$CODEX_HOME/last-thread-id" ]; the
       }
   fi
 fi
-# Tokens spent on this run, summed over every turn the hooks and the extra ask started.
-# The line and the turns the price reads come from one pass, so the price judges the same turns the counts describe.
+# Use this run's per-response usage: resumed exec streams can report cumulative session totals.
+# The line and the requests the price reads come from one pass.
 # The exec stream names the review thread even when another rollout was written later.
 thread=$(cat "$CODEX_HOME/last-thread-id")
 rollouts=("$CODEX_HOME"/sessions/*/*/*/rollout-*-"$thread".jsonl)
@@ -219,6 +219,7 @@ if [ -n "$thread" ] && [ "${#rollouts[@]}" -eq 1 ] && [ -f "${rollouts[0]}" ]; t
         # updates with a zeroed usage, so it can only supply the window, never a call or its context.
         elif $r.type == "token_usage_record" and (($r.payload.response_id) as $id | ((.seen // []) | index($id)) == null) then
           .seen = ((.seen // []) + [$r.payload.response_id])
+          | .requests = ((.requests // []) + [$r.payload.usage])
           | .calls += 1 | .end = ($r.payload.usage.input_tokens // 0) | .start //= .end
         elif $r.type == "event_msg" and $r.payload.type == "token_count" and $r.payload.info.model_context_window != null then
           .window = $r.payload.info.model_context_window
@@ -226,9 +227,10 @@ if [ -n "$thread" ] && [ "${#rollouts[@]}" -eq 1 ] && [ -f "${rollouts[0]}" ]; t
       | if .calls > 0 then del(.seen) else null end') || stats=null
   fi
 fi
-{ read -r usage; read -r turns; } < <(jq -Rrs --argjson stats "${stats:-null}" '
+{ read -r usage; read -r turns; } < <(jq -Rrs --slurpfile stats <(printf '%s\n' "${stats:-null}") '
   def h: if . >= 1000000 then "\(. / 100000 | round / 10)M" elif . >= 1000 then "\(. / 100 | round / 10)k" else "\(.)" end;
-  [split("\n")[] | fromjson? | objects | select(.type == "turn.completed") | .usage] as $turns
+  $stats[0] as $stats
+  | ($stats.requests // [split("\n")[] | fromjson? | objects | select(.type == "turn.completed") | .usage]) as $turns
   | ($turns | map(.input_tokens) | add // 0) as $input
   | ($turns | map(.cached_input_tokens) | add // 0) as $cached
   | ($turns | map(.output_tokens) | add // 0) as $output
@@ -240,10 +242,10 @@ fi
     end) as $head
   | ("\($head) · \($input | h) input, \(if $input > 0 then $cached * 1000 / $input | round / 10 else 0 end)% cached · \($output | h) output, \(if $output > 0 then $reasoning * 1000 / $output | round / 10 else 0 end)% reasoning",
      ($turns | map({input_tokens, cache_read_tokens: .cached_input_tokens, output_tokens}) | tojson))' < "$RUNNER_TEMP/codex.jsonl")
-# Each turn is priced on its own: a size tier applies per request, so summing first would charge every token at the tier the total reached.
+# Price each response separately so an agent loop's total cannot trigger a larger context-size tier.
 # The provider is whatever the config points at, and a model the table does not know has no price at all.
 wait "$PRICE_PID" || true
-price=$(cd "$RUNNER_TEMP/prices" 2>/dev/null && TURNS="$turns" bun -e '
+price=$(printf '%s\n' "$turns" | (cd "$RUNNER_TEMP/prices" 2>/dev/null && bun -e '
   import { calcPrice } from "@pydantic/genai-prices";
   // A tier that codex-config sets applies even when this input names none.
   let tier = process.env.SERVICE_TIER;
@@ -252,15 +254,15 @@ price=$(cd "$RUNNER_TEMP/prices" 2>/dev/null && TURNS="$turns" bun -e '
     tier = await config.exists() ? Bun.TOML.parse(await config.text()).service_tier : undefined;
   }
   const options = !tier || tier === "default" ? undefined : { priceContext: { service_tier: tier } };
-  const turns = JSON.parse(process.env.TURNS);
+  const turns = await Bun.stdin.json();
   const prices = turns.map((usage) => calcPrice(usage, process.env.MODEL_NAME, options));
-  // Size tiers combine requests this log cannot separate, and a requested service tier may be downgraded.
+  // Legacy exec totals can combine requests, and a requested service tier may be downgraded.
   if (prices.length && prices.every(Boolean)) {
     const total = prices.reduce((sum, price) => sum + price.total_price, 0);
     const tiered = prices.some(({ model_price }) => [model_price.input_mtok, model_price.output_mtok].some((rate) => rate !== null && typeof rate === "object"));
     console.log(`${tiered || options ? "~" : ""}$${total.toFixed(total < 1 ? 3 : 2)}`);
   }
-') || { echo "::warning::The price table could not be read; reporting usage without a price."; price=""; }
+')) || { echo "::warning::The price table could not be read; reporting usage without a price."; price=""; }
 detail="$usage${price:+ · $price}"
 echo "::notice::$MODEL_NAME usage: $detail"
 echo "**$MODEL_NAME usage** — $detail" >> "$GITHUB_STEP_SUMMARY"
