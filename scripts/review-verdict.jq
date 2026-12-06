@@ -11,9 +11,8 @@ else
   elif all(.commits[]; .sha != env.HEAD_SHA) then
     "Include the exact reviewed head SHA in commits."
   elif (.conclusion == "failure" or any(.commits[]; .sha == env.HEAD_SHA and .conclusion == "failure"))
-    and ((.summary | test("\\S")) | not)
-    and all(.annotations[]?; .level != "failure") then
-    "A failure needs a nonblank summary naming the blocking behavior, or a failure-level annotation for a verified blocker."
+    and ((.summary | test("\\S")) | not) then
+    "A failure needs a nonblank summary naming the blocking behavior and its consequence."
   else
     ""
   end

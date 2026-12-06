@@ -1294,12 +1294,14 @@ exit 23
 test("verdict retry requests the rejected field and keeps the head's separate conclusion", () => {
   const failure = { conclusion: "failure", summary: "", commits: [{ sha: "head", conclusion: "success" }],
     annotations: [{ path: "src/main.rs", line: 1, level: "warning", message: "Fixture warning" }] };
-  const explained = { ...failure, summary: "The response drops a terminal event." };
+  const explained = { ...failure, summary: "The response drops a terminal event, so clients never see completion." };
+  const annotated = { ...failure, summary: " \t", annotations: [{ ...failure.annotations[0], level: "failure" }] };
   for (const [first, second, diagnostic, exitCode] of [
     [failure, explained, "A failure needs a nonblank summary", 0],
     [{ ...explained, commits: [{ sha: "other", conclusion: "success" }] }, explained, "Include the exact reviewed head SHA", 0],
     [failure, failure, "A failure needs a nonblank summary", 1],
-    [{ ...failure, annotations: [{ ...failure.annotations[0], level: "failure" }] }, null, "", 0],
+    [annotated, { ...annotated, summary: explained.summary }, "A failure needs a nonblank summary", 0],
+    [{ ...failure, conclusion: "success" }, null, "", 0],
   ] as const) {
     const setup = fixture();
     writeFileSync(join(setup.dir, "first.json"), JSON.stringify(first));
