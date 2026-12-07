@@ -20,6 +20,10 @@ jq -cn --arg sha "$HEAD_SHA" --arg id "$CHECK_ID" '{sha: $sha, id: $id}' >> "$CO
 # Seed the hook receipts from the restored session before processing new activity.
 if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[]' "$CODEX_HOME/sessions/.github-deliveries.json" > "$RUNNER_TEMP/injected-deliveries.log"; else : > "$RUNNER_TEMP/injected-deliveries.log"; fi
 rm -f "$RUNNER_TEMP/injected.size"
+# Codex runs the project's own scripts, and some of those append to the job summary (platform's deploy script does).
+# Keep that file for this review's own lines; the path stays here so the usage line can still reach it.
+STEP_SUMMARY=${GITHUB_STEP_SUMMARY:-}
+unset GITHUB_STEP_SUMMARY
 if [ "$AGENT" = true ]; then
   SUBJECT="issue #$ISSUE_NUMBER" MENTION="#$ISSUE_NUMBER" COMMENT="gh issue comment $ISSUE_NUMBER --body-file -"
 elif [ -n "$PR_NUMBER" ]; then
@@ -263,6 +267,8 @@ price=$(cd "$RUNNER_TEMP/prices" 2>/dev/null && TURNS="$turns" bun -e '
 ') || { echo "::warning::The price table could not be read; reporting usage without a price."; price=""; }
 detail="$usage${price:+ · $price}"
 echo "::notice::$MODEL_NAME usage: $detail"
+# The review's own lines still reach the summary captured before Codex could touch it.
+[ -z "$STEP_SUMMARY" ] || GITHUB_STEP_SUMMARY=$STEP_SUMMARY
 echo "**$MODEL_NAME usage** — $detail" >> "$GITHUB_STEP_SUMMARY"
 [ "$AGENT" != true ] || [ "$ran" = 1 ] || { echo "::error::Codex failed before completing the issue run."; exit 1; }
 # Draft fix PRs opened during the review outlive this runner; keep their URLs beside the session so a retry can still mark them ready.
