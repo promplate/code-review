@@ -347,7 +347,7 @@ test("an invalid verdict on the current head still retries and reports the failu
   const setup = fixture("invalid-verdict"), result = setup.run();
   expect(result.exitCode).not.toBe(0);
   expect(existsSync(join(setup.temp, "retried"))).toBe(true);
-  expect(result.stdout.toString()).toContain("Codex returned no verdict");
+  expect(result.stdout.toString()).toContain("Codex returned no usable verdict — it marked");
   expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8"))).toMatchObject({status: "failed", published: false});
   expect(existsSync(join(setup.temp, "superseded"))).toBe(false);
 });
