@@ -245,7 +245,7 @@ restore() {
 }
 
 save() {
-  local key=$1 ref tree work attempt expected candidate tip rc sealed=false base=()
+  local key=$1 ref tree work attempt expected candidate tip seed seed_tip rc sealed=false base=()
   ref=$(ref_for "$key"); work=$(tmpdir); tree=$work/tree; mkdir -p "$tree"
   cleanup=$work; trap 'rm -rf "$cleanup"' EXIT
   build_tree "$CODEX_HOME" "$work"
@@ -261,6 +261,16 @@ save() {
         # Use an absent-ref lease so a writer that recreated the ref first keeps its snapshot.
         echo "::notice::The session ref $ref disappeared after it was restored; saving a fresh one."
         expected=""
+      fi
+      # A fork's first snapshot continues the snapshot it forked from, so the child ref's history
+      # reaches the parent's commits and both refs keep their shared chunks as one object each.
+      if [ -n "${FORK_KEY:-}" ]; then
+        seed=$(ref_for "$FORK_KEY")
+        if seed_tip=$(lookup_tip "$seed") && [ -n "$seed_tip" ] && retry_read -C "$work/repo" fetch -q --no-tags --depth 1 origin "$seed_tip"; then
+          git_ref -C "$work/repo" update-ref HEAD "$seed_tip"
+        else
+          echo "::notice::The session to fork from has no snapshot to continue; saving a root snapshot."
+        fi
       fi
     else
       tip=$(git_ref -C "$work/repo" rev-parse FETCH_HEAD)

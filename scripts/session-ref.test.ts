@@ -92,6 +92,30 @@ test("appends another commit and keeps the previous history", () => {
   expect(readFileSync(join(restored, "sessions/2026/11/30/rollout-2026-11-30T00-00-00-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl"), "utf8")).toContain("line three");
 });
 
+test("a fork's first snapshot continues the snapshot it forked from", () => {
+  const f = fixture();
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const parent = commitIn(f);
+  const child = join(f.root, "child"), sessions = join(child, "sessions/2026/11/30");
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(join(child, "last-thread-id"), "thread-2\n");
+  writeFileSync(join(sessions, "rollout-2026-11-30T00-00-00-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.jsonl"), "forked line\n");
+  const out = join(f.root, "fork-out");
+  expect(run(["save", "session-2"], { ...f.env, CODEX_HOME: child, FORK_KEY: "session-1", GITHUB_OUTPUT: out }).status).toBe(0);
+  const tip = commitIn(f, "fork-out"), ref = `refs/agent-sessions/${key("test-model", "session-2")}`;
+  expect(git(["--git-dir", f.remote, "rev-parse", `${tip}^`]).stdout.trim()).toBe(parent);
+  expect(git(["--git-dir", f.remote, "rev-list", "--count", ref]).stdout.trim()).toBe("2");
+});
+
+test("a fork whose source has no snapshot saves a root snapshot", () => {
+  const f = fixture();
+  const out = join(f.root, "fork-out");
+  expect(run(["save", "session-2"], { ...f.env, FORK_KEY: "missing", GITHUB_OUTPUT: out }).status).toBe(0);
+  expect(readFileSync(out, "utf8")).toContain("saved=true");
+  const ref = `refs/agent-sessions/${key("test-model", "session-2")}`;
+  expect(git(["--git-dir", f.remote, "rev-list", "--count", ref]).stdout.trim()).toBe("1");
+});
+
 test("does not append a commit when the snapshot is unchanged", () => {
   const f = fixture();
   expect(run(["save", "session-1"], f.env).status).toBe(0);
