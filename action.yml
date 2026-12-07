@@ -45,6 +45,9 @@ inputs:
       Optional prefix for the selected backend. Defaults are `agent-session` for artifacts, `agent-sessions` for git refs,
       and `code-review` for the Actions cache. See the README for each backend's naming and validation rules.
     default: ""
+  verdict-retries:
+    description: Times to ask Codex again for a review object it returned unusably, such as a contradiction or malformed JSON; 0 accepts only the first answer.
+    default: "4"
   service-tier:
     description: Provider service tier for reviews, such as `ultrafast` where the model advertises it; `default` or empty sends none.
   setup:
@@ -677,6 +680,7 @@ runs:
         LANGFUSE_CODEX_ENVIRONMENT: code-review
         LANGFUSE_CODEX_METADATA: '{"repository": "${{ github.repository }}", "pr": ${{ env.PR_NUMBER || ''null'' }}, "run_id": ${{ github.run_id }}, "head_sha": "${{ env.HEAD_SHA }}"}'
         SERVICE_TIER: ${{ inputs.service-tier }}
+        VERDICT_RETRIES: ${{ inputs.verdict-retries }}
         EXTRA_INSTRUCTIONS: ${{ inputs.instructions }}
       run: bash "$GITHUB_ACTION_PATH/scripts/run-review.sh"
 

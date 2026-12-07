@@ -15,6 +15,10 @@ on:
         description: Provider service tier for reviews, such as `ultrafast` where the model advertises it.
         type: string
         default: ""
+      verdict-retries:
+        description: Times to ask Codex again for a review object it returned unusably.
+        type: string
+        default: "4"
       session-key:
         description: Codex session this run continues; one per PR, or per branch for pushes, by default.
         type: string
@@ -102,6 +106,7 @@ jobs:
           codex-config: ${{ secrets.codex-config || inputs.codex-config }}
           codex-auth: ${{ secrets.codex-auth }}
           service-tier: ${{ inputs.service-tier }}
+          verdict-retries: ${{ inputs.verdict-retries }}
           session-key: ${{ inputs.session-key }}
           session-data-storage: ${{ inputs.session-data-storage }}
           session-data-storage-prefix: ${{ inputs.session-data-storage-prefix }}

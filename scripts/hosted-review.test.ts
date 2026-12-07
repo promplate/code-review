@@ -74,7 +74,14 @@ if(process.env.TEST_TRACE_ENV==='true' && process.env.REVIEW_TRACE_RELAY_URL) {
   const records=[{type:'session_meta',payload:{id:'fixture'}},{type:'event_msg',payload:{type:'task_started',turn_id:'turn'}},{type:'event_msg',payload:{type:'task_complete'}}];
   await Bun.write(process.env.CODEX_HOME+'/sessions/rollout-fixture.jsonl',records.map(record=>JSON.stringify({...record,timestamp})).join('\\n')+'\\n');
 }
-if(retry) await Bun.write(process.env.RUNNER_TEMP+'/retried','');
+if(retry) { await Bun.write(process.env.RUNNER_TEMP+'/retried',''); const f=process.env.RUNNER_TEMP+'/retry-count', n=Number((await Bun.file(f).text().catch(()=>''))||0); await Bun.write(f,String(n+1)); }
+if(mode==='worse-on-retry') {
+  // The first answer is unreadable; the one that replaces it is valid JSON naming another head.
+  const out=process.argv[process.argv.indexOf('--output-last-message')+1];
+  await Bun.write(out, retry ? JSON.stringify({conclusion:'success',summary:'Looks fine.',reactions:['+1'],commits:[{sha:'another-head',conclusion:'success'}],merge:null,annotations:[]}) : '{"summary":');
+  console.log(JSON.stringify({type:'thread.started',thread_id:'test-thread'}));
+  process.exit(0);
+}
 if(mode==='codex-fails'||(retry&&mode==='moved-on-retry-error')) process.exit(1);
 const invalid=mode==='stale-verdict'||mode==='invalid-verdict'||mode.startsWith('moved-on-retry');
 const commits=invalid
@@ -341,6 +348,24 @@ test("a non-object stderr line leaves the recovered verdict, thread and usage in
   expect(readFileSync(join(setup.state, "last-thread-id"), "utf8").trim()).toBe("test-thread");
   expect(result.stdout.toString()).toContain("17 input, 0% cached · 3 output");
   expect(existsSync(join(setup.temp, "retried"))).toBe(false);
+});
+
+test("the retries stop where verdict-retries says", () => {
+  const setup = fixture("invalid-verdict");
+  setup.run({ VERDICT_RETRIES: "2" });
+  // The same unusable answer comes back each time; the run asks twice and then reports it.
+  expect(readFileSync(join(setup.temp, "retry-count"), "utf8")).toBe("2");
+  const none = fixture("invalid-verdict");
+  expect(none.run({ VERDICT_RETRIES: "0" }).exitCode).not.toBe(0);
+  expect(existsSync(join(none.temp, "retried"))).toBe(false);
+});
+
+test("the reported problem describes the answer the run ended with", () => {
+  const setup = fixture("worse-on-retry"), result = setup.run({ VERDICT_RETRIES: "1" });
+  expect(result.exitCode).not.toBe(0);
+  expect(readFileSync(join(setup.temp, "retry-count"), "utf8")).toBe("1");
+  expect(result.stdout.toString()).toContain("it named no commits entry for");
+  expect(result.stdout.toString()).not.toContain("the JSON did not parse");
 });
 
 test("an invalid verdict on the current head still retries and reports the failure", () => {

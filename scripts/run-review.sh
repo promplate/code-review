@@ -182,36 +182,43 @@ verdict() { jq -e '.summary and (.commits | type == "array" and length > 0) and 
 supersede_stale_hosted_check() {
   [ "$REVIEW_HOSTED" != true ] || bash "$GITHUB_ACTION_PATH/scripts/publish-check.sh" --superseded-only
 }
-if [ "$AGENT" != true ] && ! verdict && [ -s "$CODEX_HOME/last-thread-id" ]; then
+# Name what made the response unusable: a contradiction the model can fix is not the same request as a missing one.
+diagnose() {
+  problem="it returned no review JSON"
+  [ -s "$RUNNER_TEMP/review.json" ] || return 0
+  if ! jq -e . "$RUNNER_TEMP/review.json" > /dev/null 2>&1; then problem="the JSON did not parse"
+  elif ! jq -e --arg sha "$HEAD_SHA" 'any(.commits[]?; .sha == $sha)' "$RUNNER_TEMP/review.json" > /dev/null 2>&1; then problem="it named no commits entry for $HEAD_SHA"
+  elif jq -e --arg sha "$HEAD_SHA" 'any(.commits[]?; .sha == $sha and .conclusion == "failure")
+      and ((.summary // "" | test("\\S")) | not) and ((any(.annotations[]?; .level == "failure")) | not)' "$RUNNER_TEMP/review.json" > /dev/null 2>&1; then problem="it marked $HEAD_SHA failed but left the summary empty, so the overall conclusion contradicts that entry"
+  else problem="it did not fill the review object as $GITHUB_ACTION_PATH/review-schema.json requires"; fi
+}
+# An unusable answer is asked again a bounded number of times, naming what was wrong each time.
+retries=${VERDICT_RETRIES:-4}
+[[ "$retries" =~ ^[0-9]+$ ]] || retries=4
+attempt=0
+while [ "$AGENT" != true ] && [ "$attempt" -lt "$retries" ] && ! verdict && [ -s "$CODEX_HOME/last-thread-id" ]; do
+  attempt=$((attempt + 1))
+  [ ! -s "$RUNNER_TEMP/superseded" ] || break
   supersede_stale_hosted_check
-  if [ ! -s "$RUNNER_TEMP/superseded" ]; then
-    # A capacity error leaves the thread intact but clears on its own schedule; one pause is cheaper than a failed review.
-    if grep -Eq 'capacity|overloaded|too many requests' "$RUNNER_TEMP/codex.jsonl"; then
-      sleep 30 | bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs"
-    fi
-    echo "::warning::Codex ended without a verdict; asking for the review object once."
-    # Name what made the response unusable: a contradiction the model can fix is not the same request as a missing one.
-    problem="it returned no review JSON"
-    if [ -s "$RUNNER_TEMP/review.json" ]; then
-      if ! jq -e . "$RUNNER_TEMP/review.json" > /dev/null 2>&1; then problem="the JSON did not parse"
-      elif ! jq -e --arg sha "$HEAD_SHA" 'any(.commits[]?; .sha == $sha)' "$RUNNER_TEMP/review.json" > /dev/null 2>&1; then problem="it named no commits entry for $HEAD_SHA"
-      elif jq -e --arg sha "$HEAD_SHA" 'any(.commits[]?; .sha == $sha and .conclusion == "failure")
-          and ((.summary // "" | test("\\S")) | not) and ((any(.annotations[]?; .level == "failure")) | not)' "$RUNNER_TEMP/review.json" > /dev/null 2>&1; then problem="it marked $HEAD_SHA failed but left the summary empty, so the overall conclusion contradicts that entry"
-      else problem="it did not fill the review object as $GITHUB_ACTION_PATH/review-schema.json requires"; fi
-    fi
-    retry_baseline=$(codex_patches --baseline "$(cat "$CODEX_HOME/last-thread-id")")
-    ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
-      --output-schema "$GITHUB_ACTION_PATH/review-schema.json" \
-      --output-last-message "$RUNNER_TEMP/review.json" \
-      "$(cat "$CODEX_HOME/last-thread-id")" \
-      "Your previous reply could not be published because $problem. Reply for $SUBJECT now with the full review JSON, running no further commands, with every field named as in $GITHUB_ACTION_PATH/review-schema.json. Include a commits entry for $HEAD_SHA — the commit this run publishes for — and if that entry is failure, the overall conclusion must be failure and the summary must say what blocks it. Put whatever remains unknown into the summary and judge on what you verified." \
-      < /dev/null 2>&1 | tee -a "$RUNNER_TEMP/codex.jsonl" | log "$retry_baseline" || {
-        retry_status=$?
-        supersede_stale_hosted_check
-        [ -s "$RUNNER_TEMP/superseded" ] || exit "$retry_status"
-      }
+  [ ! -s "$RUNNER_TEMP/superseded" ] || break
+  # A capacity error leaves the thread intact but clears on its own schedule; one pause is cheaper than a failed review.
+  if [ "$attempt" = 1 ] && grep -Eq 'capacity|overloaded|too many requests' "$RUNNER_TEMP/codex.jsonl"; then
+    sleep 30 | bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs"
   fi
-fi
+  echo "::warning::Codex ended without a usable verdict; asking again ($attempt of $retries)."
+  diagnose
+  retry_baseline=$(codex_patches --baseline "$(cat "$CODEX_HOME/last-thread-id")")
+  ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
+    --output-schema "$GITHUB_ACTION_PATH/review-schema.json" \
+    --output-last-message "$RUNNER_TEMP/review.json" \
+    "$(cat "$CODEX_HOME/last-thread-id")" \
+    "Your previous reply could not be published because $problem. Reply for $SUBJECT now with the full review JSON, running no further commands, with every field named as in $GITHUB_ACTION_PATH/review-schema.json. Include a commits entry for $HEAD_SHA — the commit this run publishes for — and if that entry is failure, the overall conclusion must be failure and the summary must say what blocks it. Put whatever remains unknown into the summary and judge on what you verified." \
+    < /dev/null 2>&1 | tee -a "$RUNNER_TEMP/codex.jsonl" | log "$retry_baseline" || {
+      retry_status=$?
+      supersede_stale_hosted_check
+      [ -s "$RUNNER_TEMP/superseded" ] || exit "$retry_status"
+    }
+done
 # Use this run's per-response usage: resumed exec streams can report cumulative session totals.
 # The line and the requests the price reads come from one pass.
 # The exec stream names the review thread even when another rollout was written later.
@@ -292,6 +299,8 @@ if [ "$AGENT" != true ] && [ ! -s "$RUNNER_TEMP/superseded" ] && ! verdict; then
   # Branch instructions leave the commit to the reviewer; this diagnostic belongs to the reviewed head.
   [ ! -s "$RUNNER_TEMP/review.json" ] || printf 'This review ended without a usable verdict. The reviewer returned:\n\n```json\n%s\n```\n' \
     "$(head -c 2000 "$RUNNER_TEMP/review.json")" | ${COMMENT//<sha>/$HEAD_SHA} || true
-  echo "::error::Codex returned no usable verdict — ${problem:-it did not answer the second request}: $(head -c 300 "$RUNNER_TEMP/review.json" 2>/dev/null)"
+  # Describe the answer this run ended with, not the one before its last request.
+  diagnose
+  echo "::error::Codex returned no usable verdict — ${problem:-it did not answer}: $(head -c 300 "$RUNNER_TEMP/review.json" 2>/dev/null)"
   exit 1
 fi
