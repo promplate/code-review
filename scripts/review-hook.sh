@@ -2,7 +2,7 @@
 input=$(cat)
 event=$(jq -r '.hook_event_name // ""' <<< "$input") || exit 0
 case $event in
-  PostToolUse)
+  PostToolUse | UserPromptSubmit)
     # A subagent's context never reaches the review, so only the root agent consumes shared activity.
     [ -z "$(jq -r '.agent_id // empty' <<< "$input")" ] || exit 0 ;;
   Stop) ;;

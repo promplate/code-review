@@ -38,6 +38,12 @@ printf '%s\n' "$CODEX_CONFIG" > "$CODEX_HOME/config.toml"
 [ -z "$CODEX_AUTH" ] || printf '%s' "$CODEX_AUTH" > "$CODEX_HOME/auth.json"
 # PostToolUse delivers new context before the model continues. Async hook output can be dropped when the turn ends.
 cat >> "$CODEX_HOME/config.toml" <<EOF
+# A review is triggered by the activity it must answer, so that activity has to be in context before the first
+# model call; PostToolUse alone would make the model act once before it hears what was asked.
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = "bash $GITHUB_ACTION_PATH/scripts/review-hook.sh"
 [[hooks.PostToolUse]]
 matcher = ".*"
 [[hooks.PostToolUse.hooks]]
