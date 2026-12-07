@@ -760,6 +760,7 @@ runs:
         SESSION_REF_BASE: ${{ steps.restore-session-ref.outputs.commit }}
         SESSION_REF_CACHE: ${{ steps.ref-snapshot.outputs.cache }}
         FORK_KEY: ${{ steps.check.outputs.fork-key }}
+        FORK_COMMIT: ${{ steps.restore-fork-ref.outputs.commit }}
         BROKER: ${{ inputs.broker }}
         ENCRYPT_SNAPSHOTS: ${{ steps.storage.outputs.encryption }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh

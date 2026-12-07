@@ -264,9 +264,13 @@ save() {
       fi
       # A fork's first snapshot continues the snapshot it forked from, so the child ref's history
       # reaches the parent's commits and both refs keep their shared chunks as one object each.
+      # Seed from the commit the fork restored: the parent may have advanced since, and the child
+      # carries the older state.
       if [ -n "${FORK_KEY:-}" ]; then
         seed=$(ref_for "$FORK_KEY")
-        if seed_tip=$(lookup_tip "$seed") && [ -n "$seed_tip" ] && retry_read -C "$work/repo" fetch -q --no-tags --depth 1 origin "$seed_tip"; then
+        seed_tip=${FORK_COMMIT:-}
+        [ -n "$seed_tip" ] || seed_tip=$(lookup_tip "$seed") || seed_tip=""
+        if [ -n "$seed_tip" ] && retry_read -C "$work/repo" fetch -q --no-tags --depth 1 origin "$seed_tip"; then
           git_ref -C "$work/repo" update-ref HEAD "$seed_tip"
         else
           echo "::notice::The session to fork from has no snapshot to continue; saving a root snapshot."
@@ -297,6 +301,17 @@ save() {
     GIT_ATTR_NOSYSTEM=1 git_ref -C "$work/repo" -c core.attributesFile=/dev/null add --force --all
     if git_ref -C "$work/repo" diff --cached --quiet; then
       candidate=$(git_ref -C "$work/repo" rev-parse HEAD)
+      # A seeded fork can match its source snapshot exactly, and then the child ref still has to be
+      # created before the snapshot counts as saved.
+      if [ "$rc" = 3 ]; then
+        git_ref -C "$work/repo" update-ref "$ref" "$candidate"
+        require_snapshot_url -C "$work/repo" remote get-url --push --all origin || return 1
+        if git_ref -C "$work/repo" push -q --force-with-lease="$ref:$expected" origin "refs/$SESSION_REF_PREFIX/*:refs/$SESSION_REF_PREFIX/*"; then
+          emit "saved=true" "commit=$candidate" "ref=$ref"; echo "Saved $ref at $candidate"; return 0
+        fi
+        echo "::notice::Retrying session snapshot push after a transient failure."
+        continue
+      fi
       emit "saved=true" "commit=$candidate" "ref=$ref"; echo "Session snapshot already at $candidate"; return 0
     fi
     git_ref -C "$work/repo" -c user.name=muspi-merol-review -c user.email=review@promplate.dev \
