@@ -10,7 +10,7 @@ import { fetchSnapshotKey, openSnapshotBytes, sealSnapshotBytes } from "./snapsh
 type FileEntry = { path: string; size: number; sha256: string };
 type Snapshot = { version: 2; model?: string; files: FileEntry[] };
 type Block = { path: string; object: string; size: number; sha256: string };
-type Manifest = { version: 1; snapshot: Snapshot; blocks: Block[] };
+type Manifest = { version: 1; session?: string; snapshot: Snapshot; blocks: Block[] };
 type Envelope = { version: 3; context?: string; bind?: string };
 const maxBlob = 100 * 1024 * 1024;
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -35,7 +35,7 @@ function readEnvelope(tree: string) {
   const envelope = JSON.parse(regular(join(tree, "manifest.json")).toString()) as Envelope;
   if (envelope?.version !== 3) throw new Error("Unsupported encrypted session snapshot");
   const context = isDigest(envelope.context) ? envelope.context : undefined;
-  if (context && typeof envelope.bind !== "string") throw new Error(decryptFailure);
+  if (context && !(typeof envelope.bind === "string" && envelope.bind.length >= 32)) throw new Error(decryptFailure);
   return { context, bind: envelope.bind };
 }
 
@@ -113,14 +113,16 @@ async function output(directory: string, build: (staging: string) => Promise<voi
 
 export async function sealTree(source: string, destination: string, context: string, key: CryptoKey, previous?: string, previousHash?: string) {
   const snapshot = validSnapshot(JSON.parse(regular(join(source, "manifest.json")).toString()));
-  const identity = (previous ? readEnvelope(previous).context : undefined) ?? previousHash ?? context;
+  let identity = previousHash ?? context;
   let base: Awaited<ReturnType<typeof readManifest>> | undefined;
   if (previous) {
+    // The previous tree only supplies the lineage identity and ciphertext to reuse; the child must
+    // still save its own snapshot when either cannot be read.
     try {
+      identity = readEnvelope(previous).context ?? identity;
       base = await readManifest(previous, identity, key);
-    } catch (error) {
-      // A base under another identity or key cannot be reused; anything else is corruption.
-      if (!(error instanceof Error) || error.message !== decryptFailure) throw error;
+    } catch {
+      base = undefined;
       console.error("::notice::The previous session snapshot cannot be reused; sealing every chunk anew.");
     }
   }
@@ -155,7 +157,7 @@ export async function sealTree(source: string, destination: string, context: str
       }
       if (size !== file.size || hash.digest("hex") !== file.sha256) throw new Error("The session changed while preparing its encrypted snapshot");
     }
-    const bytes = Buffer.from(JSON.stringify({ version: 1, snapshot, blocks } satisfies Manifest));
+    const bytes = Buffer.from(JSON.stringify({ version: 1, session: context, snapshot, blocks } satisfies Manifest));
     if (base?.bytes.equals(bytes)) {
       copyFileSync(join(previous!, "manifest.bin"), join(staging, "manifest.bin"));
     } else {
@@ -170,12 +172,15 @@ export async function sealTree(source: string, destination: string, context: str
 export async function openTree(source: string, destination: string, context: string, key: CryptoKey) {
   const envelope = readEnvelope(source);
   const identity = envelope.context ?? context;
-  if (envelope.bind) {
+  if (envelope.context) {
     try {
-      await openSnapshotBytes(Buffer.from(envelope.bind, "hex"), key, bindData(identity, context));
+      await openSnapshotBytes(Buffer.from(envelope.bind!, "hex"), key, bindData(identity, context));
     } catch { throw new Error(decryptFailure); }
   }
   const { manifest } = await readManifest(source, identity, key);
+  // The manifest is authenticated inside the snapshot: it keeps a stripped or swapped envelope
+  // from passing a fork's snapshot off as its source's session, where both share one identity.
+  if (manifest.session !== undefined && manifest.session !== context) throw new Error(decryptFailure);
   const byFile = new Map<string, Block[]>();
   for (const block of manifest.blocks) {
     const prefix = block.path.slice(0, block.path.lastIndexOf("/") + 1);

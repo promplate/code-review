@@ -113,6 +113,46 @@ test("wrong repository key or session identity publishes no plaintext", async ()
   }
 });
 
+test("a stripped, emptied or forged bind refuses to open", async () => {
+  for (const bind of [undefined, "", "00".repeat(32)]) {
+    const encrypted = temp(), target = temp();
+    await sealTree(plainTree({ "sessions/a.jsonl": ["secret\n"] }), encrypted, context, key);
+    const envelope = JSON.parse(readFileSync(join(encrypted, "manifest.json"), "utf8"));
+    writeFileSync(join(encrypted, "manifest.json"), JSON.stringify(bind === undefined ? { version: 3, context: envelope.context } : { version: 3, context: envelope.context, bind }));
+    await expect(openTree(encrypted, target, context, key)).rejects.toThrow("could not be decrypted");
+    expect(files(target)).toEqual([]);
+  }
+});
+
+test("a fork's snapshot refuses to open as its source session", async () => {
+  const child = digest("model\0session-2");
+  const parent = temp(), fork = temp();
+  await sealTree(plainTree({ "sessions/a.jsonl": ["inherited\n"] }), parent, context, key);
+  await sealTree(plainTree({ "sessions/a.jsonl": ["inherited\n", "child\n"] }), fork, child, key, parent, context);
+  const restored = temp();
+  await openTree(fork, restored, child, key);
+  expect(readFileSync(join(restored, "sessions/a.jsonl"), "utf8")).toBe("inherited\nchild\n");
+  // Both sessions share the lineage identity, so only the manifest's authenticated session keeps a
+  // stripped or source-stamped envelope from passing the fork off as its parent.
+  for (const envelope of [{ version: 3 }, JSON.parse(readFileSync(join(parent, "manifest.json"), "utf8"))]) {
+    const spoofed = temp(), target = temp();
+    cpSync(fork, spoofed, { recursive: true });
+    writeFileSync(join(spoofed, "manifest.json"), JSON.stringify(envelope));
+    await expect(openTree(spoofed, target, context, key)).rejects.toThrow("could not be decrypted");
+    expect(files(target)).toEqual([]);
+  }
+});
+
+test("an unreadable previous snapshot still seals a fresh one", async () => {
+  const previous = temp(), destination = temp();
+  await sealTree(plainTree({ "sessions/a.jsonl": ["parent\n"] }), previous, context, key);
+  writeFileSync(join(previous, "manifest.json"), JSON.stringify({ version: 3, context }));
+  await sealTree(plainTree({ "sessions/a.jsonl": ["child\n"] }), destination, digest("model\0session-2"), key, previous, context);
+  const restored = temp();
+  await openTree(destination, restored, digest("model\0session-2"), key);
+  expect(readFileSync(join(restored, "sessions/a.jsonl"), "utf8")).toBe("child\n");
+});
+
 test("manifest or chunk corruption leaves no partial session or receipts", async () => {
   const encrypted = temp();
   await sealTree(plainTree({ "sessions/a.jsonl": ["first\n", "second\n"], "check-runs.jsonl": ['{"published":true}\n'] }), encrypted, context, key);
