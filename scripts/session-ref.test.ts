@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -542,7 +542,7 @@ test("encrypted Git snapshots migrate v2, reuse unchanged ciphertext and restore
     const saved = await runAsync(["save", "session-1"], env);
     expect(saved.stderr).toBe(""); expect(saved.status).toBe(0);
     const first = commitIn(f, "sealed");
-    expect(JSON.parse(git(["--git-dir", f.remote, "show", `${first}:manifest.json`]).stdout)).toEqual({ version: 3 });
+    expect(JSON.parse(git(["--git-dir", f.remote, "show", `${first}:manifest.json`]).stdout)).toEqual({ version: 3, context: key("test-model", "session-1"), bind: expect.any(String) });
     const chunks = (commit: string) => git(["--git-dir", f.remote, "ls-tree", "-r", "--name-only", commit, "chunks"]).stdout.trim().split("\n");
     const previous = chunks(first);
     expect((await runAsync(["save", "session-1"], { ...env, SESSION_REF_BASE: first, GITHUB_OUTPUT: join(f.root, "same") })).status).toBe(0);
@@ -560,6 +560,37 @@ test("encrypted Git snapshots migrate v2, reuse unchanged ciphertext and restore
     expect((await runAsync(["restore", "session-1", wrong], { ...env, ...provider.env("other") })).status).not.toBe(0);
     expect(existsSync(wrong)).toBe(false);
     expect(git(["--git-dir", f.remote, "rev-parse", f.ref]).stdout.trim()).toBe(next);
+  } finally { provider.stop(); }
+}, 15_000);
+
+test("a fork reuses inherited ciphertext and keeps its lineage's encryption identity", async () => {
+  const f = fixture(), provider = broker();
+  try {
+    const env = { ...f.env, ...provider.env(), SESSION_REF_CACHE: join(f.root, "cache") };
+    expect((await runAsync(["save", "session-1"], { ...env, GITHUB_OUTPUT: join(f.root, "sealed") })).status).toBe(0);
+    const source = commitIn(f, "sealed");
+    const objects = (commit: string) => new Set(git(["--git-dir", f.remote, "ls-tree", "-r", "--name-only", commit, "chunks"]).stdout.trim().split("\n"));
+    const generation = (name: string) => `rollout-2026-12-01T00-00-00-${name}.jsonl`;
+    const fork = async (home: string, key: string, base: string, name: string, line: string) => {
+      const lineage = join(home, "sessions/2026/12/01");
+      mkdirSync(lineage, { recursive: true });
+      writeFileSync(join(lineage, generation(name)), `${line}\n`);
+      const out = join(f.root, `${name}-out`);
+      expect((await runAsync(["save", key], { ...env, CODEX_HOME: home, FORK_KEY: key === "session-2" ? "session-1" : "session-2", FORK_COMMIT: base, GITHUB_OUTPUT: out })).status).toBe(0);
+      return commitIn(f, `${name}-out`);
+    };
+    const child = join(f.root, "child"); cpSync(f.home, child, { recursive: true });
+    const first = await fork(child, "session-2", source, "aaaaaaaa", "forked line");
+    for (const object of objects(source)) expect(objects(first).has(object)).toBe(true);
+    expect(objects(first).size).toBeGreaterThan(objects(source).size);
+    expect(JSON.parse(git(["--git-dir", f.remote, "show", `${first}:manifest.json`]).stdout)).toEqual({ version: 3, context: key("test-model", "session-1"), bind: expect.any(String) });
+    const grand = join(f.root, "grand"); cpSync(child, grand, { recursive: true });
+    const second = await fork(grand, "session-3", first, "bbbbbbbb", "forked again");
+    for (const object of objects(first)) expect(objects(second).has(object)).toBe(true);
+    expect(JSON.parse(git(["--git-dir", f.remote, "show", `${second}:manifest.json`]).stdout)).toEqual({ version: 3, context: key("test-model", "session-1"), bind: expect.any(String) });
+    const restored = join(f.root, "restored");
+    expect((await runAsync(["restore", "session-3", restored], env)).status).toBe(0);
+    expect(readFileSync(join(restored, "sessions/2026/12/01", generation("bbbbbbbb")), "utf8")).toContain("forked again");
   } finally { provider.stop(); }
 }, 15_000);
 

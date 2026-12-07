@@ -1,5 +1,5 @@
 // The Git encoding is private to the action. Codex only receives restored session files.
-// seal <plain-tree> <encrypted-tree> <session-hash> [<previous-encrypted-tree>]
+// seal <plain-tree> <encrypted-tree> <session-hash> [<previous-encrypted-tree> [<previous-hash>]]
 // open <encrypted-tree> <session-dir> <session-hash>
 import { createHash } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync, writeSync } from "node:fs";
@@ -11,6 +11,7 @@ type FileEntry = { path: string; size: number; sha256: string };
 type Snapshot = { version: 2; model?: string; files: FileEntry[] };
 type Block = { path: string; object: string; size: number; sha256: string };
 type Manifest = { version: 1; snapshot: Snapshot; blocks: Block[] };
+type Envelope = { version: 3; context?: string; bind?: string };
 const maxBlob = 100 * 1024 * 1024;
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const isDigest = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
@@ -21,6 +22,31 @@ const blockPath = /^chunks\/[0-9a-f]{64}\/[0-9]{6,8}(?:-[0-9]{8})?$/;
 function aad(context: string, name: string) {
   if (!isDigest(context)) throw new Error("Invalid session identity for encryption");
   return Buffer.from(`code-review-session-ref-v3\0${context}\0${name}`);
+}
+
+// The plaintext envelope records the lineage identity the chunks were sealed under, so a fork can
+// reuse the ciphertext it inherited instead of re-encrypting it. The bind, only a repository key
+// holder can produce, ties that identity to the session key: a snapshot moved to another session's
+// ref keeps failing to open, the way it did when every chunk carried its own session's identity.
+function readEnvelope(tree: string) {
+  const envelope = JSON.parse(regular(join(tree, "manifest.json")).toString()) as Envelope;
+  if (envelope?.version !== 3) throw new Error("Unsupported encrypted session snapshot");
+  const context = isDigest(envelope.context) ? envelope.context : undefined;
+  if (context && typeof envelope.bind !== "string") throw new Error("The session manifest could not be decrypted or its repository key or session identity changed");
+  return { context, bind: envelope.bind };
+}
+
+function bindData(identity: string, session: string) {
+  if (!isDigest(identity) || !isDigest(session)) throw new Error("Invalid session identity for encryption");
+  return Buffer.from(`code-review-session-ref-v3-bind\0${identity}\0${session}`);
+}
+
+// Deterministic, so an unchanged save keeps its envelope byte for byte, and bound to the pair, so
+// one identity never reuses another's nonce.
+async function sealBind(identity: string, session: string, key: CryptoKey) {
+  const data = bindData(identity, session);
+  const iv = createHash("sha256").update("bind-iv\0").update(data).digest().subarray(0, 12);
+  return Buffer.concat([iv, new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: data }, key, new Uint8Array(0)))]).toString("hex");
 }
 
 function regular(path: string) {
@@ -82,9 +108,10 @@ async function output(directory: string, build: (staging: string) => Promise<voi
   } finally { rmSync(staging, { recursive: true, force: true }); }
 }
 
-export async function sealTree(source: string, destination: string, context: string, key: CryptoKey, previous?: string) {
+export async function sealTree(source: string, destination: string, context: string, key: CryptoKey, previous?: string, previousHash?: string) {
   const snapshot = validSnapshot(JSON.parse(regular(join(source, "manifest.json")).toString()));
-  const base = previous ? await readManifest(previous, context, key) : undefined;
+  const identity = (previous ? readEnvelope(previous).context : undefined) ?? previousHash ?? context;
+  const base = previous ? await readManifest(previous, identity, key).catch(() => undefined) : undefined;
   const older = new Map(base?.manifest.blocks.map(block => [block.path, block]) ?? []);
   await output(destination, async staging => {
     const blocks: Block[] = [];
@@ -107,7 +134,7 @@ export async function sealTree(source: string, destination: string, context: str
           // Reuse the original ciphertext; never reuse its nonce for a new encryption operation.
           cipher = readCipher(previous!, old.object);
         } else {
-          cipher = await sealSnapshotBytes(gzipSync(plain), key, aad(context, path));
+          cipher = await sealSnapshotBytes(gzipSync(plain), key, aad(identity, path));
         }
         if (cipher.length > maxBlob) throw new Error("Encrypted session chunks must fit GitHub's blob limit");
         const object = digest(cipher) + ".bin";
@@ -120,16 +147,23 @@ export async function sealTree(source: string, destination: string, context: str
     if (base?.bytes.equals(bytes)) {
       copyFileSync(join(previous!, "manifest.bin"), join(staging, "manifest.bin"));
     } else {
-      const sealed = await sealSnapshotBytes(gzipSync(bytes), key, aad(context, "manifest"));
+      const sealed = await sealSnapshotBytes(gzipSync(bytes), key, aad(identity, "manifest"));
       if (sealed.length > maxBlob) throw new Error("Encrypted session manifest exceeds GitHub's blob limit");
       writeFileSync(join(staging, "manifest.bin"), sealed, { mode: 0o600 });
     }
-    writeFileSync(join(staging, "manifest.json"), '{"version":3}\n');
+    writeFileSync(join(staging, "manifest.json"), JSON.stringify({ version: 3, context: identity, bind: await sealBind(identity, context, key) } satisfies Envelope) + "\n");
   });
 }
 
 export async function openTree(source: string, destination: string, context: string, key: CryptoKey) {
-  const { manifest } = await readManifest(source, context, key);
+  const envelope = readEnvelope(source);
+  const identity = envelope.context ?? context;
+  if (envelope.bind) {
+    try {
+      await openSnapshotBytes(Buffer.from(envelope.bind, "hex"), key, bindData(identity, context));
+    } catch { throw new Error("The session manifest could not be decrypted or its repository key or session identity changed"); }
+  }
+  const { manifest } = await readManifest(source, identity, key);
   const byFile = new Map<string, Block[]>();
   for (const block of manifest.blocks) {
     const prefix = block.path.slice(0, block.path.lastIndexOf("/") + 1);
@@ -149,7 +183,7 @@ export async function openTree(source: string, destination: string, context: str
         for (const block of blocks) {
           let plain: Buffer;
           try {
-            plain = gunzipSync(await openSnapshotBytes(readCipher(source, block.object), key, aad(context, block.path)), { maxOutputLength: block.size + 1 });
+            plain = gunzipSync(await openSnapshotBytes(readCipher(source, block.object), key, aad(identity, block.path)), { maxOutputLength: block.size + 1 });
           } catch { throw new Error("A session block could not be decrypted or is corrupt"); }
           if (plain.length !== block.size || digest(plain) !== block.sha256) throw new Error("Session block digest mismatch");
           hash.update(plain); size += plain.length;
@@ -167,11 +201,11 @@ export async function openTree(source: string, destination: string, context: str
 }
 
 if (import.meta.main) {
-  const [command, source, destination, context, previous] = process.argv.slice(2);
+  const [command, source, destination, context, previous, previousHash] = process.argv.slice(2);
   if (!source || !destination || !context || !["seal", "open"].includes(command)) {
-    throw new Error("Usage: session-ref-crypto.ts seal <plain-tree> <encrypted-tree> <session-hash> [<previous-tree>] | open <encrypted-tree> <session-dir> <session-hash>");
+    throw new Error("Usage: session-ref-crypto.ts seal <plain-tree> <encrypted-tree> <session-hash> [<previous-tree> [<previous-hash>]] | open <encrypted-tree> <session-dir> <session-hash>");
   }
   const key = await fetchSnapshotKey();
-  if (command === "seal") await sealTree(source, destination, context, key, previous);
+  if (command === "seal") await sealTree(source, destination, context, key, previous, previousHash);
   else await openTree(source, destination, context, key);
 }

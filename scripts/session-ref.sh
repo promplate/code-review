@@ -245,7 +245,7 @@ restore() {
 }
 
 save() {
-  local key=$1 ref tree work attempt expected candidate tip seed seed_tip rc sealed=false base=()
+  local key=$1 ref tree work attempt expected candidate tip seed seed_tip rc sealed=false base=() base_hash=()
   ref=$(ref_for "$key"); work=$(tmpdir); tree=$work/tree; mkdir -p "$tree"
   cleanup=$work; trap 'rm -rf "$cleanup"' EXIT
   build_tree "$CODEX_HOME" "$work"
@@ -272,6 +272,12 @@ save() {
         [ -n "$seed_tip" ] || seed_tip=$(lookup_tip "$seed") || seed_tip=""
         if [ -n "$seed_tip" ] && retry_read -C "$work/repo" fetch -q --no-tags --depth 1 origin "$seed_tip"; then
           git_ref -C "$work/repo" update-ref HEAD "$seed_tip"
+          # The fork keeps its source's chunk identity, so the ciphertext it inherited stays
+          # reusable instead of being re-encrypted under a fresh nonce.
+          if [ "$encryption" = true ] && git_ref -C "$work/repo" show FETCH_HEAD:manifest.json | jq -e '.version == 3' >/dev/null 2>&1; then
+            export_tree "$work/repo" "$work/base-encrypted"
+            base=("$work/base-encrypted"); base_hash=("$(key_hash "$FORK_KEY")")
+          fi
         else
           echo "::notice::The session to fork from has no snapshot to continue; saving a root snapshot."
         fi
@@ -293,7 +299,7 @@ save() {
         export_tree "$work/repo" "$work/base-encrypted"
         base=("$work/base-encrypted")
       fi
-      crypt_tree seal "$tree" "$work/sealed" "$(key_hash "$key")" ${base[@]+"${base[@]}"}
+      crypt_tree seal "$tree" "$work/sealed" "$(key_hash "$key")" ${base[@]+"${base[@]}"} ${base_hash[@]+"${base_hash[@]}"}
       tree=$work/sealed; sealed=true
     fi
     cp -R "$tree"/. "$work/repo"/

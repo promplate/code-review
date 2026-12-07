@@ -54,7 +54,7 @@ test("encrypted refs restore only native session files with every original byte"
   const source = plainTree(data), encrypted = temp(), restored = temp();
   const original = files(source).map(path => [path, digest(readFileSync(join(source, path)))]);
   await sealTree(source, encrypted, context, key);
-  expect(JSON.parse(readFileSync(join(encrypted, "manifest.json"), "utf8"))).toEqual({ version: 3 });
+  expect(JSON.parse(readFileSync(join(encrypted, "manifest.json"), "utf8"))).toEqual({ version: 3, context, bind: expect.any(String) });
   for (const path of files(encrypted)) {
     expect(path === "manifest.json" || path === "manifest.bin" || /^chunks\/[a-f0-9]{64}\.bin$/.test(path)).toBe(true);
     const bytes = readFileSync(join(encrypted, path));
