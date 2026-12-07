@@ -19,9 +19,12 @@ const isSize = (value: unknown): value is number => Number.isSafeInteger(value) 
 const objectName = /^[0-9a-f]{64}\.bin$/;
 const blockPath = /^chunks\/[0-9a-f]{64}\/[0-9]{6,8}(?:-[0-9]{8})?$/;
 
+const decryptFailure = "The session manifest could not be decrypted or its repository key or session identity changed";
+const tagged = (domain: string, ...parts: string[]) => Buffer.from(`code-review-session-ref-v3${domain}\0${parts.join("\0")}`);
+
 function aad(context: string, name: string) {
   if (!isDigest(context)) throw new Error("Invalid session identity for encryption");
-  return Buffer.from(`code-review-session-ref-v3\0${context}\0${name}`);
+  return tagged("", context, name);
 }
 
 // The plaintext envelope records the lineage identity the chunks were sealed under, so a fork can
@@ -32,21 +35,22 @@ function readEnvelope(tree: string) {
   const envelope = JSON.parse(regular(join(tree, "manifest.json")).toString()) as Envelope;
   if (envelope?.version !== 3) throw new Error("Unsupported encrypted session snapshot");
   const context = isDigest(envelope.context) ? envelope.context : undefined;
-  if (context && typeof envelope.bind !== "string") throw new Error("The session manifest could not be decrypted or its repository key or session identity changed");
+  if (context && typeof envelope.bind !== "string") throw new Error(decryptFailure);
   return { context, bind: envelope.bind };
 }
 
 function bindData(identity: string, session: string) {
   if (!isDigest(identity) || !isDigest(session)) throw new Error("Invalid session identity for encryption");
-  return Buffer.from(`code-review-session-ref-v3-bind\0${identity}\0${session}`);
+  return tagged("-bind", identity, session);
 }
 
-// Deterministic, so an unchanged save keeps its envelope byte for byte, and bound to the pair, so
-// one identity never reuses another's nonce.
+// Deterministic, so an unchanged save keeps its envelope byte for byte: the nonce derives from the
+// bound pair and the plaintext is always empty, so this seals the same message under the same pair
+// and never reuses a nonce for a different one.
 async function sealBind(identity: string, session: string, key: CryptoKey) {
   const data = bindData(identity, session);
   const iv = createHash("sha256").update("bind-iv\0").update(data).digest().subarray(0, 12);
-  return Buffer.concat([iv, new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: data }, key, new Uint8Array(0)))]).toString("hex");
+  return (await sealSnapshotBytes(new Uint8Array(0), key, data, iv)).toString("hex");
 }
 
 function regular(path: string) {
@@ -68,11 +72,10 @@ function validSnapshot(value: Snapshot) {
 }
 
 async function readManifest(tree: string, context: string, key: CryptoKey) {
-  if (JSON.parse(regular(join(tree, "manifest.json")).toString()).version !== 3) throw new Error("Unsupported encrypted session snapshot");
   let bytes: Buffer;
   try {
     bytes = gunzipSync(await openSnapshotBytes(regular(join(tree, "manifest.bin")), key, aad(context, "manifest")));
-  } catch { throw new Error("The session manifest could not be decrypted or its repository key or session identity changed"); }
+  } catch { throw new Error(decryptFailure); }
   const manifest = JSON.parse(bytes.toString()) as Manifest;
   if (manifest?.version !== 1 || !Array.isArray(manifest.blocks)) throw new Error("Unsupported encrypted session manifest");
   validSnapshot(manifest.snapshot);
@@ -111,7 +114,16 @@ async function output(directory: string, build: (staging: string) => Promise<voi
 export async function sealTree(source: string, destination: string, context: string, key: CryptoKey, previous?: string, previousHash?: string) {
   const snapshot = validSnapshot(JSON.parse(regular(join(source, "manifest.json")).toString()));
   const identity = (previous ? readEnvelope(previous).context : undefined) ?? previousHash ?? context;
-  const base = previous ? await readManifest(previous, identity, key).catch(() => undefined) : undefined;
+  let base: Awaited<ReturnType<typeof readManifest>> | undefined;
+  if (previous) {
+    try {
+      base = await readManifest(previous, identity, key);
+    } catch (error) {
+      // A base under another identity or key cannot be reused; anything else is corruption.
+      if (!(error instanceof Error) || error.message !== decryptFailure) throw error;
+      console.error("::notice::The previous session snapshot cannot be reused; sealing every chunk anew.");
+    }
+  }
   const older = new Map(base?.manifest.blocks.map(block => [block.path, block]) ?? []);
   await output(destination, async staging => {
     const blocks: Block[] = [];
@@ -161,7 +173,7 @@ export async function openTree(source: string, destination: string, context: str
   if (envelope.bind) {
     try {
       await openSnapshotBytes(Buffer.from(envelope.bind, "hex"), key, bindData(identity, context));
-    } catch { throw new Error("The session manifest could not be decrypted or its repository key or session identity changed"); }
+    } catch { throw new Error(decryptFailure); }
   }
   const { manifest } = await readManifest(source, identity, key);
   const byFile = new Map<string, Block[]>();

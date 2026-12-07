@@ -21,8 +21,7 @@ export async function fetchSnapshotKey() {
 }
 
 // The legacy CRSNP1 envelope is its marker followed by these IV and ciphertext bytes.
-export async function sealSnapshotBytes(plain: Uint8Array, key: CryptoKey, additionalData?: Uint8Array) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
+export async function sealSnapshotBytes(plain: Uint8Array, key: CryptoKey, additionalData?: Uint8Array, iv: Uint8Array<ArrayBuffer> = crypto.getRandomValues(new Uint8Array(12))) {
   const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData }, key, plain);
   return Buffer.concat([iv, new Uint8Array(sealed)]);
 }

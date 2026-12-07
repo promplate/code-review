@@ -244,8 +244,14 @@ restore() {
   echo "Restored $ref into $dest"
 }
 
+# Stage the fetched snapshot's tree as the seal base when it is an encrypted snapshot.
+encrypted_base() {
+  git_ref -C "$1" show FETCH_HEAD:manifest.json | jq -e '.version == 3' >/dev/null 2>&1 || return 1
+  export_tree "$1" "$2"
+}
+
 save() {
-  local key=$1 ref tree work attempt expected candidate tip seed seed_tip rc sealed=false base=() base_hash=()
+  local key=$1 ref tree work attempt expected candidate tip seed seed_tip base_hash rc sealed=false base=()
   ref=$(ref_for "$key"); work=$(tmpdir); tree=$work/tree; mkdir -p "$tree"
   cleanup=$work; trap 'rm -rf "$cleanup"' EXIT
   build_tree "$CODEX_HOME" "$work"
@@ -274,9 +280,8 @@ save() {
           git_ref -C "$work/repo" update-ref HEAD "$seed_tip"
           # The fork keeps its source's chunk identity, so the ciphertext it inherited stays
           # reusable instead of being re-encrypted under a fresh nonce.
-          if [ "$encryption" = true ] && git_ref -C "$work/repo" show FETCH_HEAD:manifest.json | jq -e '.version == 3' >/dev/null 2>&1; then
-            export_tree "$work/repo" "$work/base-encrypted"
-            base=("$work/base-encrypted"); base_hash=("$(key_hash "$FORK_KEY")")
+          if [ "$encryption" = true ] && [ "${#base[@]}" -eq 0 ] && encrypted_base "$work/repo" "$work/base-encrypted"; then
+            base=("$work/base-encrypted"); base_hash=$(key_hash "$FORK_KEY")
           fi
         else
           echo "::notice::The session to fork from has no snapshot to continue; saving a root snapshot."
@@ -295,11 +300,10 @@ save() {
       git_ref -C "$work/repo" update-ref HEAD "$tip"
     fi
     if [ "$encryption" = true ] && [ "$sealed" = false ]; then
-      if [ "$rc" = 0 ] && git_ref -C "$work/repo" show FETCH_HEAD:manifest.json | jq -e '.version == 3' >/dev/null; then
-        export_tree "$work/repo" "$work/base-encrypted"
+      if [ "$rc" = 0 ] && encrypted_base "$work/repo" "$work/base-encrypted"; then
         base=("$work/base-encrypted")
       fi
-      crypt_tree seal "$tree" "$work/sealed" "$(key_hash "$key")" ${base[@]+"${base[@]}"} ${base_hash[@]+"${base_hash[@]}"}
+      crypt_tree seal "$tree" "$work/sealed" "$(key_hash "$key")" ${base[@]+"${base[@]}"} ${base_hash:+"$base_hash"}
       tree=$work/sealed; sealed=true
     fi
     cp -R "$tree"/. "$work/repo"/

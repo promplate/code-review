@@ -66,6 +66,10 @@ test("appends a complete snapshot and restores its exact bytes", () => {
 });
 
 const commitIn = (f: ReturnType<typeof fixture>, name = "out") => readFileSync(join(f.root, name), "utf8").match(/commit=([0-9a-f]+)/)![1];
+const chunkObjects = (f: ReturnType<typeof fixture>, commit: string) =>
+  new Set(git(["--git-dir", f.remote, "ls-tree", "-r", "--name-only", commit, "chunks"]).stdout.trim().split("\n"));
+const expectSealedEnvelope = (f: ReturnType<typeof fixture>, commit: string, context: string) =>
+  expect(JSON.parse(git(["--git-dir", f.remote, "show", `${commit}:manifest.json`]).stdout)).toEqual({ version: 3, context, bind: expect.any(String) });
 
 test("appends another commit and keeps the previous history", () => {
   const f = fixture();
@@ -542,16 +546,15 @@ test("encrypted Git snapshots migrate v2, reuse unchanged ciphertext and restore
     const saved = await runAsync(["save", "session-1"], env);
     expect(saved.stderr).toBe(""); expect(saved.status).toBe(0);
     const first = commitIn(f, "sealed");
-    expect(JSON.parse(git(["--git-dir", f.remote, "show", `${first}:manifest.json`]).stdout)).toEqual({ version: 3, context: key("test-model", "session-1"), bind: expect.any(String) });
-    const chunks = (commit: string) => git(["--git-dir", f.remote, "ls-tree", "-r", "--name-only", commit, "chunks"]).stdout.trim().split("\n");
-    const previous = chunks(first);
+    expectSealedEnvelope(f, first, key("test-model", "session-1"));
+    const previous = chunkObjects(f, first);
     expect((await runAsync(["save", "session-1"], { ...env, SESSION_REF_BASE: first, GITHUB_OUTPUT: join(f.root, "same") })).status).toBe(0);
     expect(commitIn(f, "same")).toBe(first);
     appendFileSync(f.rollout, "one additional tool result\n");
     expect((await runAsync(["save", "session-1"], { ...env, SESSION_REF_BASE: first, GITHUB_OUTPUT: join(f.root, "next") })).status).toBe(0);
-    const next = commitIn(f, "next"), latest = chunks(next);
-    expect(latest.filter(path => !previous.includes(path))).toHaveLength(1);
-    expect(previous.every(path => latest.includes(path))).toBe(true);
+    const next = commitIn(f, "next"), latest = chunkObjects(f, next);
+    expect([...latest].filter(path => !previous.has(path))).toHaveLength(1);
+    expect([...previous].every(path => latest.has(path))).toBe(true);
     const restored = join(f.root, "restored");
     expect((await runAsync(["restore", "session-1", restored], { ...env, ENCRYPT_SNAPSHOTS: "false" })).status).toBe(0);
     expect(readFileSync(join(restored, f.rollout.slice(f.home.length + 1)))).toEqual(readFileSync(f.rollout));
@@ -569,7 +572,7 @@ test("a fork reuses inherited ciphertext and keeps its lineage's encryption iden
     const env = { ...f.env, ...provider.env(), SESSION_REF_CACHE: join(f.root, "cache") };
     expect((await runAsync(["save", "session-1"], { ...env, GITHUB_OUTPUT: join(f.root, "sealed") })).status).toBe(0);
     const source = commitIn(f, "sealed");
-    const objects = (commit: string) => new Set(git(["--git-dir", f.remote, "ls-tree", "-r", "--name-only", commit, "chunks"]).stdout.trim().split("\n"));
+    const objects = (commit: string) => chunkObjects(f, commit);
     const generation = (name: string) => `rollout-2026-12-01T00-00-00-${name}.jsonl`;
     const fork = async (home: string, key: string, base: string, name: string, line: string) => {
       const lineage = join(home, "sessions/2026/12/01");
@@ -583,11 +586,11 @@ test("a fork reuses inherited ciphertext and keeps its lineage's encryption iden
     const first = await fork(child, "session-2", source, "aaaaaaaa", "forked line");
     for (const object of objects(source)) expect(objects(first).has(object)).toBe(true);
     expect(objects(first).size).toBeGreaterThan(objects(source).size);
-    expect(JSON.parse(git(["--git-dir", f.remote, "show", `${first}:manifest.json`]).stdout)).toEqual({ version: 3, context: key("test-model", "session-1"), bind: expect.any(String) });
+    expectSealedEnvelope(f, first, key("test-model", "session-1"));
     const grand = join(f.root, "grand"); cpSync(child, grand, { recursive: true });
     const second = await fork(grand, "session-3", first, "bbbbbbbb", "forked again");
     for (const object of objects(first)) expect(objects(second).has(object)).toBe(true);
-    expect(JSON.parse(git(["--git-dir", f.remote, "show", `${second}:manifest.json`]).stdout)).toEqual({ version: 3, context: key("test-model", "session-1"), bind: expect.any(String) });
+    expectSealedEnvelope(f, second, key("test-model", "session-1"));
     const restored = join(f.root, "restored");
     expect((await runAsync(["restore", "session-3", restored], env)).status).toBe(0);
     expect(readFileSync(join(restored, "sessions/2026/12/01", generation("bbbbbbbb")), "utf8")).toContain("forked again");
