@@ -58,20 +58,21 @@ case "$SERVICE_TIER" in
   ''|default) ;;
   *) tier=(--config "service_tier=\"$SERVICE_TIER\"" --config features.ultrafast_mode=true) ;;
 esac
+# The event is delivered in the shape the hooks inject into a running review, so both paths read the same context.
+# It goes into the prompt, which is why the hook skips this delivery instead of repeating it.
+delivery=$(jq -c --arg event "$GITHUB_EVENT_NAME" '{event: $event, action: .action, sender: {login: .sender.login, type: .sender.type}, issue: (if .issue then .issue | {number, html_url} else null end), comment: (if .comment then .comment | {id, body, html_url} else null end)} | walk(if type == "object" then with_entries(select(.value != null)) else . end)' "$GITHUB_EVENT_PATH")
 # An agent turn ends in the actions it took, so it writes no verdict object to parse.
 SCHEMA=(--output-schema "$GITHUB_ACTION_PATH/review-schema.json" --output-last-message "$RUNNER_TEMP/review.json")
-OPEN="Review $SUBJECT: run \`git diff $RANGE\` and inspect the changed files. $CONFLICT$INSTRUCTIONS"
+OPEN="Review $SUBJECT: run \`git diff $RANGE\` and inspect the changed files. This run was started by this activity:\n$delivery\n$CONFLICT$INSTRUCTIONS"
 if [ -n "$PR_NUMBER" ]; then MERGE_CONTEXT="${CONFLICT:-No merge conflicts were found with $BASE in this checkout. }"; else MERGE_CONTEXT=""; fi
 CONTINUE="Continue reviewing $SUBJECT at HEAD_SHA=$HEAD_SHA (branch=$HEAD_BRANCH, base=$BASE) in a fresh checkout of $GITHUB_REPOSITORY. \
-     Current tools are at $GITHUB_ACTION_PATH ($RUNTIME_INFO); this run was triggered by $GITHUB_EVENT_NAME from $TRIGGER_SENDER ($TRIGGER_TYPE). \
+     Current tools are at $GITHUB_ACTION_PATH ($RUNTIME_INFO); this run was triggered by $GITHUB_EVENT_NAME from $TRIGGER_SENDER ($TRIGGER_TYPE) with this activity:\n$delivery\n \
      This run context supersedes earlier HEAD, checkout paths and trigger metadata. Do not rely on earlier filesystem state or artifacts. \
      Run git diff $RANGE, re-check the current diff, CI and GitHub discussion, reply to activity the hooks report, \
      and output the JSON review for the check attached to $HEAD_SHA. $MERGE_CONTEXT"
 if [ "$AGENT" = true ]; then
   # An agent turn posts no verdict, but its closing message is what the run page shows as the summary.
   SCHEMA=(--output-last-message "$RUNNER_TEMP/last-message.md")
-  # The event is delivered in the shape the hooks inject into a running review, so both paths read the same context.
-  delivery=$(jq -c --arg event "$GITHUB_EVENT_NAME" '{event: $event, action: .action, sender: {login: .sender.login, type: .sender.type}, issue: (if .issue then .issue | {number, html_url} else null end), comment: (if .comment then .comment | {id, body, html_url} else null end)} | walk(if type == "object" then with_entries(select(.value != null)) else . end)' "$GITHUB_EVENT_PATH")
   OPEN=$(printf 'New GitHub activity on %s:\n%s\nRead the issue and its discussion with `gh issue view %s --comments`; the checkout is %s at %s. Decide what response, if any, it calls for and do it. %s' \
     "$SUBJECT" "$delivery" "$ISSUE_NUMBER" "$BASE" "$HEAD_SHA" "$INSTRUCTIONS")
   CONTINUE=$(printf 'New GitHub activity on %s:\n%s\nContinue what you were doing in a fresh checkout at HEAD_SHA=%s (base=%s, action path=%s, runtime=%s). The trigger was %s from %s (%s). This run context supersedes older head, paths and trigger metadata; do not rely on earlier filesystem state or artifacts. Re-read the issue if the discussion moved on, finish the response, and reply there.' \

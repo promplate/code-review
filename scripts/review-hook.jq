@@ -23,6 +23,8 @@ def prune: walk(if type == "object" then with_entries(select(.value != null)) el
     | {key: .check_run_url, value: .workflow_name}] | from_entries) as $jobs
 | [$frames[]
   | . as $frame | ($frame.body | fromjson) as $body
+  # The event that started this run is already in its prompt, so repeating it as activity would say it twice.
+  | select($frame.delivery != (env.ACTIVITY_ID // ""))
   | select(
       ($frame.event == "subscription_recovery")
       or ($frame.event == "check_run" and $body.action == "completed" and $body.check_run.head_sha == env.HEAD_SHA
