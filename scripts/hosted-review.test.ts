@@ -182,7 +182,7 @@ test("relay removes recognized content exporters without deleting unrelated hook
   const commands = Object.values(installed.hooks).flatMap((entries: any) => entries.flatMap((entry: any) => entry.hooks.map((hook: any) => hook.command)));
   for (const command of retained) expect(commands).toContain(command);
   for (const command of removed) expect(commands).not.toContain(command);
-  expect(commands.filter((command: string) => command === `bash ${action}/scripts/review-hook.sh`)).toHaveLength(2);
+  expect(commands.filter((command: string) => command === `bash ${action}/scripts/review-hook.sh`)).toHaveLength(3);
   expect(commands.filter((command: string) => command.includes("review-trace.mjs"))).toHaveLength(2);
 });
 
