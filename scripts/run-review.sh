@@ -36,8 +36,7 @@ elif [ -n "$PR_NUMBER" ]; then
   PR_DIFF=$("$GITHUB_ACTION_PATH/scripts/review-bun.sh" --no-env-file "$GITHUB_ACTION_PATH/scripts/review-diff.mjs" "origin/$BASE" "$HEAD_SHA") || PR_DIFF='{}'
   case "$(jq -r '.mergeable' <<< "$PR_DIFF")" in
     true) MERGE_CONTEXT="No merge conflicts were found with $BASE in this checkout. " ;;
-    false) CONFLICT="The PR conflicts with $BASE: if it is otherwise ready to merge, run git merge origin/$BASE, resolve the conflicts where the intent of both sides is clear, and commit the merge on its own with commit-fix.sh, passing the resolved paths and a subject like earlier merges in git log, then explain in a PR comment any resolution that is more than keeping both sides; otherwise point out the conflict. "
-      MERGE_CONTEXT=$CONFLICT ;;
+    false) MERGE_CONTEXT="The PR conflicts with $BASE: if it is otherwise ready to merge, run git merge origin/$BASE, resolve the conflicts where the intent of both sides is clear, and commit the merge on its own with commit-fix.sh, passing the resolved paths and a subject like earlier merges in git log, then explain in a PR comment any resolution that is more than keeping both sides; otherwise point out the conflict. " ;;
   esac
 else
   SUBJECT="branch $HEAD_BRANCH" MENTION=$HEAD_SHA COMMENT="gh api repos/$GITHUB_REPOSITORY/commits/<sha>/comments -F body=@-"
@@ -104,9 +103,9 @@ if [ "$AGENT" != true ] && [ -n "$PR_NUMBER" ]; then
     fi
   fi
 fi
-OPEN="Review $SUBJECT. $DIFF_READ This run was started by this activity:\n$delivery\n$CONFLICT$INSTRUCTIONS"
+OPEN="Review $SUBJECT. $DIFF_READ This run was started by this activity:"$'\n'"$delivery"$'\n'"$MERGE_CONTEXT$INSTRUCTIONS"
 CONTINUE="Continue reviewing $SUBJECT at HEAD_SHA=$HEAD_SHA (branch=$HEAD_BRANCH, base=$BASE) in a fresh checkout of $GITHUB_REPOSITORY. \
-     Current tools are at $GITHUB_ACTION_PATH ($RUNTIME_INFO); this run was triggered by $GITHUB_EVENT_NAME from $TRIGGER_SENDER ($TRIGGER_TYPE) with this activity:\n$delivery\n \
+     Current tools are at $GITHUB_ACTION_PATH ($RUNTIME_INFO); this run was triggered by $GITHUB_EVENT_NAME from $TRIGGER_SENDER ($TRIGGER_TYPE) with this activity:"$'\n'"$delivery"$'\n'" \
      This run context supersedes earlier HEAD, checkout paths and trigger metadata. Do not rely on earlier filesystem state or artifacts. \
      $DIFF_READ Reconcile CI and GitHub discussion with the current context and reply to activity the hooks report, \
      and output the JSON review for the check attached to $HEAD_SHA. $MERGE_CONTEXT"
