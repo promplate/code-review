@@ -179,8 +179,10 @@ export async function openTree(source: string, destination: string, context: str
   }
   const { manifest } = await readManifest(source, identity, key);
   // The manifest is authenticated inside the snapshot: it keeps a stripped or swapped envelope
-  // from passing a fork's snapshot off as its source's session, where both share one identity.
-  if (manifest.session !== undefined && manifest.session !== context) throw new Error(decryptFailure);
+  // from passing a fork's snapshot off as its source's session, where both share one identity. A
+  // legacy manifest carries no session field and is only ever its own session's, so it must open
+  // under that same identity instead of a lineage one.
+  if ((manifest.session ?? identity) !== context) throw new Error(decryptFailure);
   const byFile = new Map<string, Block[]>();
   for (const block of manifest.blocks) {
     const prefix = block.path.slice(0, block.path.lastIndexOf("/") + 1);
