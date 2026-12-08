@@ -25,7 +25,7 @@ gh api graphql -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$PR_NUMBER"
             pageInfo { hasNextPage }
             nodes { fullDatabaseId body author { __typename login } } } } }
     } }
-  }' --jq '.data.repository.pullRequest' | jq -ce --arg head "$HEAD_SHA" --arg base "$1" '
+  }' | jq -ce --arg head "$HEAD_SHA" --arg base "$1" '
   def clip($n): (. // "" | gsub("^\\s*\n|\\s+$"; "")) | if length > $n then .[:$n] + " [truncated]" else . end;
   def compact: with_entries(select(.value != null and .value != "" and .value != []));
   def author: .author | if .__typename == "Bot" then .login | rtrimstr("[bot]") + "[bot]" else .login end;
@@ -44,7 +44,7 @@ gh api graphql -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$PR_NUMBER"
         | group_by(.status) | map({key: .[0].status, value: (map(
           if .url and (.status | IN("SUCCESS", "SKIPPED", "NEUTRAL") | not) then {name, url} else .name end) | unique)}) | from_entries),
       more: (if .pageInfo.hasNextPage then true else null end)} | compact;
-  select(.headRefOid == $head and .baseRefName == $base) |
+  .data.repository.pullRequest | select(.headRefOid == $head and .baseRefName == $base) |
   {title, body: (.body | clip(2000)), state: (select(.state != "OPEN").state // null), draft: (if .isDraft then true else null end),
     ci: (first(.commits.nodes[].commit | select(.oid == $head) | ci) // null),
     comments: (.comments | page([.nodes[] | message | select(.body)]; .pageInfo.hasPreviousPage)),
