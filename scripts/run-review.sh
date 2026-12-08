@@ -77,15 +77,12 @@ GITHUB_READ_CONTEXT="GraphQL examples in $GITHUB_ACTION_PATH/scripts/github-grap
 if [ "$AGENT" != true ] && [ -n "$PR_NUMBER" ]; then
   if RANGE=$(jq -er '.range' <<< "$PR_DIFF"); then
     DIFF_READ="Inspect the changes in \`$RANGE\` (base branch $BASE). Choose how to read the diff based on its size and the files involved."
-    if diffstat=$(jq -er '.stat' <<< "$PR_DIFF"); then
-      if [ -n "$diffstat" ]; then
-        GITHUB_READ_CONTEXT="$GITHUB_READ_CONTEXT"$'\n\nDiffstat:\n'"$diffstat"
-      else
-        DIFF_READ="No file changes in \`$RANGE\` (base branch $BASE). Focus on CI and PR discussion. Use the PR's files on GitHub if you need the earlier patch."
-      fi
-    else
-      DIFF_READ="$DIFF_READ The diffstat is unavailable. For large changes, start with the changed paths and read the diff in pieces."
-    fi
+    diffstat=$(jq -r '.stat // "null"' <<< "$PR_DIFF")
+    case "$diffstat" in
+      null) DIFF_READ="$DIFF_READ The diffstat is unavailable. For large changes, start with the changed paths and read the diff in pieces." ;;
+      "") DIFF_READ="No file changes in \`$RANGE\` (base branch $BASE). Focus on CI and PR discussion. Use the PR's files on GitHub if you need the earlier patch." ;;
+      *) GITHUB_READ_CONTEXT="$GITHUB_READ_CONTEXT"$'\n\nDiffstat:\n'"$diffstat" ;;
+    esac
   else
     DIFF_READ="The checkout has no usable merge base with origin/$BASE. Verify that the live head is $HEAD_SHA before using the PR files on GitHub. If the diff cannot be verified, report the coverage gap and set merge to null."
   fi
