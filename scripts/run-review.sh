@@ -275,14 +275,13 @@ if [ -n "$thread" ] && [ "${#rollouts[@]}" -eq 1 ] && [ -f "${rollouts[0]}" ]; t
         elif $r.type == "compacted" then .compactions += 1
         # One token_usage_record per model response; token_count also fires after compactions and rate-limit
         # updates with a zeroed usage, so it can only supply the window, never a call or its context.
-        elif $r.type == "token_usage_record" and (($r.payload.response_id) as $id | ((.seen // []) | index($id)) == null) then
-          .seen = ((.seen // []) + [$r.payload.response_id])
-          | .requests = ((.requests // []) + [$r.payload.usage])
+        elif $r.type == "token_usage_record" and (($r.payload.response_id // "") as $id | ((.seen // {}) | has($id) | not)) then
+          .seen = ((.seen // {}) + {($r.payload.response_id // ""): $r.payload.usage})
           | .calls += 1 | .end = ($r.payload.usage.input_tokens // 0) | .start //= .end
         elif $r.type == "event_msg" and $r.payload.type == "token_count" and $r.payload.info.model_context_window != null then
           .window = $r.payload.info.model_context_window
         else . end)
-      | if .calls > 0 then del(.seen) else null end') || stats=null
+      | if .calls > 0 then .requests = [.seen[]] | del(.seen) else null end') || stats=null
   fi
 fi
 { read -r usage; read -r turns; } < <(jq -Rrs --slurpfile stats <(printf '%s\n' "${stats:-null}") '
