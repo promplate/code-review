@@ -1140,7 +1140,9 @@ test("a turn that fails after the verdict keeps the verdict it produced", () => 
 });
 
 test("a failure verdict has to name what blocks it", () => {
-  const define = step("Run codex review").run.match(/verdict\(\) \{[\s\S]*?; \}/)![0];
+  const run = step("Run codex review").run;
+  // The acceptance rules live in diagnose(); verdict is its empty-problem test.
+  const define = run.match(/diagnose\(\) \{[\s\S]*?\n\}/)![0] + "\n" + run.match(/verdict\(\) \{[\s\S]*?; \}/)![0];
   const accepts = (verdict: object) => {
     const { dir, env } = fixture();
     writeFileSync(join(dir, "review.json"), JSON.stringify({ conclusion: "failure", summary: "", annotations: [], ...verdict }));
