@@ -55,7 +55,7 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
  if(mode==='context-fallback') process.exit(1);
  const sha=mode==='context-head-moved'?'new-head':process.env.HEAD_SHA;
  const pageInfo={hasNextPage:false}, author={__typename:'User',login:'author'};
- console.log(JSON.stringify({
+ console.log(JSON.stringify({data:{repository:{pullRequest:{
   title:'Context fixture',body:'    if ready:\\n        publish()',state:'OPEN',isDraft:false,headRefOid:sha,baseRefName:'main',
   commits:{nodes:[{commit:{oid:sha,statusCheckRollup:{contexts:{pageInfo,nodes:[
    {name:'fixture-ci',conclusion:'SUCCESS',detailsUrl:'https://details.example'},
@@ -70,7 +70,7 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
    {id:'fixture-thread',path:'src/app.ts',line:1,isResolved:false,isOutdated:true,comments:{pageInfo,nodes:[{author,fullDatabaseId:13,body:'Fixture review thread'}]}},
    {id:'resolved-thread',path:'src/app.ts',line:2,isResolved:true,comments:{pageInfo,nodes:[{author,body:'Resolved fixture discussion'}]}}
   ]},
- }));
+ }}}}));
 } else if(path?.endsWith('/pulls/7') && !args.includes('-X')) {
  if(mode==='initial-read-fails') process.exit(1);
  if(args.includes('--jq')) {
