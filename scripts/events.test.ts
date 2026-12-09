@@ -2038,8 +2038,8 @@ const stubPrices = (dir: string, calcPrice: string) => {
   writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@pydantic/genai-prices", type: "module", main: "index.js" }));
   writeFileSync(join(pkg, "index.js"), calcPrice);
 };
-// One token_usage_record per model response; a token_count only supplies the window and may carry a zeroed usage.
-const record = (response: string, input_tokens: number, cached_input_tokens = 0, output_tokens = 1, reasoning_output_tokens = 0) => JSON.stringify({ type: "token_usage_record",
+// One token_usage_record per model response.
+const usageRecord = (response: string, input_tokens: number, cached_input_tokens = 0, output_tokens = 1, reasoning_output_tokens = 0) => JSON.stringify({ type: "token_usage_record",
   payload: { response_id: response, usage: { input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens } } }) + "\n";
 
 test("usage reports model calls, context and compactions from this run's rollout", () => {
@@ -2048,14 +2048,15 @@ test("usage reports model calls, context and compactions from this run's rollout
   mkdirSync(session, { recursive: true });
   const thread = "11111111-1111-1111-1111-111111111111", other = "22222222-2222-2222-2222-222222222222";
   const rollout = (id: string) => join(session, `rollout-2026-12-05T00-00-00-${id}.jsonl`);
+  // A token_count only supplies the window and may carry a zeroed usage.
   const window = (model_context_window: number) => JSON.stringify({ type: "event_msg",
     payload: { type: "token_count", info: { last_token_usage: { input_tokens: 0 }, model_context_window } } }) + "\n";
   writeFileSync(join(dir, "last-thread-id"), thread);
-  writeFileSync(rollout(thread), record("resp_old", 900));
+  writeFileSync(rollout(thread), usageRecord("resp_old", 900));
   const cursor = Bun.spawnSync(["bun", join(scripts, "codex-patches.mjs"), "--baseline", thread], { env });
   expect(cursor.exitCode).toBe(0);
-  writeFileSync(rollout(thread), record("resp_1", 100) + record("resp_2", 200) + window(1000) + '{"type":"compacted"}\n', { flag: "a" });
-  writeFileSync(rollout(other), record("resp_other", 700));
+  writeFileSync(rollout(thread), usageRecord("resp_1", 100) + usageRecord("resp_2", 200) + window(1000) + '{"type":"compacted"}\n', { flag: "a" });
+  writeFileSync(rollout(other), usageRecord("resp_other", 700));
   utimesSync(rollout(other), new Date(), new Date(Date.now() + 60_000));
   writeFileSync(join(dir, "codex.jsonl"), JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } }));
   const report = step("Run codex review").run.match(/^thread=\$\(cat "\$CODEX_HOME\/last-thread-id"\)\nrollouts=[\s\S]*?>> "\$GITHUB_STEP_SUMMARY"/m)![0];
@@ -2069,13 +2070,13 @@ test("usage reports model calls, context and compactions from this run's rollout
   // A copied fork writes the parent's records before the child's own settings.
   writeFileSync(rollout(thread), [
     JSON.stringify({ type: "session_meta", payload: { id: thread, forked_from_id: other } }),
-    record("resp_parent", 900).trimEnd(), '{"type":"compacted"}',
+    usageRecord("resp_parent", 900).trimEnd(), '{"type":"compacted"}',
     JSON.stringify({ type: "event_msg", payload: { type: "thread_settings_applied", thread_id: thread } }),
-    record("resp_child", 120).trimEnd(),
+    usageRecord("resp_child", 120).trimEnd(),
   ].join("\n") + "\n");
   expect(summary("")).toContain("1 call · context 120→120 · 120 input");
   // Response IDs and per-response usage can exceed Linux's per-argument/environment limit.
-  const calls = Array.from({ length: 2400 }, (_, i) => record(`resp_${String(i).padStart(50, "0")}`, i + 1));
+  const calls = Array.from({ length: 2400 }, (_, i) => usageRecord(`resp_${String(i).padStart(50, "0")}`, i + 1));
   writeFileSync(rollout(thread), calls.join("") + calls[0]);
   stubPrices(dir, `export function calcPrice(usage) {
     return { total_price: usage.input_tokens / 1000000, model_price: { input_mtok: 1, output_mtok: 1 } };
@@ -2095,10 +2096,10 @@ test("resumed usage and prices count this run's responses instead of cumulative 
   }`);
   const rollout = join(session, `rollout-2026-12-05T00-00-00-${thread}.jsonl`);
   writeFileSync(join(dir, "last-thread-id"), thread);
-  writeFileSync(rollout, record("old", 900, 600, 20, 5));
+  writeFileSync(rollout, usageRecord("old", 900, 600, 20, 5));
   const cursor = Bun.spawnSync(["bun", join(scripts, "codex-patches.mjs"), "--baseline", thread], { env });
   expect(cursor.exitCode).toBe(0);
-  writeFileSync(rollout, record("first", 100, 80, 10, 3) + record("retry", 200, 100, 20, 4) + record("retry", 200, 100, 20, 4), { flag: "a" });
+  writeFileSync(rollout, usageRecord("first", 100, 80, 10, 3) + usageRecord("retry", 200, 100, 20, 4) + usageRecord("retry", 200, 100, 20, 4), { flag: "a" });
   writeFileSync(join(dir, "codex.jsonl"), [
     { type: "turn.completed", usage: { input_tokens: 1000, cached_input_tokens: 680, output_tokens: 30, reasoning_output_tokens: 8 } },
     { type: "turn.completed", usage: { input_tokens: 1200, cached_input_tokens: 780, output_tokens: 50, reasoning_output_tokens: 12 } },
