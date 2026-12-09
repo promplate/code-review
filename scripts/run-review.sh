@@ -77,7 +77,7 @@ GITHUB_READ_CONTEXT="GraphQL examples in $GITHUB_ACTION_PATH/scripts/github-grap
 if [ "$AGENT" != true ] && [ -n "$PR_NUMBER" ]; then
   if RANGE=$(jq -er '.range' <<< "$PR_DIFF"); then
     DIFF_READ="Inspect the changes in \`$RANGE\` (base branch $BASE). Choose how to read the diff based on its size and the files involved."
-    diffstat=$(jq -r '.stat // "null"' <<< "$PR_DIFF")
+    diffstat=$(jq -r '.stat' <<< "$PR_DIFF")
     case "$diffstat" in
       null) DIFF_READ="$DIFF_READ The diffstat is unavailable. For large changes, start with the changed paths and read the diff in pieces." ;;
       "") DIFF_READ="No file changes in \`$RANGE\` (base branch $BASE). Focus on CI and PR discussion. Use the PR's files on GitHub if you need the earlier patch." ;;
