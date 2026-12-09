@@ -62,10 +62,10 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
    {databaseId:10,name:'fixture-own-check',status:'IN_PROGRESS'},
    {name:'fixture-failing-ci',conclusion:'FAILURE',detailsUrl:'https://failure.example'}
   ]}}}}]},
-  comments:{nodes:[{author,fullDatabaseId:11,body:'   '},{author,fullDatabaseId:12,body:'Fixture discussion'},
+  comments:{pageInfo:{hasPreviousPage:true,hasNextPage:false},nodes:[{author,fullDatabaseId:11,body:'   '},{author,fullDatabaseId:12,body:'Fixture discussion'},
    {author:{__typename:'Bot',login:'other'},fullDatabaseId:14,body:'External bot: null input bypasses validation'},
    {author:{__typename:'Bot',login:'reviewer'},fullDatabaseId:15,body:'Worth checking: fixture risk'}]},
-  reviews:{nodes:[{author,state:'APPROVED',body:''},{author,state:'CHANGES_REQUESTED',body:''},{author,state:'APPROVED',body:''}]},
+  reviews:{pageInfo:{hasPreviousPage:true,hasNextPage:false},nodes:[{author,state:'APPROVED',body:''},{author,state:'CHANGES_REQUESTED',body:''},{author,state:'APPROVED',body:''}]},
   reviewThreads:{pageInfo:{hasNextPage:true,endCursor:'fixture-cursor'},nodes:[
    {id:'fixture-thread',path:'src/app.ts',line:1,isResolved:false,isOutdated:true,comments:{pageInfo,nodes:[{author,fullDatabaseId:13,body:'Fixture review thread'}]}},
    {id:'resolved-thread',path:'src/app.ts',line:2,isResolved:true,comments:{pageInfo,nodes:[{author,body:'Resolved fixture discussion'}]}}
@@ -383,8 +383,8 @@ test("hosted review supplies concise current context after subscribing and refre
   expect(context).toEqual({
     title:"Context fixture", body:"    if ready:\n        publish()",
     ci:{checks:{SUCCESS:["fixture-ci"],FAILURE:[{name:"fixture-failing-ci",url:"https://failure.example"}]}},
-    comments:{items:[{id:12,author:"author",body:"Fixture discussion"},{id:14,author:"other[bot]",body:"External bot: null input bypasses validation"},{id:15,author:"reviewer[bot]",body:"Worth checking: fixture risk"}]},
-    reviews:{items:[{author:"author",state:"CHANGES_REQUESTED"},{author:"author",state:"APPROVED"}]},
+    comments:{items:[{id:12,author:"author",body:"Fixture discussion"},{id:14,author:"other[bot]",body:"External bot: null input bypasses validation"},{id:15,author:"reviewer[bot]",body:"Worth checking: fixture risk"}],more:true},
+    reviews:{items:[{author:"author",state:"CHANGES_REQUESTED"},{author:"author",state:"APPROVED"}],more:true},
     reviewThreads:{items:[{id:"fixture-thread",path:"src/app.ts",line:1,outdated:true,
       comments:{items:[{id:13,author:"author",body:"Fixture review thread"}]}}],more:true},
   });
