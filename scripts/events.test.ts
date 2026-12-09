@@ -2078,6 +2078,10 @@ test("usage reports model calls, context and compactions from this run's rollout
   const longSummary = summary("");
   expect(longSummary).toContain("2400 calls · context 1→2.4k");
   expect(longSummary).toContain(" · $2.88");
+  // A repeated response id prices the first occurrence only, so the keyed dedupe has to stay first-wins.
+  writeFileSync(rollout(thread), JSON.stringify({ type: "token_usage_record", payload: { response_id: "resp_dup", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } } }) + "\n"
+    + JSON.stringify({ type: "token_usage_record", payload: { response_id: "resp_dup", usage: { input_tokens: 990, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } } }) + "\n");
+  expect(summary("")).toContain("1 call · context 10→10 · 10 input");
 });
 
 test("resumed usage and prices count this run's responses instead of cumulative exec totals", () => {
