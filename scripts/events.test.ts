@@ -1155,9 +1155,28 @@ test("a failure verdict has to name what blocks it", () => {
   expect(accepts({ conclusion: "success", commits: [{ sha: "head", conclusion: "success" }] })).toBe(0);
   // Fixed defects retain a failing verdict on the commit that introduced them, while the current approval stays bodyless.
   expect(accepts({ conclusion: "success", commits: [{ sha: "old", conclusion: "failure" }, { sha: "head", conclusion: "success" }] })).toBe(0);
+  expect(accepts({ commits: [] })).toBe(1);
   // A red check on the head needs the same explanation even when the review as a whole approves, and a change request needs one whatever the head says.
   expect(accepts({ conclusion: "success", commits })).toBe(1);
   expect(accepts({ conclusion: "failure", commits: [{ sha: "head", conclusion: "success" }] })).toBe(1);
+});
+
+test("an unusable verdict is diagnosed by the requirement it broke", () => {
+  const define = step("Run codex review").run.match(/diagnose\(\) \{[\s\S]*?\n\}/)![0];
+  // The retry prompt feeds this message back to the model, so each failure shape must name its own cause.
+  const problem = (review: unknown) => {
+    const { dir, env } = fixture();
+    writeFileSync(join(dir, "review.json"), typeof review === "string" ? review : JSON.stringify(review));
+    return Bun.spawnSync(["bash", "-ec", `${define}\ndiagnose\nprintf '%s' "$problem"`], { env }).stdout.toString();
+  };
+  expect(problem("unfinished response")).toBe("the JSON did not parse");
+  expect(problem({ summary: "Looks fine.", commits: [{ sha: "head", conclusion: "success" }] })).toBe("");
+  expect(problem({ summary: "Looks fine.", commits: [{ sha: "other", conclusion: "success" }] })).toContain("it named no commits entry for head");
+  expect(problem({ commits: [] })).toContain("it named no commits entry for head");
+  expect(problem({ conclusion: "failure", summary: "", commits: [{ sha: "head", conclusion: "failure" }] })).toContain("it marked head failed");
+  expect(problem({ conclusion: "failure", summary: "", commits: [{ sha: "head", conclusion: "success" }] })).toContain("it concluded failure");
+  // A wrong-typed field is a schema violation, not a parse failure: the model can fix the type.
+  expect(problem({ conclusion: "failure", summary: 5, commits: [{ sha: "head", conclusion: "failure" }] })).not.toContain("did not parse");
 });
 
 test("an unusable verdict is posted to the PR or reviewed commit", () => {
