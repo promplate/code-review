@@ -51,10 +51,12 @@ def pretty($depth):
       end
     else scalar end;
 # Event text comes from GitHub payloads, and the runner parses a workflow command in any line of stdout: `::` after leading whitespace, and legacy `##[` anywhere.
-# Break every marker, including overlapping colons, so replayed activity stays in its own group.
-def escape_commands: gsub("\r"; "") | gsub("##\\["; "#​#[") | gsub(":(?=:)"; ":​");
+# The Actions viewer can fold bracketed group tags even after the legacy prefix is broken.
+def escape_commands: gsub("\r"; "") | gsub("##\\["; "#\u200b#[") | gsub(":(?=:)"; ":\u200b")
+  | split("[group]") | join("[\u200bgroup]") | split("[endgroup]") | join("[\u200bendgroup]");
 # JSON escapes keep the folded record parseable back to the exact payload, including command-like strings.
-def escape_json_commands: gsub("##\\["; "#\\u0023[") | gsub(":(?=:)"; "\\u003a");
+def escape_json_commands: gsub("##\\["; "#\\u0023[") | gsub(":(?=:)"; "\\u003a")
+  | split("[group]") | join("\\u005bgroup]") | split("[endgroup]") | join("\\u005bendgroup]");
 # The Actions runner decodes percent escapes in a group title. The hosted log reads it directly.
 def group_title: event_line | escape_commands | gsub("\n"; " ") | if env.REVIEW_HOSTED == "true" then . else gsub("%"; "%25") end;
 (if type == "string" then fromjson? // null else . end) as $event

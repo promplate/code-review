@@ -76,7 +76,7 @@ async function until(predicate: () => boolean) {
 
 const activity = (id: number, size = 0) => ({
   event: "issue_comment", action: "created", sender: { login: "alice%0A\n::error::title", type: "User" },
-  comment: { id, body: `activity-${id}: literal:\u200b: \\:: \\u003a ${"字🙂x".repeat(size)}\n\u0000 ::error::forged\n##[error]forged\n::group::forged\n::endgroup::`, html_url: `/pull/7#issuecomment-${id}` },
+  comment: { id, body: `activity-${id}: literal:\u200b: \\:: \\u003a ${"字🙂x".repeat(size)}\n\u0000 ::error::forged\n##[error]forged\n::group::forged\n::endgroup::\n##[group]archived\n##[endgroup]`, html_url: `/pull/7#issuecomment-${id}` },
   workflow: "display-only workflow",
 });
 const tool = (id: number, size = 0) => ({ type: "item.completed", item: {
@@ -97,7 +97,7 @@ function groups(output: string) {
       result.push(current!);
       current = undefined;
     } else {
-      expect(/^\s*::|##\[/.test(line)).toBe(false);
+      expect(/^\s*::|##\[|\[(?:group|endgroup)\]/.test(line)).toBe(false);
       if (current) current.body.push(line);
       else expect(line).toBe("");
     }

@@ -4,9 +4,10 @@ def script: sub("^\\S+ -l?c "; "") | if startswith("'") then .[1:-1] elif starts
 # Tool output is greyed, so what the reviewer said stands out from what its commands printed.
 # The viewer ignores the faint attribute, so this uses bright black; it styles each line on its own, so every line carries its own escape.
 def dim: split("\n") | map("\u001b[90m\(.)\u001b[0m") | join("\n");
-# The viewer can see legacy commands anywhere in a replayed line. A zero-width space breaks the marker while keeping the text readable.
+# The Actions viewer can fold bracketed group tags even after the legacy prefix is broken.
 # Replace literal markers in bulk and match modern commands per line so each match only copies its own line.
 def escape_commands: split("\r") | join("") | split("##[") | join("#\u200b#[")
+  | split("[group]") | join("[\u200bgroup]") | split("[endgroup]") | join("[\u200bendgroup]")
   | if test("::") then split("\n") | map(gsub("^(?<prefix>(?:\\s|\u001b\\[[0-9;]*m)*):(?=:)"; "\(.prefix):\u200b")) | join("\n") else . end;
 # JSON reads best with the colouring jq gives it in a terminal: keys, strings, numbers and literals each get a colour.
 def json: def hstr: tojson | "\u001b[32m\(.)\u001b[0m";

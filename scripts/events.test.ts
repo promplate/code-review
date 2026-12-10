@@ -1656,7 +1656,7 @@ test("replayed Actions logs stay inside the tool's own group", () => {
     ["out\n\t::error::test failure\n", "out\n\t:\u200b:error::test failure"],
     ["out\n\u2003::error::test failure\n", "out\n\u2003:\u200b:error::test failure"],
     ["out\n\u0085::error::test failure\n", "out\n\u0085:\u200b:error::test failure"],
-    ["deploy\tRun actions/checkout@v7\t##[group]Getting Git version info\n##[endgroup]\n", "deploy\tRun actions/checkout@v7\t#\u200b#[group]Getting Git version info\n#\u200b#[endgroup]"],
+    ["deploy\tRun actions/checkout@v7\t##[group]Getting Git version info\n##[endgroup]\n", "deploy\tRun actions/checkout@v7\t#\u200b#[\u200bgroup]Getting Git version info\n#\u200b#[\u200bendgroup]"],
     ["deploy\tdone\n::***::\n", "deploy\tdone\n:\u200b:***::"],
   ]) {
     const input = JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "bash -lc 'test'", aggregated_output: output } });
