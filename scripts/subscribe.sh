@@ -21,8 +21,9 @@ trap 'exit 143' TERM
 pipe_dir=$(mktemp -d "$RUNNER_TEMP/sse.XXXXXX")
 mkfifo "$pipe_dir/stream"
 recovery() {
-  jq -nr --arg delivery "subscription:$GITHUB_RUN_ID:${GITHUB_RUN_ATTEMPT:-1}:$connection:$1" --arg reason "$1" --arg status "${2:-}" \
-    '"event: subscription_recovery\ndata: \(({event: "subscription_recovery", delivery: $delivery, writer: false, body: ({reason: $reason, status: $status} | tojson)} | tojson))\n"'
+  jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event subscription_recovery --argjson writer false --arg id "" \
+    --arg delivery "subscription:$GITHUB_RUN_ID:${GITHUB_RUN_ATTEMPT:-1}:$connection:$1" \
+    --arg body "$(jq -cn --arg reason "$1" --arg status "${2:-}" '{reason: $reason, status: $status}')"
 }
 while true; do
   : > "$response_file"

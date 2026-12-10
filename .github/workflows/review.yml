@@ -47,6 +47,10 @@ on:
         description: Instructions appended to the review prompt, for rules specific to this repository.
         type: string
         default: ""
+      override-instructions:
+        description: Complete instructions for a custom task. A nonempty value replaces the built-in instructions, skips review publication, and writes the final message to the Actions summary.
+        type: string
+        default: ""
       model-catalog-file:
         description: Path in this repository to a Codex model catalog, read from the default branch.
         type: string
@@ -92,12 +96,12 @@ jobs:
     # A disabled check admits the run; an enabled one must have found write access.
     # A comment still deserves an answer on a closed target, while the other triggers have nothing left to review there;
     # a pull request closing still gets its merge reviewed.
-    if: ${{ !cancelled() && (github.event_name == 'issue_comment' || (github.event.issue.state != 'closed' && (github.event.pull_request.state != 'closed' || github.event.action == 'closed'))) && (needs.authorize.result == 'skipped' || needs.authorize.outputs.writer == 'true') }}
+    if: ${{ !cancelled() && (inputs.override-instructions != '' || github.event_name == 'issue_comment' || (github.event.issue.state != 'closed' && (github.event.pull_request.state != 'closed' || github.event.action == 'closed'))) && (needs.authorize.result == 'skipped' || needs.authorize.outputs.writer == 'true') }}
     concurrency:
       # Runs that restore the same session queue behind one another, so the group follows the action's own session key:
       # `pr-<number>`, `issue-<number>` or `ref-<name>`, and an explicit key as given.
       # A run that ends up skipping still restores the session first, and unauthorized activity never reaches this job.
-      group: code-review-${{ inputs.session-key || (github.event.client_payload.pr && format('pr-{0}', github.event.client_payload.pr)) || (github.event.inputs.pr && format('pr-{0}', github.event.inputs.pr)) || ((github.event.inputs.issue || github.event.issue.number) && (github.event.issue.pull_request && format('pr-{0}', github.event.issue.number) || format('issue-{0}', github.event.inputs.issue || github.event.issue.number))) || (github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number)) || format('ref-{0}', github.ref_name) }}
+      group: code-review-${{ inputs.session-key || (inputs.override-instructions != '' && format('task-{0}', github.run_id)) || (github.event.client_payload.pr && format('pr-{0}', github.event.client_payload.pr)) || (github.event.inputs.pr && format('pr-{0}', github.event.inputs.pr)) || ((github.event.inputs.issue || github.event.issue.number) && (github.event.issue.pull_request && format('pr-{0}', github.event.issue.number) || format('issue-{0}', github.event.inputs.issue || github.event.issue.number))) || (github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number)) || format('ref-{0}', github.ref_name) }}
       queue: max
     runs-on: ${{ inputs.runs-on }}
     steps:
@@ -117,6 +121,7 @@ jobs:
           session-retention-days: ${{ vars.REVIEW_SESSION_RETENTION_DAYS }}
           setup: ${{ inputs.setup }}
           instructions: ${{ inputs.instructions }}
+          override-instructions: ${{ inputs.override-instructions }}
           model-catalog-file: ${{ inputs.model-catalog-file }}
           model-catalog: ${{ inputs.model-catalog }}
           codex-config-file: ${{ inputs.codex-config-file }}
