@@ -11,12 +11,9 @@ if { [ "$REVIEW_HOSTED" = true ] && [ "$current" != "$HEAD_SHA" ]; } || [ "$curr
   exit 0
 fi
 # The review state carries the verdict; its body is optional for approvals. GitHub rejects APPROVE and REQUEST_CHANGES on the App's own PRs.
-REVIEWS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" --paginate </dev/null)
-# The last verdict as a whole, so the state it stands in and the head it judged cannot disagree.
-VERDICT=$(jq -c '[.[] | select(.user.login == env.BOT_LOGIN and .state != "COMMENTED")] | last // {}' <<< "$REVIEWS")
-LAST=$(jq -r '.state // ""' <<< "$VERDICT")
-# On the App's own PRs, publish only a nonempty COMMENT review and use its body to avoid repeats.
-LAST_COMMENT=$(jq -r '[.[] | select(.user.login == env.BOT_LOGIN and .state == "COMMENTED")] | last | .body // ""' <<< "$REVIEWS")
+REVIEWS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" --paginate </dev/null | jq -cs 'add // []')
+# On the App's own PRs use the last COMMENT review, otherwise use the last formal verdict, including dismissals.
+VERDICT=$(jq -c '[.[] | select(.user.login == env.BOT_LOGIN and ((.state == "COMMENTED") == (env.PR_AUTHOR == env.BOT_LOGIN)))] | last // {}' <<< "$REVIEWS")
 # A comment rarely changes the verdict, and repeating a change request would duplicate its threads.
 # Review comments must sit inside diff hunks, so must-fix issues elsewhere go into the body as permalinks, which GitHub renders as snippets.
 HUNKS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
@@ -26,24 +23,27 @@ HUNKS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSI
 THREADS=$(bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null \
   | jq -c --arg bot "$BOT_LOGIN" '[.[] | select(.isResolved == false and .firstComment.author == ($bot | rtrimstr("[bot]"))) | {path, line, body: .firstComment.body}]')
 jq -n -L "$GITHUB_ACTION_PATH/scripts" --rawfile document "$RUNNER_TEMP/review.json" \
-  --arg blob "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tree" \
-  --arg author "$PR_AUTHOR" --arg last "$LAST" --rawfile lastComment <(printf %s "$LAST_COMMENT") --arg commit "$current" '
+  --arg blob "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob" \
+  --arg author "$PR_AUTHOR" --arg commit "$current" '
   include "summary";
-  ($document | fromjson) as $review | input as $hunks | input as $threads | input as $verdict |
+  ($document | fromjson) as $review | input as $hunks | input as $threads | input as $verdict | $verdict.state as $last |
   def in_diff: .line as $line | any($hunks[.path][]?; .[0] <= $line and $line < .[1]);
   # The same wording on the same path is the same finding; a thread GitHub marked outdated keeps only its path and body to compare.
   def reported: . as $issue | any($threads[]; .path == $issue.path and .body == $issue.message and (.line == null or .line == $issue.line));
+  # Compare what readers see, without turning an old verdict into an attestation for this head.
+  def review_text: if test("\\S") then gsub("^[\\r\\n]+|[\\r\\n]+$"; "") else "" end;
+  ($verdict.body // "" | sub("(^|\\n\\n)<!-- code-review:reviewed-head=[[:alnum:]_-]+ -->[\\r\\n]*$"; "") | review_text) as $lastBody |
   if $review.conclusion == "failure" and $last == "CHANGES_REQUESTED"
      and (env.GITHUB_EVENT_NAME | IN("issue_comment", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "repository_dispatch")) then empty
   elif $review.conclusion == "failure" then [$review.annotations[] | select(.level == "failure") | select(reported | not)] as $issues
     | ([$issues[] | select(in_diff)] | length) as $inline
-    | ([$review.summary, ($issues[] | select(in_diff | not) | "\(.message)\n\($blob)/\(.path)#L\(.line)")] | join("\n\n")) as $body
+    | def body_at($sha): [$review.summary, ($issues[] | select(in_diff | not) | "\(.message)\n\($blob)/\($sha)/\(.path)#L\(.line)")] | join("\n\n");
+    body_at($commit) as $body
     # Silence only repeats: a new inline finding still publishes even when the body matches, and a human pull request keeps the standing change request only when there is one.
     | if ($inline == 0 and ($issues | length) == 0 and ($review.summary | test("\\S") | not))
          and ($author == env.BOT_LOGIN or $last == "CHANGES_REQUESTED") then empty
-      # Two runs can review one head; a standing change request with nothing new to say is not worth restating.
-      elif $last == "CHANGES_REQUESTED" and $inline == 0 and ($issues | length) == 0 and ($verdict | attests_to_head($commit)) then empty
-      elif $inline == 0 and $lastComment != "" and $body == $lastComment then empty
+      # Rebuild the candidate with the old SHA so generated permalinks alone cannot make it new.
+      elif $inline == 0 and ($last | IN("CHANGES_REQUESTED", "COMMENTED")) and (body_at($verdict.commit_id) | review_text) == $lastBody then empty
       else {
     event: (if $author == env.BOT_LOGIN then "COMMENT" else "REQUEST_CHANGES" end),
     # Restoring a change request still needs a body when every finding already has a thread.
@@ -51,8 +51,8 @@ jq -n -L "$GITHUB_ACTION_PATH/scripts" --rawfile document "$RUNNER_TEMP/review.j
       [$review.annotations[] | select(.level == "failure") | .message] | join("\n\n") else $body end),
     comments: [$issues[] | select(in_diff) | {path, line, side: "RIGHT", body: .message}]} end
   elif $author == env.BOT_LOGIN then
-    if ($review.summary | test("\\S") | not) or $lastComment == $review.summary then empty else {event: "COMMENT", body: $review.summary} end
-  elif $last == "APPROVED" and ($verdict | attests_to_head($commit)) then empty
+    if (($review.summary | review_text) | IN("", $lastBody)) then empty else {event: "COMMENT", body: $review.summary} end
+  elif $last == "APPROVED" and ($review.summary | review_text) == $lastBody then empty
   else {event: "APPROVE"} + (if $review.summary | test("\\S") then {body: $review.summary} else {} end) end
   # Pin every submitted review to the tree it judged, so a push racing the request cannot bind it to another commit.
   | . + {commit_id: $commit}
