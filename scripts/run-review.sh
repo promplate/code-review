@@ -16,7 +16,8 @@ rm -f -- "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/publ
 (mkdir -p "$RUNNER_TEMP/prices" && cd "$RUNNER_TEMP/prices" && bun add --silent @pydantic/genai-prices > install.log 2>&1) &
 PRICE_PID=$!
 # One record per line: the snapshot stores a JSONL file as one blob per line.
-jq -cn --arg sha "$HEAD_SHA" --arg id "$CHECK_ID" '{sha: $sha, id: $id}' >> "$CODEX_HOME/check-runs.jsonl"
+# A task can share a session key with a branch review without advancing its reviewed range.
+[ -n "$OVERRIDE_INSTRUCTIONS" ] || jq -cn --arg sha "$HEAD_SHA" --arg id "$CHECK_ID" '{sha: $sha, id: $id}' >> "$CODEX_HOME/check-runs.jsonl"
 # Seed the hook receipts from the restored session before processing new activity.
 if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[]' "$CODEX_HOME/sessions/.github-deliveries.json" > "$RUNNER_TEMP/injected-deliveries.log"; else : > "$RUNNER_TEMP/injected-deliveries.log"; fi
 rm -f "$RUNNER_TEMP/injected.size"
@@ -25,7 +26,9 @@ rm -f "$RUNNER_TEMP/injected.size"
 STEP_SUMMARY=${GITHUB_STEP_SUMMARY:-}
 unset GITHUB_STEP_SUMMARY
 MERGE_CONTEXT=
-if [ "$AGENT" = true ]; then
+if [ -n "$OVERRIDE_INSTRUCTIONS" ]; then
+  INSTRUCTIONS=$OVERRIDE_INSTRUCTIONS
+elif [ "$AGENT" = true ]; then
   SUBJECT="issue #$ISSUE_NUMBER" MENTION="#$ISSUE_NUMBER" COMMENT="gh issue comment $ISSUE_NUMBER --body-file -"
 elif [ -n "$PR_NUMBER" ]; then
   SUBJECT="PR #$PR_NUMBER" MENTION="#$PR_NUMBER" COMMENT="gh pr comment $PR_NUMBER --body-file -"
@@ -53,11 +56,11 @@ else
   MODE_INSTRUCTIONS="This review covers pushes to $HEAD_BRANCH outside any PR, so nobody awaits replies: ${FIX_POLICY:-commit certain fixes as usual}, and otherwise stay silent unless a human must act, which should be rare, and then comment on the relevant commit. \
     Commits that landed through a reviewed PR need only a look at what merging could break."
 fi
-# The run script is a template with a 21 kB limit, so the prompts live beside the other scripts.
-. "$GITHUB_ACTION_PATH/scripts/instructions.sh"
-if [ "$AGENT" = true ]; then INSTRUCTIONS="$AGENT_INSTRUCTIONS"; else INSTRUCTIONS="$REVIEW_INSTRUCTIONS"; fi
-# The caller appends repository rules after the built-in prompt, so they can override it without replacing it.
-[ -z "$EXTRA_INSTRUCTIONS" ] || INSTRUCTIONS="$INSTRUCTIONS"$'\n\n'"$EXTRA_INSTRUCTIONS"
+if [ -z "$OVERRIDE_INSTRUCTIONS" ]; then
+  . "$GITHUB_ACTION_PATH/scripts/instructions.sh"
+  if [ "$AGENT" = true ]; then INSTRUCTIONS="$AGENT_INSTRUCTIONS"; else INSTRUCTIONS="$REVIEW_INSTRUCTIONS"; fi
+  [ -z "$EXTRA_INSTRUCTIONS" ] || INSTRUCTIONS="$INSTRUCTIONS"$'\n\n'"$EXTRA_INSTRUCTIONS"
+fi
 . "$GITHUB_ACTION_PATH/scripts/review-prompt.sh"
 prompt_version=$(review_prompt_version)
 resume_compactions=0
@@ -104,16 +107,12 @@ if [ "$AGENT" != true ] && [ -n "$PR_NUMBER" ]; then
     fi
   fi
 fi
-OPEN="Review $SUBJECT. $DIFF_READ This run was started by this activity:"$'\n'"$delivery"$'\n'"$MERGE_CONTEXT$INSTRUCTIONS"
-CONTINUE="Continue reviewing $SUBJECT at HEAD_SHA=$HEAD_SHA (branch=$HEAD_BRANCH, base=$BASE) in a fresh checkout of $GITHUB_REPOSITORY. \
-     Current tools are at $GITHUB_ACTION_PATH ($RUNTIME_INFO); this run was triggered by $GITHUB_EVENT_NAME from $TRIGGER_SENDER ($TRIGGER_TYPE) with this activity:"$'\n'"$delivery"$'\n'" \
-     This run context supersedes earlier HEAD, checkout paths and trigger metadata. Do not rely on earlier filesystem state or artifacts. \
-     $DIFF_READ Reconcile CI and GitHub discussion with the current context and reply to activity the hooks report, \
-     and output the JSON review for the check attached to $HEAD_SHA. $MERGE_CONTEXT"
-if [ -n "$PR_NUMBER" ]; then
-  CONTINUE="$CONTINUE If you already reviewed this range, focus on new CI and discussion and revisit the affected code as needed."
-fi
-if [ "$AGENT" = true ]; then
+if [ -n "$OVERRIDE_INSTRUCTIONS" ]; then
+  SCHEMA=(--output-last-message "$RUNNER_TEMP/last-message.md")
+  OPEN=$(printf 'Run this task in %s at %s (ref %s, default branch %s). Available tooling: %s. The %s event payload is at %s. Use the current checkout and artifacts from this run.\n\n%s' \
+    "$GITHUB_REPOSITORY" "$HEAD_SHA" "$HEAD_BRANCH" "$BASE" "$RUNTIME_INFO" "$GITHUB_EVENT_NAME" "$GITHUB_EVENT_PATH" "$INSTRUCTIONS")
+  CONTINUE=$OPEN
+elif [ "$AGENT" = true ]; then
   # An agent turn posts no verdict, but its closing message is what the run page shows as the summary.
   if [ "$GITHUB_EVENT_NAME" = issue_comment ] && [ -n "$ACTIVITY_ID" ]; then
     printf '%s\n' "$ACTIVITY_ID" >> "$RUNNER_TEMP/injected-deliveries.log"
@@ -123,6 +122,14 @@ if [ "$AGENT" = true ]; then
     "$SUBJECT" "$delivery" "$ISSUE_NUMBER" "$BASE" "$HEAD_SHA" "$INSTRUCTIONS")
   CONTINUE=$(printf 'New GitHub activity on %s:\n%s\nContinue what you were doing in a fresh checkout at HEAD_SHA=%s (base=%s, action path=%s, runtime=%s). The trigger was %s from %s (%s). This run context supersedes older head, paths and trigger metadata; do not rely on earlier filesystem state or artifacts. Re-read the issue if the discussion moved on, finish the response, and reply there.' \
     "$SUBJECT" "$delivery" "$HEAD_SHA" "$BASE" "$GITHUB_ACTION_PATH" "$RUNTIME_INFO" "$GITHUB_EVENT_NAME" "$TRIGGER_SENDER" "$TRIGGER_TYPE")
+else
+  OPEN="Review $SUBJECT. $DIFF_READ This run was started by this activity:"$'\n'"$delivery"$'\n'"$MERGE_CONTEXT$INSTRUCTIONS"
+  CONTINUE="Continue reviewing $SUBJECT at HEAD_SHA=$HEAD_SHA (branch=$HEAD_BRANCH, base=$BASE) in a fresh checkout of $GITHUB_REPOSITORY. \
+     Current tools are at $GITHUB_ACTION_PATH ($RUNTIME_INFO); this run was triggered by $GITHUB_EVENT_NAME from $TRIGGER_SENDER ($TRIGGER_TYPE) with this activity:"$'\n'"$delivery"$'\n'" \
+     This run context supersedes earlier HEAD, checkout paths and trigger metadata. Do not rely on earlier filesystem state or artifacts. \
+     $DIFF_READ Reconcile CI and GitHub discussion with the current context and reply to activity the hooks report, \
+     and output the JSON review for the check attached to $HEAD_SHA. $MERGE_CONTEXT"
+  [ -z "$PR_NUMBER" ] || CONTINUE="$CONTINUE If you already reviewed this range, focus on new CI and discussion and revisit the affected code as needed."
 fi
 fresh() {
   ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \
@@ -160,7 +167,7 @@ trap finish_injected EXIT
 if [ -z "$FORK_KEY" ] && [ -s "$CODEX_HOME/last-thread-id" ]; then
   thread=$(cat "$CODEX_HOME/last-thread-id")
   resume_compactions=$(review_prompt_compactions "$thread")
-  if review_prompt_needs_rules "$thread" "$prompt_version" "$resume_compactions"; then
+  if [ -z "$OVERRIDE_INSTRUCTIONS" ] && review_prompt_needs_rules "$thread" "$prompt_version" "$resume_compactions"; then
     CONTINUE=$(printf 'Current review instructions (supersede earlier versions): %s\n\n%s' "$INSTRUCTIONS" "$CONTINUE")
   fi
 fi
@@ -330,7 +337,7 @@ echo "::notice::$MODEL_NAME usage: $detail"
 # The review's own lines still reach the summary captured before Codex could touch it.
 [ -z "$STEP_SUMMARY" ] || GITHUB_STEP_SUMMARY=$STEP_SUMMARY
 echo "**$MODEL_NAME usage** — $detail" >> "$GITHUB_STEP_SUMMARY"
-[ "$AGENT" != true ] || [ "$ran" = 1 ] || { echo "::error::Codex failed before completing the issue run."; exit 1; }
+[ "$AGENT" != true ] || [ "$ran" = 1 ] || { echo "::error::Codex failed before completing the task."; exit 1; }
 # Draft fix PRs opened during the review outlive this runner; keep their URLs beside the session so a retry can still mark them ready.
 mkdir -p "$CODEX_HOME/sessions"
 [ ! -s "$RUNNER_TEMP/forked-prs" ] || cat "$RUNNER_TEMP/forked-prs" >> "$CODEX_HOME/sessions/.github-pending-drafts"

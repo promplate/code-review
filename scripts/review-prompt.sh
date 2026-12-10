@@ -2,7 +2,7 @@
 # Stable review policy changes independently of the HEAD, event and checkout context.
 review_prompt_version() {
   { cat "$GITHUB_ACTION_PATH/scripts/instructions.sh" "$GITHUB_ACTION_PATH/scripts/run-review.sh"
-    printf '%s\0' "$AGENT" "$MODE_INSTRUCTIONS" "$EXTRA_INSTRUCTIONS"
+    printf '%s\0' "$AGENT" "$MODE_INSTRUCTIONS" "$EXTRA_INSTRUCTIONS" "$OVERRIDE_INSTRUCTIONS"
   } | openssl dgst -sha256 | cut -d ' ' -f2
 }
 

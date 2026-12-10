@@ -67,7 +67,7 @@ test("missing rollout never suppresses a policy refresh", () => {
 
 test("review and issue resumes use current context without unconditional rule replay", () => {
   const script = readFileSync(join(import.meta.dir, "run-review.sh"), "utf8");
-  expect(script).toContain('if review_prompt_needs_rules "$thread" "$prompt_version" "$resume_compactions"');
+  expect(script).toContain('review_prompt_needs_rules "$thread" "$prompt_version" "$resume_compactions"');
   expect(script).toContain("This run context supersedes earlier HEAD");
   expect(script).toContain("This run context supersedes older head");
   expect(script).not.toContain("covering what this run saw. $CONFLICT$INSTRUCTIONS");
