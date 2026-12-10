@@ -21,15 +21,17 @@ HUNKS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSI
 # A finding an earlier review posted and nobody resolved is already on the pull request; posting it again would open a second thread for one root cause.
 # GraphQL bot logins omit the [bot] suffix used by REST.
 THREADS=$(bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null \
-  | jq -c --arg bot "$BOT_LOGIN" '[.[] | select(.isResolved == false and .firstComment.author == ($bot | rtrimstr("[bot]"))) | {path, line, body: .firstComment.body}]')
+  | jq -c --arg bot "$BOT_LOGIN" '[.[] | select(.isResolved == false) | {threadId, path, line, body: .firstComment.body, own: (.firstComment.author == ($bot | rtrimstr("[bot]")))}]')
 jq -n -L "$GITHUB_ACTION_PATH/scripts" --rawfile document "$RUNNER_TEMP/review.json" \
   --arg blob "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob" \
   --arg author "$PR_AUTHOR" --arg commit "$current" '
   include "summary";
   ($document | fromjson) as $review | input as $hunks | input as $threads | input as $verdict | $verdict.state as $last |
   def in_diff: .line as $line | any($hunks[.path][]?; .[0] <= $line and $line < .[1]);
-  # The same wording on the same path is the same finding; a thread GitHub marked outdated keeps only its path and body to compare.
-  def reported: . as $issue | any($threads[]; .path == $issue.path and .body == $issue.message and (.line == null or .line == $issue.line));
+  # Resumed or recovered verdicts without an explicit thread ID retain exact matching against the App’s own threads.
+  def reported: . as $issue |
+    if has("thread_id") then $issue.thread_id != null and any($threads[]; .threadId == $issue.thread_id)
+    else any($threads[]; .own and .path == $issue.path and .body == $issue.message and (.line == null or .line == $issue.line)) end;
   # Compare what readers see, without turning an old verdict into an attestation for this head.
   def review_text: if test("\\S") then gsub("^[\\r\\n]+|[\\r\\n]+$"; "") else "" end;
   ($verdict.body // "" | sub("(^|\\n\\n)<!-- code-review:reviewed-head=[[:alnum:]_-]+ -->[\\r\\n]*$"; "") | review_text) as $lastBody |
