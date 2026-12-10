@@ -1522,7 +1522,7 @@ else if (args.includes("/actions/runs/111")) console.log("completed");
 else if (args.includes("/actions/runs/333")) { console.error("Owner unavailable"); process.exit(1); }
 else if (args.includes("/actions/runs/444")) console.log("queued");
 else if (args.includes("check-runs?check_name=code-review&filter=all&per_page=100 --paginate")) {
-  for (const check_runs of JSON.parse(process.env.CHECK_PAGES)) console.log(JSON.stringify({ check_runs: check_runs.map(check => ({ app: { slug: "reviewer" }, ...check })) }));
+  for (const check_runs of JSON.parse(process.env.CHECK_PAGES)) console.log(JSON.stringify({ check_runs: check_runs.map(check => ({ app: { slug: "reviewer", external_url: "https://github.com/owner/repo" }, ...check })) }));
 } else if (args.includes("check-runs?")) process.exit(1);
 else if (args.includes("-X PATCH")) console.log("{}");
 else console.log("303");
@@ -1538,7 +1538,8 @@ else console.log("303");
     return { args: readFileSync(join(dir, "gh-args"), "utf8"), env: readFileSync(join(dir, "github-env"), "utf8"), out: readFileSync(join(dir, "github-output"), "utf8"), err: result.stderr.toString() };
   };
   const details = (run: number, pr = "7", attempt = "1") => `https://github.com/owner/repo/actions/runs/${run}/job/9?pr=${pr}&attempt=${attempt}`;
-  const handoff = run([{ id: 101, status: "queued", external_id: "pr-7", details_url: "" }]);
+  // GitHub supplies the App homepage when open-pr.sh does not set details_url.
+  const handoff = run([{ id: 101, status: "queued", external_id: "pr-7", details_url: "https://github.com/owner/repo" }]);
   expect(handoff.env).toContain("CHECK_ID=101");
   expect(handoff.out).toContain("fork-key=pr-7");
   expect(handoff.args).not.toContain("api repos/owner/repo/check-runs -f");
@@ -1552,6 +1553,7 @@ else console.log("303");
     { id: 108, status: "in_progress", details_url: details(222) },
     { id: 109, status: "in_progress", details_url: details(111, "71") },
     { id: 110, status: "in_progress", app: { slug: "other" }, details_url: details(111) },
+    { id: 111, status: "queued", external_id: "pr-7", details_url: "https://example.test/hosted-review" },
   ], {}, [{ id: 112, status: "in_progress", external_id: "pr-3", details_url: details(111) }]);
   expect(shadowed.env).toContain("CHECK_ID=112");
   expect(shadowed.out).toContain("fork-key=pr-3");
