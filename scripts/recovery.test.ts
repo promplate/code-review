@@ -300,7 +300,7 @@ test("every publication precedes checkpointing and snapshot upload, while merge 
   expect(index("Mark forked PRs ready")).toBeLessThan(index("Merge PR"));
   expect(step("Drop older session snapshots").if).toBe("steps.app-token.outputs.skip != 'true' && (steps.storage.outputs.type == 'workflow-artifacts' && steps.save-session.outputs.artifact-id)");
   // A failed publication skips the snapshot, but earlier saved drafts can still be released.
-  expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always())");
+  expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always() && inputs.override-instructions == '')");
 });
 
 test("Git snapshot objects and encryption settings stay in storage steps, outside the agent environment", () => {
@@ -587,7 +587,7 @@ test("hook receipts survive publication and restore from the cached JSON format"
   const frame = (id: string, body: string) => `data: ${JSON.stringify({ event: "issue_comment", delivery: id, writer: true, body: JSON.stringify({ ...comment, comment: { body } }) })}\n\n`;
   writeFileSync(join(setup.dir, "sse.jsonl"), frame("cached-event", "already handled") + frame(delivery, "fresh activity"));
   const review = step("Run codex review").run;
-  const restore = review.slice(review.indexOf("# Seed the hook receipts"), review.indexOf('if [ "$AGENT" = true ]; then'));
+  const restore = review.slice(review.indexOf("# Seed the hook receipts"), review.indexOf("MERGE_CONTEXT="));
   const initialize = () => Bun.spawnSync(["bash", "-ec", restore], { env: setup.env });
   expect(initialize().exitCode).toBe(0);
   const hook = () => Bun.spawnSync(["bash", join(root, "scripts/review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"Stop"}') });
@@ -794,6 +794,16 @@ esac
   const review = JSON.parse(readFileSync(join(setup.dir, "posted.json"), "utf8"));
   expect(review.event).toBe("REQUEST_CHANGES");
   expect(review.comments.map(({ body }: { body: string }) => body)).toEqual([...expected]);
+});
+
+test("debug artifacts use a per-job name and link to their own upload", () => {
+  const upload = step("Upload Codex events"), link = step("Link the debug artifact");
+  expect(upload.with.name).toBe("agent-debug-events-${{ job.check_run_id }}");
+  expect(link.if).toContain(`steps.${upload.id}.outputs.artifact-url != ''`);
+  expect(link.env.DEBUG_ARTIFACT_URL).toBe(`\${{ steps.${upload.id}.outputs.artifact-url }}`);
+  const setup = fixture(), summary = join(setup.dir, "summary.md"), url = "https://github.com/owner/repo/actions/runs/9/artifacts/42";
+  expect(run(link.name, setup, { GITHUB_STEP_SUMMARY: summary, DEBUG_ARTIFACT_URL: url }).exitCode).toBe(0);
+  expect(readFileSync(summary, "utf8")).toContain(`(<${url}>)`);
 });
 
 test.each([["", true], ["7", true], ["07", true], ["0", false], ["0.5", false], ["7days", false]] as const)("debug retention %j controls whether the log is archived", (days, saved) => {
@@ -1308,7 +1318,7 @@ test("a consumed retry still releases its cached pending drafts", () => {
   writeFileSync(join(setup.dir, "sessions/.github-published-head"), "head\n");
   writeFileSync(join(setup.dir, "sessions/.github-pending-drafts"), "https://github.com/owner/repo/pull/8\n");
   expect(gate(setup)).toContain("SKIP=true");
-  expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always())");
+  expect(step("Mark forked PRs ready").if).toBe("steps.app-token.outputs.skip != 'true' && (always() && inputs.override-instructions == '')");
   expect(run("Mark forked PRs ready", setup, { SKIP: "true", SESSION_STORAGE_TYPE: "github-actions-cache",
     GITHUB_REF: "refs/heads/main", RESTORED_CACHE: "true", CACHE_HIT: "", SNAPSHOT_ID: "" }).exitCode).toBe(0);
   expect(readFileSync(join(setup.dir, "ready"), "utf8")).toBe("https://github.com/owner/repo/pull/8\n");

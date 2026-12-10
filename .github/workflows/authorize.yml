@@ -32,12 +32,14 @@ jobs:
           SENDER: ${{ github.event.sender.login }}
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
+          FORK_PR: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           case "$EVENT" in
             # Only these triggers are open to anyone; a same-repository push or pull request already required write access.
             issue_comment|issues|pull_request_review|pull_request_review_comment) check=true ;;
-            # A fork author can close and reopen their own pull request, so only a maintainer's reopen schedules another review.
-            pull_request_target) [ "$ACTION" != reopened ] || check=true ;;
+            # Fork activity must come from a writer even when the workflow runs on the base branch.
+            pull_request) [ "$FORK_PR" != true ] || check=true ;;
+            pull_request_target) if [ "$FORK_PR" = true ] || [ "$ACTION" = reopened ]; then check=true; fi ;;
           esac
           if [ -n "$check" ]; then
             # A 404 is a denial rather than a failure; a transient failure must not silently drop an authorized review.
