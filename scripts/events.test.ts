@@ -1081,11 +1081,13 @@ test("review instructions reach the prompt as one shell string", () => {
   expect(result.stdout.toString()).toContain(`Comments authored by ${env.BOT_LOGIN} are yours`);
 });
 
-test.each(["issues", "issue_comment"])("%s wakes the issue agent without a verdict schema", event => {
+test.each([["issues", "labeled"], ["issue_comment", "created"], ["issue_comment", "deleted"]] as const)("%s/%s wakes the issue agent without a verdict schema", (event, action) => {
   const { dir, env } = fixture(), run = step("Run codex review").run;
-  const details = event === "issue_comment" ? { comment: { id: 12, body: "The triggering comment" } } : { label: { name: "triage" } };
-  const activity = { action: event === "issues" ? "labeled" : "created", sender: human, issue: { number: 7, html_url: "https://github.com/owner/repo/issues/7" }, ...details };
-  writeFileSync(join(dir, "issue.json"), JSON.stringify(event === "issues" ? { ...activity, label: { name: "triage", description: "Not needed in the prompt" } } : activity));
+  const user = action === "deleted" ? { login: "visitor", type: "User" } : human;
+  const comment = { id: 12, body: "The triggering comment", user };
+  const activity = { action, sender: human, issue: { number: 7, html_url: "https://github.com/owner/repo/issues/7" },
+    ...(event === "issues" ? { label: { name: "triage", description: "Not needed in the prompt" } } : { comment }) };
+  writeFileSync(join(dir, "issue.json"), JSON.stringify(activity));
   const block = run.slice(run.indexOf('if [ "$AGENT" = true ]; then'), run.indexOf("fresh() {")).replaceAll("${{ inputs.service-tier }}", "default");
   const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", block + '\nprintf "%s\\n" "$OPEN" "${SCHEMA[@]}"'], {
     env: { ...env, AGENT: "true", ISSUE_NUMBER: "7", BASE: "main", HEAD_SHA: "abc123", RUNTIME_INFO: "Bun 1.3", GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: join(dir, "issue.json"), ACTIVITY_ID: "trigger" },
@@ -1093,7 +1095,9 @@ test.each(["issues", "issue_comment"])("%s wakes the issue agent without a verdi
   expect(result.exitCode).toBe(0);
   const out = result.stdout.toString();
   expect(out).toContain("New GitHub activity on issue #7:");
-  expect(JSON.parse(out.split("\n")[1])).toEqual({ event, ...activity });
+  const details = event === "issues" ? { label: { name: "triage" } } : { comment: action === "deleted" ? { id: 12, user } : comment };
+  expect(JSON.parse(out.split("\n")[1])).toEqual({ event, ...activity, ...details });
+  if (action === "deleted") expect(out).not.toContain(comment.body);
   const receipts = join(dir, "injected-deliveries.log");
   expect(existsSync(receipts)).toBe(event === "issue_comment");
   if (event === "issue_comment") expect(readFileSync(receipts, "utf8")).toBe("trigger\n");
@@ -1107,15 +1111,20 @@ test.each(["issues", "issue_comment"])("%s wakes the issue agent without a verdi
 test("issue runs hear only authorized comments on their own issue", () => {
   expect(step("Subscribe PR updates via SSE").if).not.toContain("env.AGENT");
   const comment = (number: number, id: string, writer = true, sender = human) => frame("issue_comment", { action: "created", issue: { number }, comment: { id, body: id }, sender }, id, writer);
+  const deletedAuthor = { login: "visitor", type: "User" };
+  const removed = frame("issue_comment", { action: "deleted", issue: { number: 7 }, comment: { id: 13, user: deletedAuthor, body: "Removed comment text" } }, "deleted");
   const event = comment(7, "trigger") + comment(8, "unrelated") + comment(7, "untrusted", false) + comment(7, "automated", true, bot)
-    + frame("status", { sha: "head", state: "failure" }, "unrelated-ci") + comment(7, "follow-up")
+    + frame("status", { sha: "head", state: "failure" }, "unrelated-ci") + comment(7, "follow-up") + removed
     + frame("subscription_recovery", { reason: "connection_restored" }, "reconnect", false);
   const { output, contexts, run } = runLoggedHook(event, { AGENT: "true", PR_NUMBER: "", ISSUE_NUMBER: "7", ACTIVITY_ID: "trigger" });
   expect(JSON.parse(output).reason).toStartWith("New GitHub activity on issue #7:\n");
   expect(output).not.toContain("JSON review");
-  expect(contexts.map(context => context.event)).toEqual(["issue_comment", "subscription_recovery"]);
+  expect(contexts.map(context => context.event)).toEqual(["issue_comment", "issue_comment", "subscription_recovery"]);
   expect(contexts[0].comment.body).toBe("follow-up");
-  expect(contexts[1].recovery).toContain("paginate its discussion");
+  expect(contexts[1]).toMatchObject({ action: "deleted", sender: human });
+  expect(contexts[1].comment).toEqual({ id: 13, user: deletedAuthor });
+  expect(output).not.toContain("Removed comment text");
+  expect(contexts[2].recovery).toContain("paginate its discussion");
   expect(run().stdout.toString()).toBe("");
 });
 
