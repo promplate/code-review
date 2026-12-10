@@ -6,6 +6,11 @@ def clip($n): if . == null then null else length as $len
 def repo_url: ("https://github.com/" + env.GITHUB_REPOSITORY) as $base
   | if . != null and (. == $base or startswith($base + "/")) then .[($base | length):] else . end;
 def prune: walk(if type == "object" then with_entries(select(.value != null)) else . end);
+# Instructions tell a side issue or pull request to name the subject it answers, so that mention is what makes it
+# relevant. A repository-wide stream would bury the review, and a bug number inside `#71` must not count as `#7`.
+def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as $number
+  | $number != "" and ((. // "") | any(capture("(?<![A-Za-z0-9_/])(?<repo>[A-Za-z0-9-]+/[A-Za-z0-9_.-]+)?#" + $number + "(?![0-9])"; "g");
+      .repo == null or (.repo | ascii_downcase) == (env.GITHUB_REPOSITORY | ascii_downcase)));
 # The subscription reports its own end as a frame, so a failure needs no second channel here.
 ([split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty]) as $frames
 # Every webhook starts a sibling run of this workflow, and its job check runs describe the review system rather than the CI of the pull request.
@@ -38,7 +43,13 @@ def prune: walk(if type == "object" then with_entries(select(.value != null)) el
       or (if $pr == "" then $frame.event == "commit_comment" and $body.comment.commit_id == env.HEAD_SHA
         else ($frame.event | IN("pull_request", "issue_comment", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread"))
           and (($frame.event != "pull_request") or ($body.action | IN("opened", "reopened") | not))
-          and ([$body.number, $body.issue.number, $body.pull_request.number] | map(select(. != null)) | first == ($pr | tonumber)) end))
+          and ([$body.number, $body.issue.number, $body.pull_request.number] | map(select(. != null)) | first == ($pr | tonumber))
+        end)
+      # A writer can link a new issue or pull request to this review by naming its subject.
+      or (($frame.event | IN("pull_request", "issues")) and $body.action == "opened"
+        and $frame.writer == true and $body.sender.type != "Bot"
+        and ($pr == "" or ($body.pull_request.number | tostring) != $pr)
+        and ((if $frame.event == "pull_request" then ($body.pull_request.title, $body.pull_request.body) else ($body.issue.title, $body.issue.body) end) | names_subject)))
   | select($body.sender.login != env.BOT_LOGIN)
   # Other apps review these pull requests too, so their review activity is context even without write access; their
   # issue comments still are not, which keeps ordinary bot chatter out of the review.
@@ -60,15 +71,18 @@ def prune: walk(if type == "object" then with_entries(select(.value != null)) el
       + (if $frame.event == "push" then {ref: $body.ref, after: $body.after} else {} end)
       + (if $frame.event == "pull_request" then {pull_request: {number: $body.pull_request.number, head: {sha: $body.pull_request.head.sha},
           base: ($body.pull_request.base | if .ref == null then null else {ref} end), draft: $body.pull_request.draft,
-          # An edited title or description is the change itself; other pull request events do not need the PR text again.
-          title: (if $body.action == "edited" then ($body.pull_request.title | clip(200)) else null end),
-          body: (if $body.action == "edited" then ($body.pull_request.body // "" | clip(2000)) else null end),
+          # An edited title or description is the change itself; an opened one is new to the review and its text is
+          # the mention that linked it. Other pull request events do not need the PR text again.
+          title: (if ($body.action | IN("opened", "edited")) then ($body.pull_request.title | clip(200)) else null end),
+          body: (if ($body.action | IN("opened", "edited")) then ($body.pull_request.body // "" | clip(2000)) else null end),
           merged: (if $body.action == "closed" then $body.pull_request.merged else null end)},
           # What an edit changed: a new base means a different diff, which the new title and body alone cannot say.
           # Previous title/body text may belong to someone other than the editor, even when the editor has write access.
           changes: (if $body.changes.base then {base: {ref: {from: $body.changes.base.ref.from}}} else null end)} else {} end)
       + (if $frame.event == "pull_request" and ($body.action | IN("labeled", "unlabeled")) then {label: {name: $body.label.name}} else {} end)
       + (if $frame.event == "pull_request" and ($body.action | IN("assigned", "unassigned")) then {assignee: {login: $body.assignee.login}} else {} end)
+      + (if $frame.event == "issues" then {issue: {number: $body.issue.number, state: $body.issue.state,
+          title: ($body.issue.title | clip(200)), body: (($body.issue.body // "") | clip(2000)), html_url: ($body.issue.html_url | repo_url)}} else {} end)
       + (if $frame.event == "issue_comment" then {issue: {number: $body.issue.number}, comment: {id: $body.comment.id, body: $body.comment.body, html_url: ($body.comment.html_url | repo_url)}} else {} end)
       + (if $frame.event == "pull_request_review" then {pull_request: {number: $body.pull_request.number, head: {sha: $body.pull_request.head.sha}}, review: {state: $body.review.state, body: $body.review.body, html_url: ($body.review.html_url | repo_url)}} else {} end)
       + (if $frame.event == "pull_request_review_comment" then {pull_request: {number: $body.pull_request.number, head: {sha: $body.pull_request.head.sha}}, comment: {id: $body.comment.id, commit_id: $body.comment.commit_id, body: $body.comment.body, path: $body.comment.path, line: $body.comment.line, html_url: ($body.comment.html_url | repo_url)}} else {} end)
