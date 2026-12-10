@@ -4,8 +4,11 @@ merge=$(jq -c 'select(.conclusion == "success") | .merge // empty' "$RUNNER_TEMP
 [ -n "$merge" ] || exit 0
 # The verdict already weighed CI and ran what it judged necessary, so a check still running or flaky is not a gate here.
 # A push (such as a formatter) or a person can move the branch or close the PR while the review runs; merging then would land code no review saw, or fail on a closed PR.
-# The checkpoint records the head this session actually published, which a CI autofix can move past HEAD_SHA.
-target=$(cat "$CODEX_HOME/sessions/.github-published-head" 2>/dev/null || printf '%s' "$HEAD_SHA")
+# Only the publication from this attempt authorizes a merge, including any CI fix past HEAD_SHA.
+if ! target=$(cat "$RUNNER_TEMP/published-head" 2>/dev/null) || [ -z "$target" ]; then
+  echo "::notice::Not merging: this attempt did not publish a PR verdict."
+  exit 0
+fi
 read -r state head < <(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha' </dev/null)
 [ "$state" = open ] || { echo "::notice::Not merging: the pull request is $state."; exit 0; }
 [ "$head" = "$target" ] || { echo "::notice::Not merging: the branch moved past $target to $head."; exit 0; }
