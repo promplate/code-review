@@ -29,7 +29,7 @@ inputs:
     description: Share uv's download cache with every job on this runner. Only enable where every job that can write the cache is trusted with this review's credential.
     default: "false"
   debug-retention-days:
-    description: Positive whole days to keep `agent-debug-events`. An empty value uses the repository retention period.
+    description: Positive whole days to keep the job’s `agent-debug-events` artifact. An empty value uses the repository retention period.
   session-retention-days:
     description: Positive whole days to keep a session snapshot. An empty or invalid value uses 1 day.
     default: "1"
@@ -983,15 +983,24 @@ runs:
         echo "saved=true" >> "$GITHUB_OUTPUT"
 
     - name: Upload Codex events
+      id: debug-artifact
       if: steps.app-token.outputs.skip != 'true' && (always() && steps.encrypt-events.outputs.saved == 'true')
       # The events only measure the run; losing them must not fail a review that is already published.
       continue-on-error: true
       uses: actions/upload-artifact@v7
       with:
-        name: agent-debug-events${{ inputs.override-instructions != '' && format('-{0}', job.check_run_id || github.job) || '' }}
+        name: agent-debug-events-${{ job.check_run_id }}
         retention-days: ${{ inputs.debug-retention-days }}
         path: ${{ runner.temp }}/codex.jsonl.bin
         if-no-files-found: ignore
+
+    - name: Link the debug artifact
+      if: steps.app-token.outputs.skip != 'true' && (always() && steps.debug-artifact.outputs.artifact-url != '')
+      continue-on-error: true
+      shell: bash
+      env:
+        DEBUG_ARTIFACT_URL: ${{ steps.debug-artifact.outputs.artifact-url }}
+      run: printf '\n[Download this job’s Codex debug events](<%s>)\n' "$DEBUG_ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Close check run on failure or cancellation
       if: steps.app-token.outputs.skip != 'true' && ((failure() || cancelled()) && steps.check.outputs.id)

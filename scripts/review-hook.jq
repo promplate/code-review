@@ -1,11 +1,18 @@
 # Only comments and reviews from people with write access may steer the review.
 # Reviewers must know when they are judging part of a description; a silent cut would hide the actual change.
 def clip($n): if . == null then null else length as $len
-  | if $len > $n then .[0:$n] + "…[truncated at \($n) of \($len) characters; read the full text from the PR]" else . end end;
+  | if $len > $n then .[0:$n] + "…[truncated at \($n) of \($len) characters; read the full text on GitHub]" else . end end;
 # The review already knows its repository, so links inside it lose the prefix and external links stay absolute.
 def repo_url: ("https://github.com/" + env.GITHUB_REPOSITORY) as $base
   | if . != null and (. == $base or startswith($base + "/")) then .[($base | length):] else . end;
 def prune: walk(if type == "object" then with_entries(select(.value != null)) else . end);
+# Instructions tell a side issue or pull request to name the subject it answers, so that mention is what makes it
+# relevant. Start at a token boundary (possibly inside Markdown emphasis) so a long name is tried only once.
+# After a complete reference, \G also admits the next item in a list such as #7/#8.
+def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as $number
+  | ("#" + $number) as $bare | ((env.GITHUB_REPOSITORY | ascii_downcase) + $bare) as $qualified
+  | $number != "" and any((. // "" | capture("(?:(?<![A-Za-z0-9_.#/-])_*|(?<=[0-9])\\G[-/])(?<ref>(?:[A-Za-z0-9-]+/[A-Za-z0-9_.-]+)?#[0-9]+)(?![A-Za-z0-9])"; "g"));
+      (.ref | ascii_downcase) | . == $bare or . == $qualified);
 # The subscription reports its own end as a frame, so a failure needs no second channel here.
 (if env.AGENT == "true" then env.ISSUE_NUMBER // "" else "" end) as $issue |
 ([split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty]) as $frames
@@ -37,10 +44,20 @@ def prune: walk(if type == "object" then with_entries(select(.value != null)) el
         and ($own_path == "" or $body.workflow_run.path != $own_path))
       or ($frame.event == "status" and $body.sha == env.HEAD_SHA and ($body.state | IN("success", "failure", "error")))
       or ($frame.event == "push" and $body.ref == ("refs/heads/" + env.HEAD_BRANCH) and $body.after != env.HEAD_SHA)
+      # A preview deployment is a CI result too, and the review cannot build what it is about to inspect.
+      or ($frame.event == "deployment_status" and ($body.deployment.sha // "") == env.HEAD_SHA
+        and ($body.deployment_status.state | IN("success", "failure", "error")))
       or (if $pr == "" then $frame.event == "commit_comment" and $body.comment.commit_id == env.HEAD_SHA
         else ($frame.event | IN("pull_request", "issue_comment", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread"))
           and (($frame.event != "pull_request") or ($body.action | IN("opened", "reopened") | not))
-          and ([$body.number, $body.issue.number, $body.pull_request.number] | map(select(. != null)) | first == ($pr | tonumber)) end) end))
+          and ([$body.number, $body.issue.number, $body.pull_request.number] | map(select(. != null)) | first == ($pr | tonumber))
+        end) end)
+      # Explicitly linked work is separate from comment and CI activity on the subject itself.
+      or (($frame.event | IN("pull_request", "issues")) and $body.action == "opened"
+        and $frame.writer == true and $body.sender.type != "Bot"
+        and ($pr == "" or ($body.pull_request.number | tostring) != $pr)
+        and ($issue == "" or ($body.issue.number | tostring) != $issue)
+        and ((if $frame.event == "pull_request" then ($body.pull_request.title, $body.pull_request.body) else ($body.issue.title, $body.issue.body) end) | names_subject)))
   | select($body.sender.login != env.BOT_LOGIN)
   # Other apps review these pull requests too, so their review activity is context even without write access; their
   # issue comments still are not, which keeps ordinary bot chatter out of the review.
@@ -61,17 +78,24 @@ def prune: walk(if type == "object" then with_entries(select(.value != null)) el
           conclusion: $body.workflow_run.conclusion, head_sha: $body.workflow_run.head_sha, html_url: ($body.workflow_run.html_url | repo_url)}} else {} end)
       + (if $frame.event == "status" then {state: $body.state, context: $body.context, sha: $body.sha, target_url: ($body.target_url | repo_url)} else {} end)
       + (if $frame.event == "push" then {ref: $body.ref, after: $body.after} else {} end)
+      + (if $frame.event == "deployment_status" then {deployment: {sha: $body.deployment.sha, ref: $body.deployment.ref, environment: $body.deployment.environment},
+          deployment_status: {state: $body.deployment_status.state, description: $body.deployment_status.description,
+            environment: $body.deployment_status.environment, environment_url: ($body.deployment_status.environment_url | repo_url),
+            log_url: ($body.deployment_status.log_url | repo_url), target_url: ($body.deployment_status.target_url | repo_url)}} else {} end)
       + (if $frame.event == "pull_request" then {pull_request: {number: $body.pull_request.number, head: {sha: $body.pull_request.head.sha},
           base: ($body.pull_request.base | if .ref == null then null else {ref} end), draft: $body.pull_request.draft,
-          # An edited title or description is the change itself; other pull request events do not need the PR text again.
-          title: (if $body.action == "edited" then ($body.pull_request.title | clip(200)) else null end),
-          body: (if $body.action == "edited" then ($body.pull_request.body // "" | clip(2000)) else null end),
+          # An edited title or description is the change itself; an opened one is new to the review and its text is
+          # the mention that linked it. Other pull request events do not need the PR text again.
+          title: (if ($body.action | IN("opened", "edited")) then ($body.pull_request.title | clip(200)) else null end),
+          body: (if ($body.action | IN("opened", "edited")) then ($body.pull_request.body // "" | clip(2000)) else null end),
           merged: (if $body.action == "closed" then $body.pull_request.merged else null end)},
           # What an edit changed: a new base means a different diff, which the new title and body alone cannot say.
           # Previous title/body text may belong to someone other than the editor, even when the editor has write access.
           changes: (if $body.changes.base then {base: {ref: {from: $body.changes.base.ref.from}}} else null end)} else {} end)
       + (if $frame.event == "pull_request" and ($body.action | IN("labeled", "unlabeled")) then {label: {name: $body.label.name}} else {} end)
       + (if $frame.event == "pull_request" and ($body.action | IN("assigned", "unassigned")) then {assignee: {login: $body.assignee.login}} else {} end)
+      + (if $frame.event == "issues" then {issue: {number: $body.issue.number, state: $body.issue.state,
+          title: ($body.issue.title | clip(200)), body: (($body.issue.body // "") | clip(2000)), html_url: ($body.issue.html_url | repo_url)}} else {} end)
       # The writer who deleted a comment is not necessarily the author of its text.
       + (if $frame.event == "issue_comment" then {issue: {number: $body.issue.number}, comment: {id: $body.comment.id,
           body: (if $body.action == "deleted" then null else $body.comment.body end),

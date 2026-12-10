@@ -1113,19 +1113,77 @@ test("issue runs hear only authorized comments on their own issue", () => {
   const comment = (number: number, id: string, writer = true, sender = human) => frame("issue_comment", { action: "created", issue: { number }, comment: { id, body: id }, sender }, id, writer);
   const deletedAuthor = { login: "visitor", type: "User" };
   const removed = frame("issue_comment", { action: "deleted", issue: { number: 7 }, comment: { id: 13, user: deletedAuthor, body: "Removed comment text" } }, "deleted");
+  const side = frame("pull_request", { action: "opened", pull_request: { number: 8, title: "Follow-up for #7" } }, "linked-side");
+  const self = frame("issues", { action: "opened", issue: { number: 7, title: "Feedback on #7" } }, "same-issue");
   const event = comment(7, "trigger") + comment(8, "unrelated") + comment(7, "untrusted", false) + comment(7, "automated", true, bot)
-    + frame("status", { sha: "head", state: "failure" }, "unrelated-ci") + comment(7, "follow-up") + removed
+    + frame("status", { sha: "head", state: "failure" }, "unrelated-ci") + comment(7, "follow-up") + removed + side + self
     + frame("subscription_recovery", { reason: "connection_restored" }, "reconnect", false);
   const { output, contexts, run } = runLoggedHook(event, { AGENT: "true", PR_NUMBER: "", ISSUE_NUMBER: "7", ACTIVITY_ID: "trigger" });
   expect(JSON.parse(output).reason).toStartWith("New GitHub activity on issue #7:\n");
   expect(output).not.toContain("JSON review");
-  expect(contexts.map(context => context.event)).toEqual(["issue_comment", "issue_comment", "subscription_recovery"]);
+  expect(contexts.map(context => context.event)).toEqual(["issue_comment", "issue_comment", "pull_request", "subscription_recovery"]);
   expect(contexts[0].comment.body).toBe("follow-up");
   expect(contexts[1]).toMatchObject({ action: "deleted", sender: human });
   expect(contexts[1].comment).toEqual({ id: 13, user: deletedAuthor });
   expect(output).not.toContain("Removed comment text");
-  expect(contexts[2].recovery).toContain("paginate its discussion");
+  expect(contexts[2].pull_request.number).toBe(8);
+  expect(contexts[3].recovery).toContain("paginate its discussion");
   expect(run().stdout.toString()).toBe("");
+});
+
+test("human-opened issues and pull requests reach the review only by naming the subject", () => {
+  const side = frame("pull_request", { action: "opened", number: 8,
+    pull_request: { number: 8, title: "Retry the upload", body: "Covers #7...", head: { sha: "side" }, base: { ref: "main" }, draft: false } }, "side");
+  const issue = frame("issues", { action: "opened", issue: { number: 12, state: "open", title: "Blocks the merge", body: "Blocks #7." } }, "issue");
+  // `#71` is a different subject, a foreign repository's `#7` is not ours, and the subject PR mentions itself.
+  const other = frame("pull_request", { action: "opened", number: 9,
+    pull_request: { number: 9, title: "Unrelated work", body: "Fixes #71.", head: { sha: "x" } } }, "other");
+  const foreign = frame("issues", { action: "opened", issue: { number: 10, title: "Follow-up", body: "Fixes upstream/repo#7." } }, "foreign");
+  const color = frame("issues", { action: "opened", issue: { number: 13, title: "Adjust the highlight", body: "Use #7fffff." } }, "color");
+  const self = frame("pull_request", { action: "opened", number: 7,
+    pull_request: { number: 7, title: "Feedback on #7", body: "Feedback on #7.", head: { sha: "head" } } }, "self");
+  const outsider = frame("issues", { action: "opened", issue: { number: 11, title: "Regarding #7", body: "Please look at #7." } }, "outsider", false);
+  const long = frame("issues", { action: "opened", issue: { number: 14, title: "Unrelated", body: "-".repeat(65_000) + "#7" } }, "long-unrelated");
+  const { contexts } = runLoggedHook(side + issue + other + foreign + color + self + outsider + long);
+  expect(contexts).toEqual([
+    { event: "pull_request", action: "opened", sender: human,
+      pull_request: { number: 8, title: "Retry the upload", body: "Covers #7...", head: { sha: "side" }, base: { ref: "main" }, draft: false } },
+    { event: "issues", action: "opened", sender: human,
+      issue: { number: 12, state: "open", title: "Blocks the merge", body: "Blocks #7." } },
+  ]);
+});
+
+test("a qualified mention after the issue body cutoff still delivers the issue and its link", () => {
+  const prefix = "x".repeat(2000);
+  const issue = { number: 12, title: "Follow-up", body: prefix + " Fixes OWNER/REPO#7.", html_url: "https://github.com/owner/repo/issues/12" };
+  const { contexts } = runLoggedHook(frame("issues", { action: "opened", issue }));
+  expect(contexts[0].issue).toEqual({ ...issue, html_url: "/issues/12",
+    body: prefix + `…[truncated at 2000 of ${issue.body.length} characters; read the full text on GitHub]` });
+});
+
+test.each(["Refs #8/#7.", "Refs #7/#8.", "See _OWNER/REPO#7_."])("punctuation preserves the subject in %s", body => {
+  const issue = { number: 12, title: "Follow-up", body };
+  const { contexts } = runLoggedHook(frame("issues", { action: "opened", issue }));
+  expect(contexts[0].issue.body).toBe(body);
+});
+
+test("preview deployment statuses reach the review with what they report", () => {
+  const stale = frame("deployment_status", { action: "created", deployment: { sha: "older", ref: "feature", environment: "Preview" },
+    deployment_status: { state: "success", environment_url: "https://old.example.test" } }, "stale");
+  const deployed = frame("deployment_status", { action: "created", deployment: { sha: "head", ref: "feature", environment: "Preview" },
+    deployment_status: { state: "success", environment_url: "https://preview.example.test", target_url: "" } }, "deployed");
+  const failing = frame("deployment_status", { action: "created", deployment: { sha: "head", ref: "feature", environment: "Staging" },
+    deployment_status: { state: "failure", log_url: "https://ci.example.test/deployment/1" } }, "failing");
+  const { contexts, text } = runLoggedHook(stale + deployed + failing);
+  // A deployment of another commit is not this review's result, and an empty target URL is not a link.
+  expect(contexts).toEqual([
+    { event: "deployment_status", action: "created", sender: human, deployment: { sha: "head", ref: "feature", environment: "Preview" },
+      deployment_status: { state: "success", environment_url: "https://preview.example.test", target_url: "" } },
+    { event: "deployment_status", action: "created", sender: human, deployment: { sha: "head", ref: "feature", environment: "Staging" },
+      deployment_status: { state: "failure", log_url: "https://ci.example.test/deployment/1" } },
+  ]);
+  expect(text).toContain("deployment_status/created Preview:success https://preview.example.test");
+  expect(text).toContain("deployment_status/created Staging:failure https://ci.example.test/deployment/1");
 });
 
 test("live PR label and assignee changes name what changed", () => {
@@ -1380,7 +1438,14 @@ test("file edits and searches fold into titled blocks", () => {
   const search = { type: "web_search", query: "concurrency queue", action: { type: "search" }, results: [{ title: "Docs", url: "https://x" }] };
   expect(log(search)).toContain(`::group::\u001b[35msearch\u001b[0m concurrency queue\n[{\u001b[36m"title"\u001b[0m:\u001b[32m"Docs"\u001b[0m`);
   expect(log({ ...search, query: "", action: { type: "open_page", url: "https://docs" } })).toContain("::group::\u001b[35mopen\u001b[0m https://docs");
-  expect(log({ ...search, query: "", action: { type: "find_in_page", pattern: "queue", url: "https://docs" } })).toContain("::group::\u001b[35mfind\u001b[0m queue in https://docs");
+  const findTitle = (url: string | null | undefined, results?: object[]) =>
+    log({ type: "web_search", action: { type: "find_in_page", pattern: "queue", url }, results }).split("\n")[0];
+  const find = "::group::\u001b[35mfind\u001b[0m queue";
+  expect(findTitle("https://docs", search.results)).toBe(find + " in https://docs");
+  expect(findTitle("", search.results)).toBe(find + " in https://x");
+  expect(findTitle(undefined, [...search.results, { url: "" }, {}, { url: "https://x" }])).toBe(find + " in https://x");
+  expect(findTitle(null, [...search.results, { url: "https://other" }])).toBe(find);
+  expect(findTitle(undefined)).toBe(find);
   // The start event has nothing to fold and must not print a bare type name.
   expect(log({ type: "web_search", query: "x" }, "item.started")).toBe("");
 });
