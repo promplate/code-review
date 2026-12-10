@@ -45,9 +45,10 @@
           "path": { "type": "string" },
           "line": { "type": "integer" },
           "level": { "type": "string", "enum": ["notice", "warning", "failure"] },
-          "message": { "type": "string" }
+          "message": { "type": "string" },
+          "thread_id": { "type": ["string", "null"], "description": "The GitHub thread ID if an open PR thread already covers this root cause, even if its wording or location differs; null for a new finding or a branch review." }
         },
-        "required": ["path", "line", "level", "message"],
+        "required": ["path", "line", "level", "message", "thread_id"],
         "additionalProperties": false
       }
     }

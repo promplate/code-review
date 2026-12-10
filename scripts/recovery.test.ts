@@ -766,6 +766,36 @@ esac
   }
 }, 20_000);
 
+test.each([
+  ["known", false, ["Independent defect"]],
+  ["known", true, ["Reworded defect", "Independent defect"]],
+  ["unknown", false, ["Reworded defect", "Independent defect"]],
+  [null, false, ["Reworded defect", "Independent defect"]],
+] as const)("finding thread reference %j, resolved=%s", (thread_id, isResolved, expected) => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\necho head\n");
+  const thread = { id: "known", isResolved, path: "old.py", line: 5, comments: { nodes: [{ author: { login: "another-reviewer" }, body: "Original wording" }] } };
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .head.sha'*) echo head ;;
+  *'/reviews?'*) echo '[{"user":{"login":"reviewer[bot]"},"state":"CHANGES_REQUESTED","commit_id":"head"}]' ;;
+  *'/files?'*) echo '{"a.py":[[10,14]]}' ;;
+  *'api graphql'*) echo '${JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [thread] } } } } })}' ;;
+  *'/reviews --input'*) cp "$4" "$RUNNER_TEMP/posted.json" ;;
+  *) exit 1 ;;
+esac
+`);
+  const annotations = [
+    { path: "a.py", line: 12, level: "failure", message: "Reworded defect", thread_id },
+    { path: "a.py", line: 12, level: "failure", message: "Independent defect", thread_id: null },
+  ];
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "failure", summary: "", annotations, commits: [{ sha: "head", conclusion: "failure" }] }));
+  expect(run("Publish PR review", setup, { GITHUB_EVENT_NAME: "pull_request_target" }).exitCode).toBe(0);
+  const review = JSON.parse(readFileSync(join(setup.dir, "posted.json"), "utf8"));
+  expect(review.event).toBe("REQUEST_CHANGES");
+  expect(review.comments.map(({ body }: { body: string }) => body)).toEqual([...expected]);
+});
+
 test.each([["", true], ["7", true], ["07", true], ["0", false], ["0.5", false], ["7days", false]] as const)("debug retention %j controls whether the log is archived", (days, saved) => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "codex.jsonl"), "{}\n");
