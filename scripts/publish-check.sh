@@ -63,10 +63,17 @@ output: {
 retry=(bash "$GITHUB_ACTION_PATH/scripts/retry.sh")
 if jq -e '.output.annotations == []' <<< "$payload" > /dev/null; then retry+=(--idempotent); fi
 : > "$RUNNER_TEMP/check-publication-attempted"
-if ! printf '%s' "$payload" | "${retry[@]}" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -; then
+endpoint="repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID"
+if printf '%s' "$payload" | "${retry[@]}" --report-rejection gh api "$endpoint" -X PATCH --input -; then
+  exit 0
+else
+  patch_status=$?
   # A dropped reply can follow a successful write. A reused check may also hold an earlier verdict.
-  endpoint="repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID"
   check=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "$endpoint" </dev/null) || exit 1
+  if [ "$patch_status" = 2 ] && jq -e --arg sha "$HEAD_SHA" '.head_sha == $sha and .status == "in_progress"' <<< "$check" >/dev/null; then
+    rm -f -- "$RUNNER_TEMP/check-publication-attempted"
+    exit 1
+  fi
   printf '%s\n' "$payload" "$check" | jq -en '
     def verdict: [.head_sha, .status, .conclusion, .output.title, .output.summary];
     (input | verdict) == (input | verdict)' > /dev/null || exit 1

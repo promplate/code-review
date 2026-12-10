@@ -7,7 +7,7 @@ const scripts = process.env.REVIEW_SCRIPTS_PATH || import.meta.dir;
 const homes: string[] = [];
 afterEach(() => { for (const dir of homes.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-function fixture(errors: string[]) {
+function fixture(errors: string[], statuses: (number | null)[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "review-retry-"));
   homes.push(dir);
   writeFileSync(join(dir, "gh"), `#!${process.execPath}
@@ -16,7 +16,8 @@ const dir = process.env.RUNNER_TEMP;
 const file = dir + "/calls";
 const count = existsSync(file) ? readFileSync(file, "utf8").trim().split("\\n").length : 0;
 appendFileSync(file, JSON.stringify({ args: process.argv.slice(2), input: await Bun.stdin.text() }) + "\\n");
-const errors = JSON.parse(process.env.ERRORS);
+const errors = JSON.parse(process.env.ERRORS), status = JSON.parse(process.env.STATUSES)[count];
+if (status && process.argv.includes('--include')) console.log('HTTP/2.0 ' + status + '\\r\\nX-Fixture: private response header\\r\\n');
 if (count < errors.length) {
   console.log(JSON.stringify({ message: errors[count] }));
   console.error(errors[count]);
@@ -26,7 +27,7 @@ console.log("ok");
 console.error("success diagnostic");
 `, { mode: 0o755 });
   writeFileSync(join(dir, "sleep"), '#!/bin/sh\nprintf "%s\\n" "$1" >> "$RUNNER_TEMP/delays"\n', { mode: 0o755 });
-  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, ERRORS: JSON.stringify(errors), GITHUB_ACTION_PATH: resolve(scripts, ".."), GITHUB_REPOSITORY: "owner/repo" };
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, ERRORS: JSON.stringify(errors), STATUSES: JSON.stringify(statuses), GITHUB_ACTION_PATH: resolve(scripts, ".."), GITHUB_REPOSITORY: "owner/repo" };
   return { dir, env,
     calls: () => existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [],
     delays: () => existsSync(join(dir, "delays")) ? readFileSync(join(dir, "delays"), "utf8").trim().split("\n").map(Number) : [],
@@ -54,6 +55,20 @@ test.each([
   expect(result.stderr.toString()).toContain("retry.sh: failed after 1 attempt(s): gh api graphql\n");
   expect(setup.calls()).toHaveLength(1);
   expect(setup.delays()).toEqual([]);
+});
+
+test.each([
+  [[422], 2],
+  [[null], 1],
+  [[503, 422], 1],
+  [[429, 422], 1],
+] as [Array<number | null>, number][])("only explicit validation rejections permit cleanup: %j", (statuses, code) => {
+  const setup = fixture(statuses.map(status => `gh: request failed (HTTP ${status ?? 422})`), statuses);
+  const result = setup.run(["api", "repos/owner/repo/check-runs/7", "-X", "PATCH", "--input", "-"], "{}", ["--idempotent", "--report-rejection"]);
+  expect(result.exitCode).toBe(code);
+  expect(result.stdout.toString()).toBe("");
+  expect(result.stderr.toString()).not.toContain("X-Fixture");
+  expect(setup.calls()).toHaveLength(statuses.length);
 });
 
 test("a read that loses its reply retries, a write does not", () => {
