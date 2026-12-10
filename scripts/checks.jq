@@ -1,3 +1,4 @@
-# A check another app happens to name the same is not a verdict; the slug keeps this to our own reviews.
+# A check another app happens to name the same is not ours.
+def our_check($bot): .app.slug == ($bot | rtrimstr("[bot]"));
 def our_verdict($bot):
-  .status == "completed" and (.conclusion == "success" or .conclusion == "failure") and .app.slug == ($bot | rtrimstr("[bot]"));
+  our_check($bot) and .status == "completed" and (.conclusion == "success" or .conclusion == "failure");

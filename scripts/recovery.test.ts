@@ -988,34 +988,45 @@ esac
   expect(JSON.parse(readFileSync(join(setup.dir, "published.json"), "utf8")).conclusion).toBe("neutral");
 });
 
-test("other commit verdicts trust only this App's completed conclusion", () => {
-  for (const existing of [0, 1]) {
-    const setup = fixture();
-    const completed = { status: "completed", conclusion: "success", app: { slug: "reviewer" } };
-    const pages = [{ check_runs: [
-      { ...completed, app: { slug: "other" } },
-      { ...completed, conclusion: "neutral" },
-      { ...completed, status: "in_progress", conclusion: null },
-    ] }, { check_runs: existing ? [completed] : [] }].map(page => JSON.stringify(page)).join("\n");
-    executable(setup.dir, "gh", `#!/bin/sh
+test.each([
+  ["another-app", { id: 41, head_sha: "child", app: { slug: "other" } }, false, "create"],
+  ["another-commit", { id: 41, head_sha: "different", app: { slug: "reviewer" } }, false, "create"],
+  ["removed check", null, false, "create"],
+  ["existing verdict", null, true, "skip"],
+  ["verified hint", { id: 41, head_sha: "child", app: { slug: "reviewer" } }, false, "patch"],
+  ["superseded with a stale hint", null, false, "create", true],
+  ["superseded with a newer workflow", null, false, "skip", true, true],
+] as const)("other commit verdicts verify the restored check ID: %s", (_, hint, existing, expected, superseded = false, newerWorkflow = false) => {
+  const setup = fixture();
+  const completed = { head_sha: "child", status: "completed", conclusion: "success", app: { slug: "reviewer" } };
+  // The status list is paginated; a final verdict on the second page still wins if the hint is gone.
+  const pages = [{ check_runs: [
+    { ...completed, app: { slug: "other" } },
+    { ...completed, conclusion: "neutral" },
+    { ...completed, status: "in_progress", conclusion: null },
+  ] }, { check_runs: [hint && { ...completed, ...hint, status: "in_progress", conclusion: null }, existing && completed].filter(Boolean) }].map(page => JSON.stringify(page)).join("\n");
+  executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *' --slurp'*) echo 'unknown flag: --slurp' >&2; exit 1 ;;
   *'check-runs?check_name=code-review'*' --paginate'*) printf '%s\\n' '${pages}' ;;
-  *'/check-runs --input'*) cat > "$RUNNER_TEMP/created.json" ;;
-  *) cat > /dev/null; printf '{}\\n' ;;
+  *'actions/runs?head_sha=child'*) echo '${newerWorkflow}' ;;
+  *'/check-runs/41 -X PATCH --input'*) cat > "$RUNNER_TEMP/patch.json" ;;
+  *'/check-runs --input'*) cat > "$RUNNER_TEMP/create.json" ;;
+  *) exit 1 ;;
 esac
 `);
-    writeFileSync(join(setup.dir, "check-runs.jsonl"), "");
-    writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "PR summary", commits: [{ sha: "head", conclusion: "success" }, { sha: "child", conclusion: "failure" }], annotations: [] }));
-    expect(run("Publish other commit verdicts", setup, { SUPERSEDED: "false" }).exitCode).toBe(0);
-    const created = join(setup.dir, "created.json");
-    expect(existsSync(created)).toBe(existing === 0);
-    if (existing === 0) {
-      const payload = JSON.parse(readFileSync(created, "utf8"));
-      expect(payload.conclusion).toBe("failure");
-      expect(payload.output.summary).toBe("This commit introduced a must-fix defect.");
-      expect(payload.details_url).toBe("https://github.com/owner/repo/actions/runs/12");
-    }
+  writeFileSync(join(setup.dir, "check-runs.jsonl"), '{"sha":"child","id":41}\n');
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "PR summary", commits: [{ sha: "head", conclusion: "success" }, { sha: "child", conclusion: "failure" }], annotations: [] }));
+  expect(run("Publish other commit verdicts", setup, { SUPERSEDED: String(superseded) }).exitCode).toBe(0);
+  const created = join(setup.dir, "create.json"), patched = join(setup.dir, "patch.json");
+  expect(existsSync(created)).toBe(expected === "create");
+  expect(existsSync(patched)).toBe(expected === "patch");
+  if (expected !== "skip") {
+    const payload = JSON.parse(readFileSync(expected === "create" ? created : patched, "utf8"));
+    expect(payload.head_sha).toBe(expected === "create" ? "child" : undefined);
+    expect(payload.conclusion).toBe("failure");
+    expect(payload.output.summary).toBe("This commit introduced a must-fix defect.");
+    expect(payload.details_url).toBe("https://github.com/owner/repo/actions/runs/12");
   }
 });
 
