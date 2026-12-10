@@ -171,9 +171,7 @@ if [ -n "$FORK_KEY" ]; then
   # Codex starts stdio MCP servers in the resumed thread's recorded working directory. On another
   # runner that path does not exist, and a required server then fails with ENOENT before the first
   # turn, so pin every resumed thread to this checkout.
-  ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" fork --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
-    --output-schema "$GITHUB_ACTION_PATH/review-schema.json" \
-    --output-last-message "$RUNNER_TEMP/review.json" \
+  ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" fork --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \
     "$(cat "$CODEX_HOME/last-thread-id")" \
     "You opened PR #$PR_NUMBER to keep that fix out of the change you were reviewing; now review it as its own PR. The workspace is a fresh checkout of its head; do not rely on earlier filesystem state or artifacts. \
      $DIFF_READ Output the JSON review for PR #$PR_NUMBER. $INSTRUCTIONS $GITHUB_READ_CONTEXT"
@@ -252,9 +250,7 @@ while [ "$AGENT" != true ] && [ "$attempt" -lt "$retries" ] && ! verdict && [ -s
   fi
   echo "::warning::Codex ended without a usable verdict; asking again ($attempt of $retries)."
   retry_baseline=$(codex_patches --baseline "$(cat "$CODEX_HOME/last-thread-id")")
-  ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} \
-    --output-schema "$GITHUB_ACTION_PATH/review-schema.json" \
-    --output-last-message "$RUNNER_TEMP/review.json" \
+  ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \
     "$(cat "$CODEX_HOME/last-thread-id")" \
     "Your previous reply could not be published because $problem. Reply for $SUBJECT now with the full review JSON, running no further commands, with every field named as in $GITHUB_ACTION_PATH/review-schema.json. Include a commits entry for $HEAD_SHA — the commit this run publishes for — and if that entry is failure, the overall conclusion must be failure and the summary must say what blocks it. Put whatever remains unknown into the summary and judge on what you verified." \
     < /dev/null 2>&1 | tee -a "$RUNNER_TEMP/codex.jsonl" | log "$retry_baseline" || {
