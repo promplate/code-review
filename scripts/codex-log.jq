@@ -4,6 +4,11 @@ def script: sub("^\\S+ -l?c "; "") | if startswith("'") then .[1:-1] elif starts
 # Tool output is greyed, so what the reviewer said stands out from what its commands printed.
 # The viewer ignores the faint attribute, so this uses bright black; it styles each line on its own, so every line carries its own escape.
 def dim: split("\n") | map("\u001b[90m\(.)\u001b[0m") | join("\n");
+# The Actions viewer can fold bracketed group tags even after the legacy prefix is broken.
+# Replace literal markers in bulk and match modern commands per line so each match only copies its own line.
+def escape_commands: split("\r") | join("") | split("##[") | join("#\u200b#[")
+  | split("[group]") | join("[\u200bgroup]") | split("[endgroup]") | join("[\u200bendgroup]")
+  | if test("::") then split("\n") | map(gsub("^(?<prefix>(?:\\s|\u001b\\[[0-9;]*m)*):(?=:)"; "\(.prefix):\u200b")) | join("\n") else . end;
 # JSON reads best with the colouring jq gives it in a terminal: keys, strings, numbers and literals each get a colour.
 def json: def hstr: tojson | "\u001b[32m\(.)\u001b[0m";
   def hkey: tojson | "\u001b[36m\(.)\u001b[0m";
@@ -51,34 +56,23 @@ def edit_stats: "\u001b[32m+\(.added)\u001b[0m \u001b[31m-\(.removed)\u001b[0m";
 def edit_line: "\(if startswith("+") then "\u001b[32m" elif startswith("-") then "\u001b[31m" else "\u001b[90m" end)\(.)\u001b[0m";
 def edit_body: edit_path + (if .patch then " \(.patch | edit_stats)" + (.patch.lines | map("\n" + edit_line) | join("")) else "" end);
 # Actions decodes percent escapes on the group command line. A multiline shell command continues as ordinary output.
-def group: "::group::" + (if env.REVIEW_HOSTED == "true" then . else sub("^(?<title>[^\n]*)"; .title | gsub("%"; "%25")) end);
-# Item titles are data too; break command markers there and suppress commands while printing their bodies.
+def group: escape_commands | "::group::" + (if env.REVIEW_HOSTED == "true" then . else sub("^(?<title>[^\n]*)"; .title | gsub("%"; "%25")) end);
 def fold($title; $body):
-  ($body | gsub("\r"; "")) as $out
-  | ($title | gsub("\r"; "") | gsub("##\\["; "#​#[") | gsub(":(?=:)"; ":​") | group)
-    + (if $out == "" then ""
-       elif $out | test("##\\[|::") then "\n::stop-commands::\($stop)\n" + $out + "\n::\($stop)::"
-       else "\n" + $out end)
-    + "\n::endgroup::";
+  ($body | escape_commands) as $out | ($title | group) + (if $out == "" then "" else "\n" + $out end) + "\n::endgroup::";
 # Agent prose is the one thing a reviewer has to read closely, so bold blue lifts it out of the grey tool output around it.
 def prose: gsub("\r"; "") | gsub("(?m)[ \t]+$"; "")
   | if . == "" then "" else split("\n") | map(if . == "" then . else "\u001b[1;34m\(.)\u001b[0m" end) | join("\n") end;
 # The settled verdict is one JSON record, marked by its conclusion so it does not read as more prose.
 def verdict: (. | fromjson? // null) as $v | if ($v | type) == "object" and $v.conclusion then "\u001b[1;\(if $v.conclusion == "failure" then 31 else 32 end)m\(if $v.conclusion == "failure" then "✗" else "✓" end)\u001b[0m \($v | json)" else prose end;
 if type == "string" then fromjson? // {type: "error", message: .} else . end
-| if .type == "error" then .message
-  elif .type == "turn.failed" then .error.message
-  elif .type == "item.completed" and .item.type == "agent_message" then (.item.text // "" | verdict)
-  elif .type == "item.completed" and .item.type == "error" then .item.text // .item.message
-  # Parallel commands overlap, so each is printed once it finishes, titled by its first line; only output a reporter could parse as a workflow command needs stop-commands around it.
-  # The runner also reads legacy `##[` commands anywhere in a line, so text that carries either form gets wrapped.
+| if .type == "error" then (.message | escape_commands)
+  elif .type == "turn.failed" then (.error.message | escape_commands)
+  elif .type == "item.completed" and .item.type == "agent_message" then (.item.text // "" | verdict | escape_commands)
+  elif .type == "item.completed" and .item.type == "error" then (.item.text // .item.message | escape_commands)
+  # Parallel commands overlap, so each is printed once it finishes, titled by its first line.
   elif .type == "item.completed" and .item.type == "command_execution" then
     (.item.aggregated_output | gsub("\r"; "") | rtrimstr("\n") | gsub("(?m)[ \t]+$"; "")) as $out
-    # Multiline scripts reach stdout before output suppression; break command markers as in injected activity.
-    | (("\u001b[90m$\u001b[0m \(.item.command | script | gsub("\r"; "") | gsub("(?m)[ \t]+$"; "") | gsub("##\\["; "#​#[") | gsub(":(?=:)"; ":​"))" | group)
-      + (if ($out | test("##\\[")) or ($out | test("(?m)^\\s*::")) then "\n::stop-commands::\($stop)\n" + ($out | dim) + "\n::\($stop)::"
-         elif $out == "" then "" else "\n" + ($out | dim) end)
-      + "\n::endgroup::")
+    | fold("\u001b[90m$\u001b[0m \(.item.command | script)"; if $out == "" then "" else ($out | dim) end)
   # MCP calls fold like commands do: the title names the call and its input, the block holds the result.
   elif .type == "item.completed" and .item.type == "mcp_tool_call" then
     .item as $call
@@ -92,8 +86,7 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
     | (("\($call.server).\($call.tool)"
       + (if $args == "" then "" else " " + ($args | if length > 160 then .[0:160] else . end | jsontext) + (if ($args | length) > 160 then "\u001b[90m…\u001b[0m" else "" end) end)
       | group)
-      # Results and errors can contain workflow commands, including legacy markers after ANSI escapes.
-      + (if $out | test("##\\[|::") then "\n::stop-commands::\($stop)" + $out + "\n::\($stop)::" else $out end)
+      + ($out | escape_commands)
       + "\n::endgroup::")
   # The transcript supplies patch contents for successful edits when they can be paired with the exec stream.
   elif .type == "item.completed" and .item.type == "file_change" then
@@ -131,7 +124,7 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
         # Exec flattens the item ID into the call. Keep the parameters and agent states in the body.
         ($call | del(.id, .type, .tool, .sender_thread_id, .status) | with_entries(select(.value != null and .value != [] and .value != {}))
           | if . == {} then "{}" else pretty(0) end))
-  elif .type == "item.started" and (.item.type | IN("agent_message", "reasoning", "command_execution", "mcp_tool_call", "file_change", "web_search", "todo_list", "collab_tool_call") | not) then .item.tool // .item.type
+  elif .type == "item.started" and (.item.type | IN("agent_message", "reasoning", "command_execution", "mcp_tool_call", "file_change", "web_search", "todo_list", "collab_tool_call") | not) then (.item.tool // .item.type | escape_commands)
   else empty end
 # The live log view paints a band behind lines that carry only whitespace, and copied logs keep it; emit no trailing spaces.
 | gsub("\r"; "") | gsub("(?m)[ \t]+$"; "") | rtrimstr("\n") + "\n"

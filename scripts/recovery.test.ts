@@ -666,7 +666,7 @@ test("both publishers accept one large verdict and reject a second verdict in th
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *'/pulls/7 --jq .head.sha') echo head ;;
-  *'/check-runs/10 -X PATCH --input -') cat > "$RUNNER_TEMP/check.json" ;;
+  *'/check-runs/10 -X PATCH --input -'*) cat > "$RUNNER_TEMP/check.json" ;;
   *'/reviews?'*|*'/files?'*) echo '[]' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
   *'/reviews --input '*) cp "$4" "$RUNNER_TEMP/submitted.json" ;;
@@ -963,6 +963,26 @@ esac
   }
 });
 
+test.each(["in_progress", "completed", "unreadable"])("a rejected verdict permits cleanup only on the same unfinished check (%s)", status => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\necho head\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .head.sha'*) echo head ;;
+  *'/check-runs/10 -X PATCH'*'--include'*) printf 'HTTP/2.0 422\\r\\n\\r\\n'; printf 'gh: Validation Failed (HTTP 422)\\n' >&2; exit 1 ;;
+  *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/closed.json" ;;
+  *'/check-runs/10') ${status === "unreadable" ? "exit 1" : `echo '{"head_sha":"head","status":"${status}","conclusion":"failure"}'`} ;;
+  *) exit 1 ;;
+esac
+`);
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "Reviewed", commits: [{ sha: "head", conclusion: "success" }], annotations: [] }));
+  expect(run("Publish check run", setup).exitCode).toBe(1);
+  expect(run("Close check run on failure or cancellation", setup).exitCode).toBe(0);
+  const closed = join(setup.dir, "closed.json");
+  expect(existsSync(closed)).toBe(status === "in_progress");
+  if (status === "in_progress") expect(JSON.parse(readFileSync(closed, "utf8")).conclusion).toBe("neutral");
+});
+
 test("a hosted review closes its own check without publishing a verdict", () => {
   const setup = fixture();
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
@@ -1115,6 +1135,26 @@ test("a published PR head checkpoints the tree it judged", () => {
   writeFileSync(join(setup.dir, "published-head"), "fix\n");
   expect(run("Checkpoint published review", setup).exitCode).toBe(0);
   expect(readFileSync(join(setup.dir, "sessions/.github-published-head"), "utf8")).toBe("fix\n");
+});
+
+test("merge requires this attempt's publication and stays pinned to its head", () => {
+  const setup = fixture(), merged = join(setup.dir, "merge");
+  writeFileSync(join(setup.dir, "sessions/.github-published-head"), "head\n");
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "success", merge: { method: "squash", subject: "Fix", body: "" } }));
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  api*) echo "open $LIVE_HEAD" ;;
+  'pr merge '*) echo "$*" > "$RUNNER_TEMP/merge" ;;
+  *) exit 1 ;;
+esac
+`);
+  expect(run("Merge PR", setup, { LIVE_HEAD: "head" }).exitCode).toBe(0);
+  expect(existsSync(merged)).toBe(false);
+  writeFileSync(join(setup.dir, "published-head"), "fix\n");
+  expect(run("Merge PR", setup, { LIVE_HEAD: "head" }).exitCode).toBe(0);
+  expect(existsSync(merged)).toBe(false);
+  expect(run("Merge PR", setup, { LIVE_HEAD: "fix" }).exitCode).toBe(0);
+  expect(readFileSync(merged, "utf8")).toContain("--match-head-commit fix");
 });
 
 test("a hosted review lets the scheduler keep a head it did not select", () => {
