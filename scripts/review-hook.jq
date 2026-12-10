@@ -1,7 +1,7 @@
 # Only comments and reviews from people with write access may steer the review.
 # Reviewers must know when they are judging part of a description; a silent cut would hide the actual change.
 def clip($n): if . == null then null else length as $len
-  | if $len > $n then .[0:$n] + "…[truncated at \($n) of \($len) characters; read the full text from the PR]" else . end end;
+  | if $len > $n then .[0:$n] + "…[truncated at \($n) of \($len) characters; read the full text on GitHub]" else . end end;
 # The review already knows its repository, so links inside it lose the prefix and external links stay absolute.
 def repo_url: ("https://github.com/" + env.GITHUB_REPOSITORY) as $base
   | if . != null and (. == $base or startswith($base + "/")) then .[($base | length):] else . end;
@@ -9,7 +9,7 @@ def prune: walk(if type == "object" then with_entries(select(.value != null)) el
 # Instructions tell a side issue or pull request to name the subject it answers, so that mention is what makes it
 # relevant. A repository-wide stream would bury the review, and a bug number inside `#71` must not count as `#7`.
 def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as $number
-  | $number != "" and ((. // "") | any(capture("(?<![A-Za-z0-9_/])(?<repo>[A-Za-z0-9-]+/[A-Za-z0-9_.-]+)?#" + $number + "(?![0-9])"; "g");
+  | $number != "" and ((. // "") | any(capture("(?<![A-Za-z0-9_/])(?<repo>[A-Za-z0-9-]+/[A-Za-z0-9_.-]+)?#" + $number + "(?![A-Za-z0-9])"; "g");
       .repo == null or (.repo | ascii_downcase) == (env.GITHUB_REPOSITORY | ascii_downcase)));
 # The subscription reports its own end as a frame, so a failure needs no second channel here.
 ([split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty]) as $frames

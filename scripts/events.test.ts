@@ -1100,7 +1100,6 @@ test("an issue wakes the agent without a verdict schema", () => {
   expect(out).toContain(`--output-last-message\n${join(dir, "last-message.md")}\n`);
 });
 
-
 test("human-opened issues and pull requests reach the review only by naming the subject", () => {
   const side = frame("pull_request", { action: "opened", number: 8,
     pull_request: { number: 8, title: "Retry the upload", body: "Covers #7.", head: { sha: "side" }, base: { ref: "main" }, draft: false } }, "side");
@@ -1109,16 +1108,25 @@ test("human-opened issues and pull requests reach the review only by naming the 
   const other = frame("pull_request", { action: "opened", number: 9,
     pull_request: { number: 9, title: "Unrelated work", body: "Fixes #71.", head: { sha: "x" } } }, "other");
   const foreign = frame("issues", { action: "opened", issue: { number: 10, title: "Follow-up", body: "Fixes upstream/repo#7." } }, "foreign");
+  const color = frame("issues", { action: "opened", issue: { number: 13, title: "Adjust the highlight", body: "Use #7fffff." } }, "color");
   const self = frame("pull_request", { action: "opened", number: 7,
     pull_request: { number: 7, title: "Feedback on #7", body: "Feedback on #7.", head: { sha: "head" } } }, "self");
   const outsider = frame("issues", { action: "opened", issue: { number: 11, title: "Regarding #7", body: "Please look at #7." } }, "outsider", false);
-  const { contexts } = runLoggedHook(side + issue + other + foreign + self + outsider);
+  const { contexts } = runLoggedHook(side + issue + other + foreign + color + self + outsider);
   expect(contexts).toEqual([
     { event: "pull_request", action: "opened", sender: human,
       pull_request: { number: 8, title: "Retry the upload", body: "Covers #7.", head: { sha: "side" }, base: { ref: "main" }, draft: false } },
     { event: "issues", action: "opened", sender: human,
       issue: { number: 12, state: "open", title: "Blocks the merge", body: "Blocks #7." } },
   ]);
+});
+
+test("a qualified mention after the issue body cutoff still delivers the issue and its link", () => {
+  const prefix = "x".repeat(2000);
+  const issue = { number: 12, title: "Follow-up", body: prefix + " Fixes OWNER/REPO#7.", html_url: "https://github.com/owner/repo/issues/12" };
+  const { contexts } = runLoggedHook(frame("issues", { action: "opened", issue }));
+  expect(contexts[0].issue).toEqual({ ...issue, html_url: "/issues/12",
+    body: prefix + `…[truncated at 2000 of ${issue.body.length} characters; read the full text on GitHub]` });
 });
 
 test("live PR label and assignee changes name what changed", () => {
