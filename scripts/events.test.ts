@@ -1464,6 +1464,28 @@ test("a comment deleted before the reaction is posted falls back to the PR body"
   }
 });
 
+test.each(["issues/7/reactions/9", "issues/comments/77/reactions/9", "pulls/comments/77/reactions/9", ""])("finish reactions removes the temporary eyes at most once (%s)", path => {
+  const { dir, env } = fixture();
+  const user = { login: env.BOT_LOGIN };
+  const reactions = [{ id: 10, content: "-1", user }, { id: 11, content: "+1", user }, { id: 12, content: "-1", user: bot }];
+  if (path === "issues/7/reactions/9") reactions.unshift({ id: 9, content: "eyes", user });
+  writeFileSync(join(dir, "review.json"), JSON.stringify({ reactions: ["+1"] }));
+  writeFileSync(join(dir, "reactions.json"), JSON.stringify(reactions));
+  executable(dir, "gh", '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$RUNNER_TEMP/gh-args"\nif [[ "$*" == *--paginate* ]]; then cat "$RUNNER_TEMP/reactions.json"; fi\n');
+  const result = Bun.spawnSync(["bash", join(scripts, "finish-reactions.sh")], {
+    env: { ...env, EYES_REACTION_PATH: path, EYES_REACTION_ID: path ? "9" : "" }, timeout: 3000,
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr.toString()).toBe("");
+  expect(readFileSync(join(dir, "gh-args"), "utf8").trim().split("\n")).toEqual([
+    "api repos/owner/repo/issues/7/reactions?per_page=100 --paginate",
+    "api repos/owner/repo/issues/7/reactions/10 -X DELETE",
+    ...(path ? ["api repos/owner/repo/" + path + " -X DELETE"] : []),
+    "api repos/owner/repo/issues/7/reactions -f content=+1",
+  ]);
+  expect(readFileSync(join(dir, "github-env"), "utf8")).toBe("EYES_REACTION_PATH=\nEYES_REACTION_ID=\n");
+});
+
 test("an unfinished check is reused only when no live review owns it", () => {
   const { dir, env } = fixture();
   executable(dir, "gh", `#!${process.execPath}
