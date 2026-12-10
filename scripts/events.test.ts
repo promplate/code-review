@@ -2349,13 +2349,38 @@ test("a broker skip response skips review work before saving credentials", () =>
   }
 });
 
-test("token requests identify PR targets without treating issue or branch jobs as PRs", () => {
+test("a custom task ignores a previous review's event stream", () => {
+  const hook = runHook(frame("subscription_recovery", { reason: "connection_failed" }), { OVERRIDE_INSTRUCTIONS: "Summarize the release.", PR_NUMBER: "" });
+  expect(hook.output).toBe("");
+});
+
+test.each(["pull_request", "pull_request_target"])("custom tasks on a fork require a writer for %s", event => {
+  const { dir, env } = fixture(), output = join(dir, "github-output");
+  const authorize = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/authorize.yml"), "utf8")).jobs.authorize.steps[0].run
+    .replaceAll("${{ github.repository }}", "owner/repo");
+  executable(dir, "gh", '#!/bin/sh\nprintf "%s\\n" "$TEST_PERMISSION"\n');
+  for (const [fork, permission] of [[true, "read"], [true, "write"], [false, "read"]] as const) {
+    const allowed = !fork || permission === "write";
+    writeFileSync(join(dir, "event.json"), JSON.stringify({
+      action: "opened", sender: human, pull_request: { number: 7, head: { repo: { full_name: fork ? "fork/repo" : "owner/repo" } } },
+    }));
+    writeFileSync(output, "");
+    const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", authorize], {
+      env: { ...env, EVENT: event, ACTION: "opened", SENDER: human.login, FORK_PR: String(fork), TEST_PERMISSION: permission, GITHUB_OUTPUT: output },
+    });
+    expect(result.exitCode).toBe(0);
+    expect(readFileSync(output, "utf8")).toBe(`writer=${allowed}\n`);
+    expect(runGate(dir, { ...env, GITHUB_EVENT_NAME: event, TASK_RUN: "true", PR_NUMBER: "", TEST_PERMISSION: permission }).includes("SKIP=true")).toBe(!allowed);
+  }
+});
+
+test("token requests distinguish PR reviews from issue, branch, and task runs", () => {
   const steps=Bun.YAML.parse(readFileSync(join(root,"action.yml"),"utf8")).runs.steps;
-  for (const [event,body,pr,target] of [["pull_request",{pull_request:{number:7}},"","pull_request"],["issue_comment",{issue:{pull_request:{}}},"","pull_request"],["repository_dispatch",{},"7","pull_request"],["issue_comment",{issue:{number:7}},"","other"],["push",{ref:"refs/heads/main"},"","other"],["issues",{issue:{number:7}},"","other"],["workflow_dispatch",{},"","other"],["check_run",{check_run:{pull_requests:[{number:7}]}},"","pull_request"],["workflow_run",{},"","pull_request"],["unknown",{},"","pull_request"]] as const) {
+  for (const [event,body,pr,target,task = "false"] of [["pull_request",{pull_request:{number:7}},"","pull_request"],["pull_request",{pull_request:{number:7}},"","other","true"],["issue_comment",{issue:{pull_request:{}}},"","pull_request"],["repository_dispatch",{},"7","pull_request"],["issue_comment",{issue:{number:7}},"","other"],["push",{ref:"refs/heads/main"},"","other"],["issues",{issue:{number:7}},"","other"],["workflow_dispatch",{},"","other"],["check_run",{check_run:{pull_requests:[{number:7}]}},"","pull_request"],["workflow_run",{},"","pull_request"],["unknown",{},"","pull_request"]] as const) {
     const {dir,env}=fixture();
     writeFileSync(join(dir,"event.json"),JSON.stringify(body));
     executable(dir,"curl",`#!/bin/sh\nprintf '%s\\n' "$@" >> "$RUNNER_TEMP/curl-args"\ncase "$*" in */oidc*) echo '{"value":"fixture-oidc"}' ;; *) echo '{"skip":true}' ;; esac\n`);
-    const result=Bun.spawnSync(["bash","-eo","pipefail","-c",steps[0].run],{env:{...env,GITHUB_EVENT_NAME:event,DISPATCHED_PR:pr,GITHUB_OUTPUT:join(dir,"github-output"),ACTIONS_ID_TOKEN_REQUEST_URL:"https://example.test/oidc?fixture=1",ACTIONS_ID_TOKEN_REQUEST_TOKEN:"fixture",BROKER:"https://example.test"},timeout:3000});
+    const result=Bun.spawnSync(["bash","-eo","pipefail","-c",steps[0].run],{env:{...env,GITHUB_EVENT_NAME:event,DISPATCHED_PR:pr,TASK_RUN:task,GITHUB_OUTPUT:join(dir,"github-output"),ACTIONS_ID_TOKEN_REQUEST_URL:"https://example.test/oidc?fixture=1",ACTIONS_ID_TOKEN_REQUEST_TOKEN:"fixture",BROKER:"https://example.test"},timeout:3000});
     expect(result.exitCode).toBe(0);
     expect(readFileSync(join(dir,"curl-args"),"utf8")).toContain(`X-Review-Target: ${target}\n`);
   }
