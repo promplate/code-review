@@ -34,6 +34,8 @@ if [ -n "$NEWER" ]; then
   # A hosted attempt hands the newer head to its scheduler, so its own check only closes.
   if [ "$REVIEW_HOSTED" = true ]; then
     # Neutral, not cancelled: GitHub counts a cancelled check as a failing one in the merge box, and this commit simply has a successor.
+    # A dropped reply may follow a successful PATCH; failure cleanup must not replace it.
+    : > "$RUNNER_TEMP/check-publication-attempted"
     jq -n --arg newer "$NEWER" '{status: "completed", conclusion: "neutral", output: {
       title: ("Superseded by " + $newer[0:7] + " — review continues there"),
       summary: "A newer commit was pushed during this review, so no verdict is posted for this commit."}}' \
@@ -60,6 +62,7 @@ output: {
 # Repeating a verdict PATCH appends any annotations it carries.
 retry=(bash "$GITHUB_ACTION_PATH/scripts/retry.sh")
 if jq -e '.output.annotations == []' <<< "$payload" > /dev/null; then retry+=(--idempotent); fi
+: > "$RUNNER_TEMP/check-publication-attempted"
 if ! printf '%s' "$payload" | "${retry[@]}" gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH --input -; then
   # A dropped reply can follow a successful write. A reused check may also hold an earlier verdict.
   endpoint="repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID"

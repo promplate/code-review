@@ -906,6 +906,7 @@ esac
     writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "Reviewed", commits: [{ sha: "head", conclusion: "success" }], annotations: [{ path: "a.ts", line: 1, level: "warning", message: "Check this" }] }));
     const result = run("Publish check run", setup, { GH_TOKEN: "" });
     expect([kind, result.exitCode]).toEqual([kind, reply.ok ? 0 : 1]);
+    if (!reply.ok) expect(run("Close check run on failure or cancellation", setup, { GH_TOKEN: "" }).exitCode).toBe(0);
     const patches = readFileSync(join(setup.dir, "patches.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
     expect(patches).toHaveLength(1);
     expect(patches[0].output.annotations).toEqual([{ path: "a.ts", start_line: 1, end_line: 1, annotation_level: "warning", message: "Check this" }]);
