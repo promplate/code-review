@@ -398,6 +398,22 @@ test("hosted review supplies concise current context after subscribing and refre
   expect(published).toBeGreaterThan(head);
 });
 
+test("a resumed PR review keeps merge context without repeating unchanged rules", () => {
+  const setup = fixture(), rules = { EXTRA_INSTRUCTIONS: "Use the fixture's review policy." };
+  const prompt = () => readFileSync(join(setup.temp, "prompt.txt"), "utf8");
+  expect(setup.run(rules).exitCode).toBe(0);
+  expect(prompt()).toContain(rules.EXTRA_INSTRUCTIONS);
+
+  // Codex normally leaves a rollout from which the resume path counts compactions.
+  writeFileSync(join(setup.state, "sessions/rollout-fixture-test-thread.jsonl"), '{"type":"turn_context"}\n');
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "edited", sender: { login: "author", type: "User" } }));
+  expect(setup.run({ ...rules, ACTIVITY_ID: "edit" }).exitCode).toBe(0);
+  const resumed = prompt();
+  expect(resumed).toContain("Continue reviewing PR #7");
+  expect(resumed).toContain("No merge conflicts were found with main in this checkout.");
+  expect(resumed).not.toContain(rules.EXTRA_INSTRUCTIONS);
+});
+
 test("comment-triggered review distinguishes an empty PR diff from a missing summary", () => {
   const setup = fixture("empty-diff");
   expect(setup.head).not.toBe(setup.base);
