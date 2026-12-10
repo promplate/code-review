@@ -1097,6 +1097,26 @@ test("a published PR head checkpoints the tree it judged", () => {
   expect(readFileSync(join(setup.dir, "sessions/.github-published-head"), "utf8")).toBe("fix\n");
 });
 
+test("merge requires this attempt's publication and stays pinned to its head", () => {
+  const setup = fixture(), merged = join(setup.dir, "merge");
+  writeFileSync(join(setup.dir, "sessions/.github-published-head"), "head\n");
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "success", merge: { method: "squash", subject: "Fix", body: "" } }));
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  api*) echo "open $LIVE_HEAD" ;;
+  'pr merge '*) echo "$*" > "$RUNNER_TEMP/merge" ;;
+  *) exit 1 ;;
+esac
+`);
+  expect(run("Merge PR", setup, { LIVE_HEAD: "head" }).exitCode).toBe(0);
+  expect(existsSync(merged)).toBe(false);
+  writeFileSync(join(setup.dir, "published-head"), "fix\n");
+  expect(run("Merge PR", setup, { LIVE_HEAD: "head" }).exitCode).toBe(0);
+  expect(existsSync(merged)).toBe(false);
+  expect(run("Merge PR", setup, { LIVE_HEAD: "fix" }).exitCode).toBe(0);
+  expect(readFileSync(merged, "utf8")).toContain("--match-head-commit fix");
+});
+
 test("a hosted review lets the scheduler keep a head it did not select", () => {
   const setup = fixture();
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'fix\\n'\n");

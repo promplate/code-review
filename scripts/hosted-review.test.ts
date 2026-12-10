@@ -550,9 +550,12 @@ test.each(["merge", "merge-fails"])("hosted %s waits for persistence and preserv
   expect(setup.run().exitCode).toBe(0);
   const calls=()=>readFileSync(join(setup.temp,"calls"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
   expect(calls().some(args=>args[0]==="pr"&&args[1]==="merge")).toBe(false);
+  rmSync(join(setup.state, "sessions/.github-published-head"));
   const finish=Bun.spawnSync(["bash",join(root,"scripts/finish-hosted-review.sh")],{env:setup.env});
   expect(finish.exitCode).toBe(0);
-  expect(calls().filter(args=>args[0]==="pr"&&args[1]==="merge").length).toBeGreaterThan(0);
+  const merges = calls().filter(args => args[0] === "pr" && args[1] === "merge");
+  expect(merges.length).toBeGreaterThan(0);
+  expect(merges[0].slice(-2)).toEqual(["--match-head-commit", setup.head]);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed",published:true});
   if (mode==="merge-fails") expect(finish.stdout.toString()).toContain("::warning::");
 });
