@@ -10,7 +10,7 @@ inputs:
   codex-config-file:
     description: Path in this repository to a Codex config.toml, read from the default branch. `codex-config` takes precedence.
   codex-auth:
-    description: Contents of a Codex auth.json, to sign in with ChatGPT instead of an API key; name it in `codex-auth-file` instead to keep it in the repository.
+    description: Contents of a Codex auth.json with a provider API key or ChatGPT credentials. Pass this as a secret.
   codex-auth-file:
     description: Path in this repository to a Codex auth.json, read from the default branch. `codex-auth` takes precedence.
   codex-version:
@@ -377,6 +377,7 @@ runs:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/job/${{ job.check_run_id }}?pr=${{ env.PR_NUMBER }}&attempt=${{ github.run_attempt }}
       run: |
+        rm -f -- "$RUNNER_TEMP/check-publication-attempted"
         # Search past live owners, including earlier pages. An ownerless queued check is the handoff from open-pr.sh.
         candidates=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/${{ github.repository }}/commits/${{ env.HEAD_SHA }}/check-runs?check_name=code-review&filter=all&per_page=100" --paginate </dev/null \
           | jq -r '.check_runs[] | select(.status != "completed" and .app.slug == (env.BOT_LOGIN | rtrimstr("[bot]")))
@@ -969,13 +970,14 @@ runs:
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: |
-        # A failure after the verdict is published, such as in the PR review, keeps that verdict.
-        [ "${{ steps.publish.outcome }}" = success ] || if [ "${{ job.status }}" = cancelled ]; then
-          jq -n '{status: "completed", conclusion: "cancelled", output: {title: "Review cancelled", summary: "The run was cancelled before Codex posted a verdict."}}'
-        else
-          jq -n '{status: "completed", conclusion: "neutral", output: {title: "Review failed", summary: "Codex failed before posting a verdict."}}'
-        fi \
-          | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/${{ github.repository }}/check-runs/${{ steps.check.outputs.id }} -X PATCH --input -
+        # An attempted PATCH may have taken effect even when GitHub never confirms it.
+        if [ "${{ steps.publish.outcome }}" != success ] && [ ! -e "$RUNNER_TEMP/check-publication-attempted" ]; then
+          if [ "${{ job.status }}" = cancelled ]; then
+            jq -n '{status: "completed", conclusion: "cancelled", output: {title: "Review cancelled", summary: "The run was cancelled before Codex posted a verdict."}}'
+          else
+            jq -n '{status: "completed", conclusion: "neutral", output: {title: "Review failed", summary: "Codex failed before posting a verdict."}}'
+          fi | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/${{ github.repository }}/check-runs/${{ steps.check.outputs.id }} -X PATCH --input -
+        fi
         [ -z "$EYES_REACTION_ID" ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api "repos/${{ github.repository }}/$EYES_REACTION_PATH" -X DELETE </dev/null
 
     - name: Stop the SSE subscription

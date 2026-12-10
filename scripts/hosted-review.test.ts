@@ -103,7 +103,10 @@ else if(path==='users/reviewer[bot]') {
 }
 else if(args.includes('--input') && args[args.indexOf('--input')+1]==='-') {
  const body=await Bun.stdin.text();
- if(path?.includes('/check-runs/')) await Bun.write(temp+'/check.json',body);
+ if(path?.includes('/check-runs/')) {
+  await Bun.write(temp+'/check.json',body);
+  if(mode==='ambiguous-check' && JSON.parse(body).conclusion==='success') {console.error('unexpected EOF'); process.exit(1);}
+ }
 }
 `);
   executable("codex", `#!${process.execPath}
@@ -132,7 +135,8 @@ const invalid=mode==='stale-verdict'||mode==='invalid-verdict'||mode.startsWith(
 const commits=invalid
  ? [{sha:process.env.HEAD_SHA,conclusion:'failure'},{sha:'new-head',conclusion:'success'}]
  : [{sha:process.env.HEAD_SHA,conclusion:'success'}];
-const verdict={conclusion:'success',summary:'',reactions:['+1'],commits,merge:mode.startsWith('merge')?{method:'squash',subject:'Fixture',body:''}:null,annotations:[]};
+const verdict={conclusion:'success',summary:'',reactions:['+1'],commits,merge:mode.startsWith('merge')?{method:'squash',subject:'Fixture',body:''}:null,
+ annotations:mode==='ambiguous-check'?[{path:'a.ts',line:1,level:'warning',message:'Check this'}]:[]};
 await Bun.write(process.argv[process.argv.indexOf('--output-last-message')+1],JSON.stringify(verdict));
 await Bun.write(process.env.CODEX_HOME+'/auth.json',JSON.stringify({tokens:{refresh_token:'refreshed'}}));
 console.log(JSON.stringify({type:'thread.started',thread_id:'test-thread'}));
@@ -264,9 +268,12 @@ test("shared setup supplies the App identity for commits and merges in linked wo
 });
 
 test("hosted entry runs shared review, publishes at the exact head and returns refreshed credentials", () => {
-  const setup=fixture(), result=setup.run();
+  const setup = fixture();
+  writeFileSync(join(setup.checkout, ".env"), "MODEL_CATALOG=checkout-catalog\n");
+  const result = Bun.spawnSync(["bash", join(root, "scripts/hosted-review.sh")], { cwd: setup.checkout, env: { ...setup.env, MODEL_CATALOG: undefined }, timeout: 15000 });
   expect(result.exitCode).toBe(0);
   const config = Bun.TOML.parse(readFileSync(join(setup.state, "config.toml"), "utf8")) as any;
+  expect(config.model_catalog_json).toBeUndefined();
   expect(config.hooks.PreToolUse).toBeUndefined();
   const checkWrites = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[])
     .filter(args => args[1] === "repos/owner/repo/check-runs/10" && args.includes("PATCH"));
@@ -359,7 +366,7 @@ exec '${process.execPath}' --config="$RUNNER_TEMP/mock-bun.toml" "$RUNNER_TEMP/d
   expect(calls.filter(call => call[2] === patches)).toEqual([args(patches)]);
   expect(calls.filter(call => call[2] === mux)).toEqual([args(mux), args(mux)]);
   expect(calls.filter(call => call[2] !== patches && call[2] !== mux)).toEqual([
-    ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "-e", ...(entry === "hosted" ? ["-e", "--no-env-file"] : []), ...launch,
+    ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "--no-env-file", ...(entry === "hosted" ? ["-e", "--no-env-file"] : []), ...launch,
   ].map(args));
 });
 
@@ -396,6 +403,22 @@ test("hosted review supplies concise current context after subscribing and refre
   expect(threads).toBeGreaterThan(0);
   expect(head).toBeGreaterThan(threads);
   expect(published).toBeGreaterThan(head);
+});
+
+test("a resumed PR review keeps merge context without repeating unchanged rules", () => {
+  const setup = fixture(), rules = { EXTRA_INSTRUCTIONS: "Use the fixture's review policy." };
+  const prompt = () => readFileSync(join(setup.temp, "prompt.txt"), "utf8");
+  expect(setup.run(rules).exitCode).toBe(0);
+  expect(prompt()).toContain(rules.EXTRA_INSTRUCTIONS);
+
+  // Codex normally leaves a rollout from which the resume path counts compactions.
+  writeFileSync(join(setup.state, "sessions/rollout-fixture-test-thread.jsonl"), '{"type":"turn_context"}\n');
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "edited", sender: { login: "author", type: "User" } }));
+  expect(setup.run({ ...rules, ACTIVITY_ID: "edit" }).exitCode).toBe(0);
+  const resumed = prompt();
+  expect(resumed).toContain("Continue reviewing PR #7");
+  expect(resumed).toContain("No merge conflicts were found with main in this checkout.");
+  expect(resumed).not.toContain(rules.EXTRA_INSTRUCTIONS);
 });
 
 test("comment-triggered review distinguishes an empty PR diff from a missing summary", () => {
@@ -498,10 +521,13 @@ test("an invalid verdict on the current head still retries and reports the failu
   expect(existsSync(join(setup.temp, "superseded"))).toBe(false);
 });
 
-test.each(["codex-fails", "publish-fails"])("hosted %s leaves the publication checkpoint uncommitted", mode => {
+test.each(["codex-fails", "publish-fails", "ambiguous-check"])("hosted %s leaves the publication checkpoint uncommitted", mode => {
   const setup=fixture(mode), result=setup.run();
   expect(result.exitCode).not.toBe(0);
   if (mode === "codex-fails") expect(readFileSync(join(setup.state,"last-thread-id"),"utf8")).toBe("");
+  const calls = readFileSync(join(setup.temp, "calls"), "utf8");
+  expect(calls.includes("output[title]=Review failed")).toBe(mode === "codex-fails");
+  if (mode === "ambiguous-check") expect(JSON.parse(readFileSync(join(setup.temp, "check.json"), "utf8")).conclusion).toBe("success");
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"failed",published:false});
   expect(Bun.file(join(setup.state,"sessions/.github-published-head")).size).toBe(0);
 });

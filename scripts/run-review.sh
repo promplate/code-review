@@ -219,10 +219,11 @@ supersede_stale_hosted_check() {
 diagnose() {
   problem="it returned no review JSON"
   [ -s "$RUNNER_TEMP/review.json" ] || return 0
-  problem=$(jq -e -L "$GITHUB_ACTION_PATH/scripts" -r --arg sha "$HEAD_SHA" --arg schema "$GITHUB_ACTION_PATH/review-schema.json" '
+  problem=$(jq -Rse -L "$GITHUB_ACTION_PATH/scripts" -r --arg sha "$HEAD_SHA" --arg schema "$GITHUB_ACTION_PATH/review-schema.json" '
     include "summary";
     def silent_failure: ((.summary | type == "string" and test("\\S")) or any(.annotations[]?; .level == "failure")) | not;
     def valid_commit: if type != "object" then false else (.sha | type) == "string" and (.conclusion == "success" or .conclusion == "failure") end;
+    fromjson |
     if type != "object" then "it did not fill the review object as \($schema) requires"
     elif (.commits | type) != "array" or (all(.commits[]; valid_commit) | not) then "it did not fill the review object as \($schema) requires"
     elif (reviewed($sha) | not) then "it named no commits entry for \($sha)"
