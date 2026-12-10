@@ -71,5 +71,6 @@ test("review and issue resumes use current context without unconditional rule re
   expect(script).toContain("This run context supersedes earlier HEAD");
   expect(script).toContain("This run context supersedes older head");
   expect(script).not.toContain("covering what this run saw. $CONFLICT$INSTRUCTIONS");
+  expect(script).not.toContain("covering what this run saw. $MERGE_CONTEXT$INSTRUCTIONS");
   expect(script).not.toContain("finish the response, and reply there. %s");
 });
