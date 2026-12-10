@@ -12,11 +12,15 @@ jq -c --arg head "$HEAD_SHA" '.commits[] | select(.sha != $head)' "$RUNNER_TEMP/
       | [(first($checks[] | select((.id | tostring) == $hint)).id // "-"), any($checks[]; our_verdict($bot))] | join(" ")')
   read -r id reviewed <<< "$state"
   [ "$id" != "-" ] || id=
-  # The newer review covers reviewed heads and commits with their own runs, but not commits CI pushed during this one.
-  if [ "$SUPERSEDED" = true ]; then [ -z "$id" ] && [ "$(GH_TOKEN=$REVIEW_ACTIONS_TOKEN bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha" \
-    --jq 'any(.workflow_runs[]; .name == env.GITHUB_WORKFLOW)' </dev/null)" != true ] || continue; fi
   # An intermediate commit may already have a verdict from an earlier attempt, even when there is no local ID.
   [ -n "$id" ] || [ "$reviewed" != true ] || continue
+  # The newer review covers reviewed heads and commits with their own runs, but not commits CI pushed during this one.
+  if [ "$SUPERSEDED" = true ]; then
+    [ -z "$id" ] || continue
+    covered=$(GH_TOKEN=$REVIEW_ACTIONS_TOKEN bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&per_page=100" --paginate </dev/null \
+      | jq -rs 'any(.[].workflow_runs[]; .name == env.GITHUB_WORKFLOW)') || exit 1
+    [ "$covered" = false ] || continue
+  fi
   # A commit verdict stands on its own: the pull request review carries the findings, so this check names the conclusion only.
   jq -n -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$sha" --arg conclusion "$conclusion" --arg details "${DETAILS_URL:-$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID}" 'include "summary"; {name: "code-review", head_sha: $sha, status: "completed", conclusion: $conclusion, details_url: $details, output: {
     title: commit_title($conclusion),

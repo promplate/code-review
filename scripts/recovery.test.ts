@@ -996,6 +996,7 @@ test.each([
   ["verified hint", { id: 41, head_sha: "child", app: { slug: "reviewer" } }, false, "patch"],
   ["superseded with a stale hint", null, false, "create", true],
   ["superseded with a newer workflow", null, false, "skip", true, true],
+  ["superseded with a failed workflow lookup", null, false, "error", true],
 ] as const)("other commit verdicts verify the restored check ID: %s", (_, hint, existing, expected, superseded = false, newerWorkflow = false) => {
   const setup = fixture();
   const completed = { head_sha: "child", status: "completed", conclusion: "success", app: { slug: "reviewer" } };
@@ -1009,7 +1010,10 @@ test.each([
 case "$*" in
   *' --slurp'*) echo 'unknown flag: --slurp' >&2; exit 1 ;;
   *'check-runs?check_name=code-review'*' --paginate'*) printf '%s\\n' '${pages}' ;;
-  *'actions/runs?head_sha=child'*) echo '${newerWorkflow}' ;;
+  *'actions/runs?head_sha=child'*)
+    [ '${expected}' != error ] || exit 1
+    echo '{"workflow_runs":[{"name":"build"}]}'
+    case "$*" in *' --paginate'*) echo '{"workflow_runs":${newerWorkflow ? '[{"name":"review"}]' : "[]"}}' ;; esac ;;
   *'/check-runs/41 -X PATCH --input'*) cat > "$RUNNER_TEMP/patch.json" ;;
   *'/check-runs --input'*) cat > "$RUNNER_TEMP/create.json" ;;
   *) exit 1 ;;
@@ -1017,11 +1021,11 @@ esac
 `);
   writeFileSync(join(setup.dir, "check-runs.jsonl"), '{"sha":"child","id":41}\n');
   writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "PR summary", commits: [{ sha: "head", conclusion: "success" }, { sha: "child", conclusion: "failure" }], annotations: [] }));
-  expect(run("Publish other commit verdicts", setup, { SUPERSEDED: String(superseded) }).exitCode).toBe(0);
+  expect(run("Publish other commit verdicts", setup, { SUPERSEDED: String(superseded) }).exitCode).toBe(expected === "error" ? 1 : 0);
   const created = join(setup.dir, "create.json"), patched = join(setup.dir, "patch.json");
   expect(existsSync(created)).toBe(expected === "create");
   expect(existsSync(patched)).toBe(expected === "patch");
-  if (expected !== "skip") {
+  if (expected === "create" || expected === "patch") {
     const payload = JSON.parse(readFileSync(expected === "create" ? created : patched, "utf8"));
     expect(payload.head_sha).toBe(expected === "create" ? "child" : undefined);
     expect(payload.conclusion).toBe("failure");
