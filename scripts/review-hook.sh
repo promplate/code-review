@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -z "${OVERRIDE_INSTRUCTIONS:-}" ] || exit 0
 input=$(cat)
 event=$(jq -r '.hook_event_name // ""' <<< "$input") || exit 0
 case $event in

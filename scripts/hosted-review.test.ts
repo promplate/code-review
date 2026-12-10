@@ -432,7 +432,7 @@ test("an Actions override uses a fresh task prompt and free-form summary on both
     expect(result.exitCode, result.stderr.toString()).toBe(0);
   };
   const env = {
-    TASK_RUN: "true", DISPATCHED_PR: "7", DISPATCHED_ISSUE: "8", DISPATCHED_SHA: "another-head", GITHUB_ENV: githubEnv,
+    TASK_RUN: "true", SESSION_KEY: "", DISPATCHED_PR: "7", DISPATCHED_ISSUE: "8", DISPATCHED_SHA: "another-head", GITHUB_ENV: githubEnv,
     GITHUB_REF_NAME: "main", GITHUB_SHA: f.head, GITHUB_RUN_ID: "12", JOB_CHECK_RUN_ID: "34", GITHUB_EVENT_NAME: "pull_request_target",
     GITHUB_STEP_SUMMARY: summary, CODEX_BIN: codex, OVERRIDE_INSTRUCTIONS: "Capture visual evidence.\nReport the result.", EXTRA_INSTRUCTIONS: "Default repository review rules.",
   };
@@ -445,6 +445,8 @@ test("an Actions override uses a fresh task prompt and free-form summary on both
   expect(existsSync(join(f.temp, "calls"))).toBe(false);
   const taskEnv = { ...env, ...persisted };
   mkdirSync(join(taskEnv.CODEX_HOME, "sessions"), { recursive: true });
+  const checks = join(taskEnv.CODEX_HOME, "check-runs.jsonl"), previous = '{"sha":"reviewed-head","id":"10"}\n';
+  writeFileSync(checks, previous);
   writeFileSync(codex, `#!${process.execPath}
 const args = process.argv.slice(2);
 await Bun.write(process.env.RUNNER_TEMP + "/cli-args.json", JSON.stringify(args));
@@ -460,6 +462,7 @@ console.log(JSON.stringify({type:"thread.started", thread_id:"test-thread"}));
     expect(args.at(-1)).toContain(env.OVERRIDE_INSTRUCTIONS);
     expect(args.at(-1)).not.toMatch(/Read the issue|Review PR|Default repository review rules|Current review instructions/);
     expect(existsSync(join(f.temp, "review.json"))).toBe(false);
+    expect(readFileSync(checks, "utf8")).toBe(previous);
   }
   run("Write review summary", taskEnv);
   expect(readFileSync(summary, "utf8")).toContain("No visual changes.");

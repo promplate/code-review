@@ -2349,6 +2349,11 @@ test("a broker skip response skips review work before saving credentials", () =>
   }
 });
 
+test("a custom task ignores a previous review's event stream", () => {
+  const hook = runHook(frame("subscription_recovery", { reason: "connection_failed" }), { OVERRIDE_INSTRUCTIONS: "Summarize the release.", PR_NUMBER: "" });
+  expect(hook.output).toBe("");
+});
+
 test("token requests distinguish PR reviews from issue, branch, and task runs", () => {
   const steps=Bun.YAML.parse(readFileSync(join(root,"action.yml"),"utf8")).runs.steps;
   for (const [event,body,pr,target,task = "false"] of [["pull_request",{pull_request:{number:7}},"","pull_request"],["pull_request",{pull_request:{number:7}},"","other","true"],["issue_comment",{issue:{pull_request:{}}},"","pull_request"],["repository_dispatch",{},"7","pull_request"],["issue_comment",{issue:{number:7}},"","other"],["push",{ref:"refs/heads/main"},"","other"],["issues",{issue:{number:7}},"","other"],["workflow_dispatch",{},"","other"],["check_run",{check_run:{pull_requests:[{number:7}]}},"","pull_request"],["workflow_run",{},"","pull_request"],["unknown",{},"","pull_request"]] as const) {
