@@ -646,7 +646,7 @@ test("both publishers accept one large verdict and reject a second verdict in th
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *'/pulls/7 --jq .head.sha') echo head ;;
-  *'/check-runs/10 -X PATCH --input -') cat > "$RUNNER_TEMP/check.json" ;;
+  *'/check-runs/10 -X PATCH --input -'*) cat > "$RUNNER_TEMP/check.json" ;;
   *'/reviews?'*|*'/files?'*) echo '[]' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
   *'/reviews --input '*) cp "$4" "$RUNNER_TEMP/submitted.json" ;;
@@ -941,6 +941,26 @@ esac
     expect(patches).toHaveLength(1);
     expect(patches[0].output.annotations).toEqual([{ path: "a.ts", start_line: 1, end_line: 1, annotation_level: "warning", message: "Check this" }]);
   }
+});
+
+test.each(["in_progress", "completed", "unreadable"])("a rejected verdict permits cleanup only on the same unfinished check (%s)", status => {
+  const setup = fixture();
+  executable(setup.dir, "git", "#!/bin/sh\necho head\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .head.sha'*) echo head ;;
+  *'/check-runs/10 -X PATCH'*'--include'*) printf 'HTTP/2.0 422\\r\\n\\r\\n'; printf 'gh: Validation Failed (HTTP 422)\\n' >&2; exit 1 ;;
+  *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/closed.json" ;;
+  *'/check-runs/10') ${status === "unreadable" ? "exit 1" : `echo '{"head_sha":"head","status":"${status}","conclusion":"failure"}'`} ;;
+  *) exit 1 ;;
+esac
+`);
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ summary: "Reviewed", commits: [{ sha: "head", conclusion: "success" }], annotations: [] }));
+  expect(run("Publish check run", setup).exitCode).toBe(1);
+  expect(run("Close check run on failure or cancellation", setup).exitCode).toBe(0);
+  const closed = join(setup.dir, "closed.json");
+  expect(existsSync(closed)).toBe(status === "in_progress");
+  if (status === "in_progress") expect(JSON.parse(readFileSync(closed, "utf8")).conclusion).toBe("neutral");
 });
 
 test("a hosted review closes its own check without publishing a verdict", () => {

@@ -5,6 +5,15 @@ if [[ $1 == --idempotent ]]; then
   idempotent=true
   shift
 fi
+# In this REST-only mode, exit 2 means every attempt returned an explicit validation rejection.
+report_rejection=false
+failure_status=1
+if [[ ${1:-} = --report-rejection && ${2:-} = gh && ${3:-} = api ]]; then
+  shift
+  report_rejection=true
+  failure_status=2
+  set -- "$@" --include --silent
+fi
 # Preserve stdin so retries can replay --input - payloads.
 input=$(cat)
 err=$(mktemp)
@@ -15,7 +24,7 @@ if [[ "$1" = gh && "$2" = api ]]; then
   response=$(mktemp) || exit 1
   finish() {
     local status=$?
-    cat "$response" || status=1
+    if [[ "$report_rejection" != true ]]; then cat "$response" || status=1; fi
     rm -f "$err" "$response"
     exit "$status"
   }
@@ -26,7 +35,7 @@ fi
 # GraphQL queries are the bulk of this argument list; the head of it still names the endpoint and its arguments.
 give_up() {
   printf 'retry.sh: failed after %s attempt(s): %s\n' "${attempt:-1}" "$(printf '%.240s' "$*" | tr '\n' ' ')" >&2
-  exit 1
+  exit "$failure_status"
 }
 # A request that may already have taken effect cannot be replayed, so its unreadable response ends the run here.
 # The endpoint decides the protocol, never a field value: `-f external_id='weekly graphql review'` is still REST,
@@ -86,6 +95,12 @@ max_delay=30
 for attempt in 1 2 3 4 5 6 7 8; do
   if printf '%s' "$input" | "$@" 2> "$err"; then cat "$err" >&2; exit 0; fi
   cat "$err" >&2
+  if [[ "$report_rejection" = true ]]; then
+    # Stderr can contain response text that looks like an HTTP status. Only gh's status line is evidence.
+    if ! { IFS= read -r status_line < "$response" && [[ "$status_line" =~ ^HTTP/[0-9.]+\ (400|413|415|422)([[:space:]]|$) ]]; }; then
+      failure_status=1
+    fi
+  fi
   # A DELETE whose response was lost has already taken effect, so the retry's 404 means it is done.
   [[ " $* " != *" -X DELETE "* ]] || ! grep -q 'HTTP 404' "$err" || exit 0
   # gh reports HTTP statuses in parentheses; git/curl use "returned error: NNN".
