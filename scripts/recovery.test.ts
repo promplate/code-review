@@ -796,6 +796,16 @@ esac
   expect(review.comments.map(({ body }: { body: string }) => body)).toEqual([...expected]);
 });
 
+test("debug artifacts use a per-job name and link to their own upload", () => {
+  const upload = step("Upload Codex events"), link = step("Link the debug artifact");
+  expect(upload.with.name).toBe("agent-debug-events-${{ job.check_run_id }}");
+  expect(link.if).toContain(`steps.${upload.id}.outputs.artifact-url != ''`);
+  expect(link.env.DEBUG_ARTIFACT_URL).toBe(`\${{ steps.${upload.id}.outputs.artifact-url }}`);
+  const setup = fixture(), summary = join(setup.dir, "summary.md"), url = "https://github.com/owner/repo/actions/runs/9/artifacts/42";
+  expect(run(link.name, setup, { GITHUB_STEP_SUMMARY: summary, DEBUG_ARTIFACT_URL: url }).exitCode).toBe(0);
+  expect(readFileSync(summary, "utf8")).toContain(`(<${url}>)`);
+});
+
 test.each([["", true], ["7", true], ["07", true], ["0", false], ["0.5", false], ["7days", false]] as const)("debug retention %j controls whether the log is archived", (days, saved) => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "codex.jsonl"), "{}\n");
