@@ -1102,7 +1102,7 @@ test("an issue wakes the agent without a verdict schema", () => {
 
 test("human-opened issues and pull requests reach the review only by naming the subject", () => {
   const side = frame("pull_request", { action: "opened", number: 8,
-    pull_request: { number: 8, title: "Retry the upload", body: "Covers #7.", head: { sha: "side" }, base: { ref: "main" }, draft: false } }, "side");
+    pull_request: { number: 8, title: "Retry the upload", body: "Covers #7...", head: { sha: "side" }, base: { ref: "main" }, draft: false } }, "side");
   const issue = frame("issues", { action: "opened", issue: { number: 12, state: "open", title: "Blocks the merge", body: "Blocks #7." } }, "issue");
   // `#71` is a different subject, a foreign repository's `#7` is not ours, and the subject PR mentions itself.
   const other = frame("pull_request", { action: "opened", number: 9,
@@ -1116,7 +1116,7 @@ test("human-opened issues and pull requests reach the review only by naming the 
   const { contexts } = runLoggedHook(side + issue + other + foreign + color + self + outsider + long);
   expect(contexts).toEqual([
     { event: "pull_request", action: "opened", sender: human,
-      pull_request: { number: 8, title: "Retry the upload", body: "Covers #7.", head: { sha: "side" }, base: { ref: "main" }, draft: false } },
+      pull_request: { number: 8, title: "Retry the upload", body: "Covers #7...", head: { sha: "side" }, base: { ref: "main" }, draft: false } },
     { event: "issues", action: "opened", sender: human,
       issue: { number: 12, state: "open", title: "Blocks the merge", body: "Blocks #7." } },
   ]);
@@ -1128,6 +1128,12 @@ test("a qualified mention after the issue body cutoff still delivers the issue a
   const { contexts } = runLoggedHook(frame("issues", { action: "opened", issue }));
   expect(contexts[0].issue).toEqual({ ...issue, html_url: "/issues/12",
     body: prefix + `…[truncated at 2000 of ${issue.body.length} characters; read the full text on GitHub]` });
+});
+
+test.each(["Refs #8/#7.", "Refs #7/#8.", "See _OWNER/REPO#7_."])("punctuation preserves the subject in %s", body => {
+  const issue = { number: 12, title: "Follow-up", body };
+  const { contexts } = runLoggedHook(frame("issues", { action: "opened", issue }));
+  expect(contexts[0].issue.body).toBe(body);
 });
 
 test("preview deployment statuses reach the review with what they report", () => {
