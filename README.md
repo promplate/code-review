@@ -219,6 +219,8 @@ To index the combined process log, redirect stdout and stderr to the same file w
 
 The entry writes `$RUNNER_TEMP/result.json` with `status` (`completed`, `superseded`, `skipped` or `failed`), `headSha`, `currentHead`, `checkId` and `published`. A superseded result tells the scheduler which head needs another run. It never treats receiving an event as a completed publication. Persist `sessions/`, `last-thread-id` and `check-runs.jsonl` from `CODEX_HOME`, and save any refreshed `auth.json` back to the encrypted credential store. Auth belongs to the repository credential store, separately from conversation snapshots.
 
+Hosted reviews also treat a `synchronize` for a head with a saved publication checkpoint as a replay and skip it even when the broker supplies a new activity identity. Comments and edits on that head remain distinct activities and still start a review.
+
 After persisting a successful publication, call `scripts/finish-hosted-review.sh` with the same environment to mark any fix PRs ready and perform an approved merge. Save the updated pending-draft list afterward. This ordering lets the child review restore its opening conversation before it starts and keeps the merged review's session durable. Stop the sandbox in a `finally` block, including after command failure, and inspect the command's exit code.
 
 ### Hosted metadata tracing (PoC)

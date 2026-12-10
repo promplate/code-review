@@ -80,8 +80,14 @@ export DEFAULT_BRANCH
 export TRIGGER_SENDER="$(jq -r '.sender.login // "unknown"' "$GITHUB_EVENT_PATH")" TRIGGER_TYPE="$(jq -r '.sender.type // "unknown"' "$GITHUB_EVENT_PATH")"
 # The checkout must be exactly the authorized head; a cached worktree cannot silently review another revision.
 [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] || { echo 'Checkout does not match the scheduled head' >&2; exit 1; }
+# A synchronize for a head that already has a publication checkpoint is a replay, even when the
+# broker assigns a new activity identity. Comments and edits on the same head remain new activity.
+publishedHead=$(cat "$CODEX_HOME/sessions/.github-published-head" 2>/dev/null || true)
+if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -n "$publishedHead" ] && [ "$publishedHead" = "$HEAD_SHA" ] && [ "$(jq -r '.action // empty' "$GITHUB_EVENT_PATH")" = synchronize ]; then
+  finish_without_review skipped; exit 0
+fi
 # A matching checkpoint only consumes a repeated delivery; new discussion still gets a fresh pass.
-if [ "$(cat "$CODEX_HOME/sessions/.github-published-head" 2>/dev/null || true)" = "$HEAD_SHA" ] && \
+if [ "$publishedHead" = "$HEAD_SHA" ] && \
   [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ] && jq -e --arg id "$ACTIVITY_ID" 'index($id)' "$CODEX_HOME/sessions/.github-deliveries.json" >/dev/null; then
   finish_without_review skipped; exit 0
 fi

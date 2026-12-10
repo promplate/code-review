@@ -577,6 +577,42 @@ test.each(["opened", "reopened"])("a published %s delivery is skipped when repla
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"skipped"});
 });
 
+test("a synchronize replay for a published head is skipped, while a new edit still reviews", () => {
+  const setup=fixture();
+  mkdirSync(join(setup.state,"sessions"),{recursive:true});
+  writeFileSync(join(setup.state,"sessions/.github-published-head"),setup.head+"\n");
+  writeFileSync(join(setup.state,"sessions/.github-deliveries.json"),'["old-delivery"]');
+  writeFileSync(setup.env.GITHUB_EVENT_PATH,JSON.stringify({action:"synchronize",sender:{login:"author",type:"User"},pull_request:{number:7,head:{sha:setup.head}}}));
+  let result=setup.run({ACTIVITY_ID:"new-synchronize"});
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"skipped"});
+  writeFileSync(setup.env.GITHUB_EVENT_PATH,JSON.stringify({action:"edited",sender:{login:"author",type:"User"},pull_request:{number:7,head:{sha:setup.head},title:"Title",body:"Body",updated_at:"2026-12-10T00:00:00Z"}}));
+  result=setup.run({ACTIVITY_ID:"new-edit"});
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed"});
+});
+
+test("a synchronize without a matching publication checkpoint still reviews", () => {
+  const setup=fixture();
+  mkdirSync(join(setup.state,"sessions"),{recursive:true});
+  writeFileSync(join(setup.state,"sessions/.github-published-head"),"old-head\n");
+  writeFileSync(setup.env.GITHUB_EVENT_PATH,JSON.stringify({action:"synchronize",sender:{login:"author",type:"User"},pull_request:{number:7,head:{sha:setup.head}}}));
+  const result=setup.run({ACTIVITY_ID:"new-synchronize"});
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed"});
+});
+
+test("a new comment on a published head still reviews", () => {
+  const setup=fixture();
+  mkdirSync(join(setup.state,"sessions"),{recursive:true});
+  writeFileSync(join(setup.state,"sessions/.github-published-head"),setup.head+"\n");
+  writeFileSync(join(setup.state,"sessions/.github-deliveries.json"),'["old-delivery"]');
+  writeFileSync(setup.env.GITHUB_EVENT_PATH,JSON.stringify({action:"created",sender:{login:"author",type:"User"},issue:{number:7,pull_request:{}},comment:{id:99,body:"Please check this.",updated_at:"2026-12-10T00:00:00Z"}}));
+  const result=setup.run({ACTIVITY_ID:"new-comment",EVENT_NAME:"issue_comment"});
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed"});
+});
+
 test("a hosted run without SSE lets the CI waiter poll completed checks", () => {
   const tail=Bun.which("tail")!, setup=fixture();
   expect(setup.run({EVENTS_URL:""}).exitCode).toBe(0);
