@@ -264,9 +264,12 @@ test("shared setup supplies the App identity for commits and merges in linked wo
 });
 
 test("hosted entry runs shared review, publishes at the exact head and returns refreshed credentials", () => {
-  const setup=fixture(), result=setup.run();
+  const setup = fixture();
+  writeFileSync(join(setup.checkout, ".env"), "MODEL_CATALOG=checkout-catalog\n");
+  const result = Bun.spawnSync(["bash", join(root, "scripts/hosted-review.sh")], { cwd: setup.checkout, env: { ...setup.env, MODEL_CATALOG: undefined }, timeout: 15000 });
   expect(result.exitCode).toBe(0);
   const config = Bun.TOML.parse(readFileSync(join(setup.state, "config.toml"), "utf8")) as any;
+  expect(config.model_catalog_json).toBeUndefined();
   expect(config.hooks.PreToolUse).toBeUndefined();
   const checkWrites = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[])
     .filter(args => args[1] === "repos/owner/repo/check-runs/10" && args.includes("PATCH"));
@@ -359,7 +362,7 @@ exec '${process.execPath}' --config="$RUNNER_TEMP/mock-bun.toml" "$RUNNER_TEMP/d
   expect(calls.filter(call => call[2] === patches)).toEqual([args(patches)]);
   expect(calls.filter(call => call[2] === mux)).toEqual([args(mux), args(mux)]);
   expect(calls.filter(call => call[2] !== patches && call[2] !== mux)).toEqual([
-    ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "-e", ...(entry === "hosted" ? ["-e", "--no-env-file"] : []), ...launch,
+    ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "--no-env-file", ...(entry === "hosted" ? ["-e", "--no-env-file"] : []), ...launch,
   ].map(args));
 });
 
