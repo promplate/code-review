@@ -223,16 +223,18 @@ supersede_stale_hosted_check() {
 diagnose() {
   problem="it returned no review JSON"
   [ -s "$RUNNER_TEMP/review.json" ] || return 0
-  problem=$(jq -L "$GITHUB_ACTION_PATH/scripts" -r --arg sha "$HEAD_SHA" --arg schema "$GITHUB_ACTION_PATH/review-schema.json" '
+  problem=$(jq -e -L "$GITHUB_ACTION_PATH/scripts" -r --arg sha "$HEAD_SHA" --arg schema "$GITHUB_ACTION_PATH/review-schema.json" '
     include "summary";
     def silent_failure: ((.summary | type == "string" and test("\\S")) or any(.annotations[]?; .level == "failure")) | not;
+    def valid_commit: if type != "object" then false else (.sha | type) == "string" and (.conclusion == "success" or .conclusion == "failure") end;
     if type != "object" then "it did not fill the review object as \($schema) requires"
+    elif (.commits | type) != "array" or (all(.commits[]; valid_commit) | not) then "it did not fill the review object as \($schema) requires"
     elif (reviewed($sha) | not) then "it named no commits entry for \($sha)"
-    elif (.commits | type) != "array" or (all(.commits[]; .conclusion == "success" or .conclusion == "failure") | not) then "it did not fill the review object as \($schema) requires"
+    elif (.summary | type) != "string" then "it did not fill the review object as \($schema) requires"
     elif any(.commits[]; .sha == $sha and .conclusion == "failure") and silent_failure then "it marked \($sha) failed but left the summary empty, so the overall conclusion contradicts that entry"
     elif .conclusion == "failure" and silent_failure then "it concluded failure but left the summary empty, so the overall conclusion contradicts its entries"
-    elif (.summary | not) then "it did not fill the review object as \($schema) requires"
-    else "" end' "$RUNNER_TEMP/review.json" 2>/dev/null) || problem="the JSON did not parse"
+    else "ok" end' "$RUNNER_TEMP/review.json" 2>/dev/null) || problem="the JSON did not parse"
+  if [ "$problem" = ok ]; then problem=; fi
 }
 # An unusable answer is asked again a bounded number of times, naming what was wrong each time.
 retries=${VERDICT_RETRIES:-4}

@@ -1170,13 +1170,16 @@ test("an unusable verdict is diagnosed by the requirement it broke", () => {
     return Bun.spawnSync(["bash", "-ec", `${define}\ndiagnose\nprintf '%s' "$problem"`], { env }).stdout.toString();
   };
   expect(problem("unfinished response")).toBe("the JSON did not parse");
+  expect(problem(" \n")).toBe("the JSON did not parse");
   expect(problem({ summary: "Looks fine.", commits: [{ sha: "head", conclusion: "success" }] })).toBe("");
   expect(problem({ summary: "Looks fine.", commits: [{ sha: "other", conclusion: "success" }] })).toContain("it named no commits entry for head");
   expect(problem({ commits: [] })).toContain("it named no commits entry for head");
+  expect(problem({ summary: "Looks fine.", commits: ["head"] })).toContain("it did not fill the review object");
   expect(problem({ conclusion: "failure", summary: "", commits: [{ sha: "head", conclusion: "failure" }] })).toContain("it marked head failed");
   expect(problem({ conclusion: "failure", summary: "", commits: [{ sha: "head", conclusion: "success" }] })).toContain("it concluded failure");
   // A wrong-typed field is a schema violation, not a parse failure: the model can fix the type.
-  expect(problem({ conclusion: "failure", summary: 5, commits: [{ sha: "head", conclusion: "failure" }] })).not.toContain("did not parse");
+  expect(problem({ conclusion: "failure", summary: 5, commits: [{ sha: "head", conclusion: "failure" }] })).toContain("it did not fill the review object");
+  expect(problem({ conclusion: "failure", summary: 5, commits: [{ sha: "head", conclusion: "failure" }], annotations: [{ path: "a", line: 1, level: "failure", message: "m" }] })).toContain("it did not fill the review object");
 });
 
 test("an unusable verdict is posted to the PR or reviewed commit", () => {
