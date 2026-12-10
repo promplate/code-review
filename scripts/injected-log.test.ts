@@ -334,7 +334,7 @@ test("activity remains live during the capacity cooldown and is not replayed by 
   const { setup, dir, env } = fixture();
   const source = readFileSync(join(import.meta.dir, "run-review.sh"), "utf8");
   const region = source.slice(source.indexOf(': > "$RUNNER_TEMP/injected.log"'), source.indexOf("trap finish_injected EXIT") + "trap finish_injected EXIT".length);
-  const cooldown = source.match(/    if grep -Eq 'capacity\|overloaded\|too many requests'[\s\S]*?\n    fi/)?.[0];
+  const cooldown = source.match(/  if \[ "\$attempt" = 1 \] && grep -Eq 'capacity\|overloaded\|too many requests'[\s\S]*?\n  fi/)?.[0];
   expect(cooldown).toBeDefined();
   writeFileSync(join(dir, "codex.jsonl"), "capacity\n");
   writeFileSync(join(dir, "sleep"), `#!${process.execPath}
@@ -344,7 +344,8 @@ writeFileSync(process.env.RUNNER_TEMP + "/sleeping", "");
 while (!existsSync(process.env.RUNNER_TEMP + "/release-sleep")) await Bun.sleep(10);
 `);
   chmodSync(join(dir, "sleep"), 0o755);
-  const child = Bun.spawn(["bash", "-eo", "pipefail", "-c", `${region}\n${cooldown}\nbash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs" </dev/null`], {
+  // The cooldown runs on the first verdict retry only, which the extracted snippet reads from `attempt`.
+  const child = Bun.spawn(["bash", "-eo", "pipefail", "-c", `${region}\nattempt=1\n${cooldown}\nbash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs" </dev/null`], {
     env, stdout: "pipe", stderr: "pipe", timeout: 5000,
   });
   setup.process = child;
