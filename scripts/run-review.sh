@@ -128,7 +128,7 @@ fresh() {
 codex_patches() { "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/codex-patches.mjs" "$@"; }
 # One process owns stdout: the activity worker renders into a file and this multiplexer prints it between records.
 # Tool progress goes to this log because a delayed Check PATCH could overwrite the verdict.
-log() { codex_patches "${1:-}" | jq --unbuffered -c --arg stop "$(openssl rand -hex 16)" -f "$GITHUB_ACTION_PATH/scripts/codex-log.jq" | bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs"; }
+log() { codex_patches "${1:-}" | jq --unbuffered -c -f "$GITHUB_ACTION_PATH/scripts/codex-log.jq" | bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs"; }
 # Hook deliveries never reach the exec stream, so the hook writes them aside and this tail shows them as they land.
 # The worker frames each formatted record for the same writer as the tool log, including while Codex is quiet.
 : > "$RUNNER_TEMP/injected.log"

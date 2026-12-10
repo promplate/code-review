@@ -1271,7 +1271,7 @@ test("tool group titles preserve literal percent escapes in both log views", () 
       { type: "mcp_tool_call", server: "github", tool: "search", arguments: { q: value }, result: {} },
     ];
     const input = items.map(item => JSON.stringify({ type: "item.completed", item })).join("\n");
-    const result = Bun.spawnSync(["jq", "-Rr", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], {
+    const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], {
       stdin: Buffer.from(input), env: { ...process.env, REVIEW_HOSTED: hosted },
     });
     expect(result.exitCode).toBe(0);
@@ -1288,7 +1288,7 @@ test("tool group titles preserve literal percent escapes in both log views", () 
 
 test("MCP calls fold input and result into one block", () => {
   const log = (item: object) => {
-    const result = Bun.spawnSync(["jq", "-Rr", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n") });
+    const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n") });
     expect(result.exitCode).toBe(0);
     return result.stdout.toString();
   };
@@ -1311,14 +1311,14 @@ test("MCP calls fold input and result into one block", () => {
   // A failed call reports its error in red instead of a result.
   expect(log({ ...call, result: null, error: { message: "boom" }, status: "failed" })).toContain("\u001b[31mboom\u001b[0m");
   // The call is shown once, when it finishes, like commands.
-  const started = Bun.spawnSync(["jq", "-Rr", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.started", item: { ...call, status: "in_progress" } }) + "\n") });
+  const started = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.started", item: { ...call, status: "in_progress" } }) + "\n") });
   expect(started.exitCode).toBe(0);
   expect(started.stdout.toString()).toBe("");
 });
 
 test("collaboration calls fold their params, or an empty object", () => {
   const log = (item: object) => {
-    const result = Bun.spawnSync(["jq", "-Rr", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n") });
+    const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n") });
     expect(result.exitCode).toBe(0);
     return result.stdout.toString();
   };
@@ -1335,7 +1335,7 @@ test("collaboration calls fold their params, or an empty object", () => {
 
 test("file edits and searches fold into titled blocks", () => {
   const log = (item: object, event = "item.completed") => {
-    const result = Bun.spawnSync(["jq", "-Rr", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: event, item }) + "\n") });
+    const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: event, item }) + "\n") });
     expect(result.exitCode).toBe(0);
     return result.stdout.toString();
   };
@@ -1380,19 +1380,19 @@ test("file edits show exact totals and highlighted transcript diffs after resume
     const input = [{ type: "thread.started", thread_id: thread }, ...items].map(event => JSON.stringify(event) + "\n").join("");
     const enriched = Bun.spawnSync([...bridge, cursor], { env, stdin: Buffer.from(input) });
     expect(enriched.exitCode).toBe(0);
-    const rendered = Bun.spawnSync(["jq", "-Rr", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: enriched.stdout });
+    const rendered = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], { stdin: enriched.stdout });
     expect(rendered.exitCode).toBe(0);
     return rendered.stdout.toString();
   };
   const result = render([edits("item_0", [update], "failed"), edits("item_1", [update, { path: "add.ts", kind: "add" }, { path: "delete.ts", kind: "delete" }]), edits("item_2", [update])]);
   const plain = result.replace(/\u001b\[[0-9;]*m/g, "");
-  expect(plain).toContain("::group::~ edit ~ review.ts, + add.ts, - delete.ts (+3 -3)\n::stop-commands::s\n~ review.ts +1 -1\n@@ -1,2 +1,2 @@\n---old\n+++ ##[error]new\n keep\n");
-  expect(plain).toContain("+ add.ts +2 -0\n+added\n+\n- delete.ts +0 -2\n::s::\n::endgroup::");
+  expect(plain).toContain("::group::~ edit ~ review.ts, + add.ts, - delete.ts (+3 -3)\n~ review.ts +1 -1\n@@ -1,2 +1,2 @@\n---old\n+++ #\u200b#[error]new\n keep\n");
+  expect(plain).toContain("+ add.ts +2 -0\n+added\n+\n- delete.ts +0 -2\n::endgroup::");
   // One file is named in the title, so the body carries only its patch.
   expect(plain).toContain("::group::~ edit review.ts → renamed.ts (+1 -0)\n@@ -1 +1,2 @@\n keep\n+second edit");
   expect(plain).not.toContain("stale");
   expect(result).toContain("\u001b[90m@@ -1 +1,2 @@\u001b[0m\n\u001b[90m keep\u001b[0m");
-  expect(result).toContain("\u001b[31m---old\u001b[0m\n\u001b[32m+++ ##[error]new\u001b[0m");
+  expect(result).toContain("\u001b[31m---old\u001b[0m\n\u001b[32m+++ #\u200b#[error]new\u001b[0m");
   expect(render([edits("item_1", [{ path: "other.ts", kind: "update" }]), edits("item_2", [update])])).not.toContain("second edit");
 
   const parent = "11111111-1111-1111-1111-111111111111";
@@ -1416,20 +1416,15 @@ test("folded item data cannot run workflow commands", () => {
       { type: "todo_list", items: [{ text: payload, completed: false }] },
       { type: "collab_tool_call", tool: "spawn_agent", prompt: payload },
     ]) {
-      const result = Bun.spawnSync(["jq", "--unbuffered", "-rR", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n") });
+      const result = Bun.spawnSync(["jq", "--unbuffered", "-rR", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n") });
       expect(result.exitCode).toBe(0);
       const commands: string[] = [];
-      let stopped = false;
       for (const line of result.stdout.toString().split("\n")) {
         const command = line.replace(/^[\s\u0085]+/, "").match(/^::([^ :]+).*?::/)?.[1]
           ?? line.match(/##\[([^ \]]+)[^\]]*\]/)?.[1];
-        if (stopped) {
-          if (command === "s") stopped = false;
-        } else if (command === "stop-commands") stopped = true;
-        else if (command) commands.push(command);
+        if (command) commands.push(command);
       }
       expect(commands).toEqual(["group", "endgroup"]);
-      expect(stopped).toBe(false);
     }
   }
 });
@@ -1442,22 +1437,17 @@ test("MCP output cannot run workflow commands", () => {
       { error: { message: payload } },
     ]) {
       const item = { type: "mcp_tool_call", server: "github", tool: "fetch_runs", arguments: { q: payload.repeat(20) }, ...fields };
-      const result = Bun.spawnSync(["jq", "--unbuffered", "-rR", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n") });
+      const result = Bun.spawnSync(["jq", "--unbuffered", "-rR", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n") });
       expect(result.exitCode).toBe(0);
       // Match the runner's command parsing: modern commands start after whitespace;
       // legacy commands can appear anywhere, even after ANSI colour escapes.
       const commands: string[] = [];
-      let stopped = false;
       for (const line of result.stdout.toString().split("\n")) {
         const command = line.replace(/^[\s\u0085]+/, "").match(/^::([^ :]+).*?::/)?.[1]
           ?? line.match(/##\[([^ \]]+)[^\]]*\]/)?.[1];
-        if (stopped) {
-          if (command === "s") stopped = false;
-        } else if (command === "stop-commands") stopped = true;
-        else if (command) commands.push(command);
+        if (command) commands.push(command);
       }
       expect(commands).toEqual(["group", "endgroup"]);
-      expect(stopped).toBe(false);
     }
   }
 });
@@ -1599,7 +1589,7 @@ else console.log("303");
 test("tool output is greyed line by line", () => {
   // The log viewer styles each line on its own, so one escape around a block would leave every later line undimmed.
   const input = JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "bash -lc 'x'", aggregated_output: "one\ntwo\n\nthree\n" } });
-  const result = Bun.spawnSync(["jq", "-Rr", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
+  const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
   expect(result.exitCode).toBe(0);
   for (const line of ["one", "", "three"]) expect(result.stdout.toString()).toContain(`\n\u001b[90m${line}\u001b[0m\n`);
   // Only the shell prompt is grey; the command keeps its normal brightness.
@@ -1612,20 +1602,15 @@ test("shell command titles cannot run workflow commands", () => {
     const command = `bash -lc 'cat > /dev/null <<EOF\n${payload}\nEOF'`;
     for (const aggregated_output of ["", "done\n", "::warning::output\n"]) {
       const input = JSON.stringify({ type: "item.completed", item: { type: "command_execution", command, aggregated_output } });
-      const result = Bun.spawnSync(["jq", "--unbuffered", "-rR", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
+      const result = Bun.spawnSync(["jq", "--unbuffered", "-rR", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
       expect(result.exitCode).toBe(0);
       const commands: string[] = [];
-      let stopped = false;
       for (const line of result.stdout.toString().split("\n")) {
         const command = line.replace(/^[\s\u0085]+/, "").match(/^::([^ :]+).*?::/)?.[1]
           ?? line.match(/##\[([^ \]]+)[^\]]*\]/)?.[1];
-        if (stopped) {
-          if (command === "s") stopped = false;
-        } else if (command === "stop-commands") stopped = true;
-        else if (command) commands.push(command);
+        if (command) commands.push(command);
       }
       expect(commands).toEqual(["group", "endgroup"]);
-      expect(stopped).toBe(false);
     }
   }
 });
@@ -1633,7 +1618,7 @@ test("shell command titles cannot run workflow commands", () => {
 test("the verdict is coloured by its conclusion", () => {
   const log = (text: string) => {
     const input = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } });
-    const result = Bun.spawnSync(["jq", "-Rr", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
+    const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
     expect(result.exitCode).toBe(0);
     return result.stdout.toString();
   };
@@ -1651,7 +1636,7 @@ test("the log carries no trailing whitespace", () => {
     JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "bash -lc 'x  \r\n   \nnext\t'", aggregated_output: "out  \r\n\n  \n" } }),
     "raw stderr line with trailing spaces   ",
   ].join("\n") + "\n";
-  const result = Bun.spawnSync(["jq", "-Rr", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
+  const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
   expect(result.exitCode).toBe(0);
   const output = result.stdout.toString();
   expect(output.replace(/\u001b\[[0-9;]*m/g, "")).toContain("first line\n\n\nsecond line");
@@ -1661,21 +1646,24 @@ test("the log carries no trailing whitespace", () => {
   expect(output).not.toContain("\r");
 });
 
-test("log cleanup keeps workflow commands in command output escaped", () => {
+test("replayed Actions logs stay inside the tool's own group", () => {
   // The runner reads `::` commands after leading space and legacy `##[` commands anywhere in a line.
   for (const [output, expected] of [
-    ["::error::test failure\n", "::error::test failure"],
-    [":\r:error::test failure\r\n", "::error::test failure"],
-    ["::err\ror::test failure\n", "::error::test failure"],
-    ["CI ##[error]test failure\n", "CI ##[error]test failure"],
-    ["out\n\t::error::test failure\n", "out\n\t::error::test failure"],
-    ["out\n\u2003::error::test failure\n", "out\n\u2003::error::test failure"],
+    ["::error::test failure\n", ":\u200b:error::test failure"],
+    [":\r:error::test failure\r\n", ":\u200b:error::test failure"],
+    ["::err\ror::test failure\n", ":\u200b:error::test failure"],
+    ["CI ##[error]test failure\n", "CI #\u200b#[error]test failure"],
+    ["out\n\t::error::test failure\n", "out\n\t:\u200b:error::test failure"],
+    ["out\n\u2003::error::test failure\n", "out\n\u2003:\u200b:error::test failure"],
+    ["out\n\u0085::error::test failure\n", "out\n\u0085:\u200b:error::test failure"],
+    ["deploy\tRun actions/checkout@v7\t##[group]Getting Git version info\n##[endgroup]\n", "deploy\tRun actions/checkout@v7\t#\u200b#[group]Getting Git version info\n#\u200b#[endgroup]"],
+    ["deploy\tdone\n::***::\n", "deploy\tdone\n:\u200b:***::"],
   ]) {
     const input = JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "bash -lc 'test'", aggregated_output: output } });
-    const result = Bun.spawnSync(["jq", "-Rr", "--arg", "stop", "s", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
+    const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
     expect(result.exitCode).toBe(0);
     const dimmed = expected.split("\n").map((line) => `\u001b[90m${line}\u001b[0m`).join("\n");
-    expect(result.stdout.toString()).toContain(`\n::stop-commands::s\n${dimmed}\n::s::\n`);
+    expect(result.stdout.toString()).toBe(`::group::\u001b[90m$\u001b[0m test\n${dimmed}\n::endgroup::\n\n`);
   }
 });
 
@@ -1711,7 +1699,6 @@ test("injected GitHub activity is logged with a colour per meaning", () => {
   // Magenta: the subscription was interrupted.
   expect(output).toContain("\u001b[95msubscription_recovery\u001b[0m");
   // A payload field that carries a workflow command must not run as one, in either form the runner parses.
-  // Escaping rather than stopping commands matters because the tool log that writes to the same stdout holds the runner's one suppression token.
   const crafted = log([
     JSON.stringify({ event: "check_run", check_run: { name: "ci\n::error::forged", details_url: "https://example.test/r/3" } }),
     JSON.stringify({ event: "check_run", check_run: { name: "CI ##[error]synthetic", details_url: "https://example.test/r/4" } }),

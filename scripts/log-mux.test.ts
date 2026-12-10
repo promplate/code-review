@@ -5,7 +5,6 @@ import { join, resolve } from "node:path";
 
 const scripts = import.meta.dir, root = resolve(scripts, "..");
 const dirs: string[] = [], children: ReturnType<typeof Bun.spawn>[] = [];
-const stop = "test-log-command-token";
 const stripColors = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 const input = (records: object[]) => Buffer.from(records.map(record => JSON.stringify(record)).join("\n") + "\n");
 
@@ -24,7 +23,7 @@ function fixture() {
 }
 
 function formatter(name: "codex" | "injected", framed = true) {
-  return ["jq", "--unbuffered", framed ? "-c" : "-r", "--arg", "stop", stop, "-f", join(scripts, `${name}-log.jq`)];
+  return ["jq", "--unbuffered", framed ? "-c" : "-r", "-f", join(scripts, `${name}-log.jq`)];
 }
 
 function render(name: "codex" | "injected", records: object[], framed = false, hosted = "") {
@@ -85,21 +84,14 @@ const tool = (id: number, size = 0) => ({ type: "item.completed", item: {
   aggregated_output: `tool-${id}-begin\n${"字🙂x".repeat(size)}\u0000\n::error::forged-${id}\n##[error]forged-${id}\n::group::forged-${id}\n::endgroup::\ntool-${id}-end\n`,
 } });
 
-// Model the runner's command state, so a payload's fake group markers do not hide a lost
-// stop/resume token or make an activity group appear nested inside a tool's output.
+// Fake group markers in payloads must stay inside the group that rendered them.
 function groups(output: string) {
   const result: { title: string; body: string[] }[] = [];
-  let current: typeof result[number] | undefined, token: string | undefined;
+  let current: typeof result[number] | undefined;
   for (const line of stripColors(output).split("\n")) {
-    if (token) {
-      if (line === `::${token}::`) token = undefined;
-      else current?.body.push(line);
-    } else if (line.startsWith("::group::")) {
+    if (line.startsWith("::group::")) {
       expect(current === undefined).toBe(true);
       current = { title: line.slice("::group::".length), body: [] };
-    } else if (line.startsWith("::stop-commands::")) {
-      expect(current !== undefined).toBe(true);
-      token = line.slice("::stop-commands::".length);
     } else if (line === "::endgroup::") {
       expect(current !== undefined).toBe(true);
       result.push(current!);
@@ -110,7 +102,7 @@ function groups(output: string) {
       else expect(line).toBe("");
     }
   }
-  expect(current === undefined && token === undefined).toBe(true);
+  expect(current).toBeUndefined();
   return result;
 }
 
@@ -167,7 +159,10 @@ test.each(["", "true"])("concurrent production formatters preserve large records
   });
   const toolGroups = blocks.filter(block => block.title.startsWith("$ tool-"));
   expect(toolGroups.map(block => block.title)).toEqual(["$ tool-1", "$ tool-2", "$ tool-3", "$ tool-4"]);
-  toolGroups.forEach((block, index) => expect(block.body.join("\n") === tools[index].item.aggregated_output.replace(/\n$/, "")).toBe(true));
+  toolGroups.forEach((block, index) => {
+    const expected = tools[index].item.aggregated_output.replace(/\n$/, "").replaceAll("\n::", "\n:\u200b:").replaceAll("##[", "#\u200b#[");
+    expect(block.body.join("\n") === expected).toBe(true);
+  });
   expect(Number(readFileSync(join(dir, "injected.offset"), "utf8"))).toBe(readFileSync(join(dir, "injected.rendered")).length);
 }, 15000);
 

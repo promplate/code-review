@@ -51,7 +51,7 @@ def pretty($depth):
       end
     else scalar end;
 # Event text comes from GitHub payloads, and the runner parses a workflow command in any line of stdout: `::` after leading whitespace, and legacy `##[` anywhere.
-# Break every marker, including overlapping colons, without sharing the tool logger's suppression token.
+# Break every marker, including overlapping colons, so replayed activity stays in its own group.
 def escape_commands: gsub("\r"; "") | gsub("##\\["; "#​#[") | gsub(":(?=:)"; ":​");
 # JSON escapes keep the folded record parseable back to the exact payload, including command-like strings.
 def escape_json_commands: gsub("##\\["; "#\\u0023[") | gsub(":(?=:)"; "\\u003a");
