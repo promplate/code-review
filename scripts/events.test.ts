@@ -1083,7 +1083,7 @@ test("review instructions reach the prompt as one shell string", () => {
 
 test("an issue wakes the agent without a verdict schema", () => {
   const { dir, env } = fixture(), run = step("Run codex review").run;
-  writeFileSync(join(dir, "issue.json"), JSON.stringify({ action: "labeled", sender: human, issue: { number: 7, html_url: "https://github.com/owner/repo/issues/7" } }));
+  writeFileSync(join(dir, "issue.json"), JSON.stringify({ action: "labeled", sender: human, issue: { number: 7, html_url: "https://github.com/owner/repo/issues/7" }, label: { name: "triage", description: "Not needed in the prompt" } }));
   const block = run.slice(run.indexOf('if [ "$AGENT" = true ]; then'), run.indexOf("fresh() {")).replaceAll("${{ inputs.service-tier }}", "default");
   const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", block + '\nprintf "%s\\n" "$OPEN" "${SCHEMA[@]}"'], {
     env: { ...env, AGENT: "true", ISSUE_NUMBER: "7", BASE: "main", HEAD_SHA: "abc123", RUNTIME_INFO: "Bun 1.3", GITHUB_EVENT_NAME: "issues", GITHUB_EVENT_PATH: join(dir, "issue.json") },
@@ -1092,12 +1092,23 @@ test("an issue wakes the agent without a verdict schema", () => {
   const out = result.stdout.toString();
   expect(out).toContain("New GitHub activity on issue #7:");
   expect(JSON.parse(out.split("\n")[1])).toEqual({ event: "issues", action: "labeled", sender: human,
-    issue: { number: 7, html_url: "https://github.com/owner/repo/issues/7" } });
+    issue: { number: 7, html_url: "https://github.com/owner/repo/issues/7" }, label: { name: "triage" } });
   expect(out).toContain("gh issue view 7 --comments");
   expect(out).toContain("never invent work");
   expect(out).not.toContain("JSON review");
   expect(out).not.toContain("--output-schema");
   expect(out).toContain(`--output-last-message\n${join(dir, "last-message.md")}\n`);
+});
+
+test("live PR label and assignee changes name what changed", () => {
+  const pr = { number: 7, pull_request: { number: 7, head: { sha: "head" } } };
+  const labeled = frame("pull_request", { ...pr, action: "labeled", label: { name: "triage", description: "Not needed" } }, "label");
+  const unassigned = frame("pull_request", { ...pr, action: "unassigned", assignee: { login: "maintainer", id: 98 } }, "assignee");
+  const { contexts } = runLoggedHook(labeled + unassigned);
+  expect(contexts[0]).toMatchObject({ action: "labeled", label: { name: "triage" } });
+  expect(contexts[0].label).toEqual({ name: "triage" });
+  expect(contexts[1]).toMatchObject({ action: "unassigned", assignee: { login: "maintainer" } });
+  expect(contexts[1].assignee).toEqual({ login: "maintainer" });
 });
 
 test("issue runs propagate Codex failures without requiring a verdict", () => {
