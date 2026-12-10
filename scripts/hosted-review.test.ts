@@ -421,6 +421,53 @@ test("a resumed PR review keeps merge context without repeating unchanged rules"
   expect(resumed).not.toContain(rules.EXTRA_INSTRUCTIONS);
 });
 
+test("an Actions override uses a fresh task prompt and free-form summary on both fresh and resumed runs", () => {
+  const f = fixture(), githubEnv = join(f.temp, "github-env"), summary = join(f.temp, "summary.md"), codex = join(f.bin, "codex");
+  const steps = Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")).runs.steps;
+  const run = (name: string, env: Record<string, string>) => {
+    const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", steps.find(step => step.name === name).run
+      .replaceAll("${{ runner.temp }}", f.temp).replaceAll("${{ github.repository }}", "owner/repo")
+      .replaceAll("${{ github.event.repository.default_branch }}", "main").replaceAll("${{ github.event.deleted }}", "false")],
+      { cwd: f.checkout, env: { ...f.env, ...env }, timeout: 15000 });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  };
+  const env = {
+    TASK_RUN: "true", DISPATCHED_PR: "7", DISPATCHED_ISSUE: "8", DISPATCHED_SHA: "another-head", GITHUB_ENV: githubEnv,
+    GITHUB_REF_NAME: "main", GITHUB_SHA: f.head, GITHUB_RUN_ID: "12", JOB_CHECK_RUN_ID: "34", GITHUB_EVENT_NAME: "pull_request_target",
+    GITHUB_STEP_SUMMARY: summary, CODEX_BIN: codex, OVERRIDE_INSTRUCTIONS: "Capture visual evidence.\nReport the result.", EXTRA_INSTRUCTIONS: "Default repository review rules.",
+  };
+  run("Resolve the review target", env);
+  const persisted = Object.fromEntries(readFileSync(githubEnv, "utf8").trimEnd().split("\n").map(line => {
+    const equal = line.indexOf("=");
+    return [line.slice(0, equal), line.slice(equal + 1)];
+  }));
+  expect(persisted).toMatchObject({ AGENT: "true", PR_NUMBER: "", ISSUE_NUMBER: "", HEAD_SHA: f.head, SESSION_KEY: "task-12-34" });
+  expect(existsSync(join(f.temp, "calls"))).toBe(false);
+  const taskEnv = { ...env, ...persisted };
+  mkdirSync(join(taskEnv.CODEX_HOME, "sessions"), { recursive: true });
+  writeFileSync(codex, `#!${process.execPath}
+const args = process.argv.slice(2);
+await Bun.write(process.env.RUNNER_TEMP + "/cli-args.json", JSON.stringify(args));
+await Bun.write(args[args.indexOf("--output-last-message") + 1], "No visual changes.");
+console.log(JSON.stringify({type:"thread.started", thread_id:"test-thread"}));
+`);
+  for (const resume of [false, true]) {
+    if (resume) writeFileSync(join(taskEnv.CODEX_HOME, "last-thread-id"), "test-thread\n");
+    run("Run codex review", taskEnv);
+    const args: string[] = JSON.parse(readFileSync(join(f.temp, "cli-args.json"), "utf8"));
+    expect(args.includes("resume")).toBe(resume);
+    expect(args).not.toContain("--output-schema");
+    expect(args.at(-1)).toContain(env.OVERRIDE_INSTRUCTIONS);
+    expect(args.at(-1)).not.toMatch(/Read the issue|Review PR|Default repository review rules|Current review instructions/);
+    expect(existsSync(join(f.temp, "review.json"))).toBe(false);
+  }
+  run("Write review summary", taskEnv);
+  expect(readFileSync(summary, "utf8")).toContain("No visual changes.");
+  for (const name of ["Skip pushes reviewed PRs already cover", "Mark PR as reviewing", "Publish PR review", "Finish PR reactions", "Checkpoint published review", "Merge PR"]) {
+    expect(steps.find(step => step.name === name).if).toContain("inputs.override-instructions == ''");
+  }
+});
+
 test("comment-triggered review distinguishes an empty PR diff from a missing summary", () => {
   const setup = fixture("empty-diff");
   expect(setup.head).not.toBe(setup.base);

@@ -54,6 +54,8 @@ inputs:
     description: Shell to run on the runner before Codex is installed, for tools the review needs; add directories to the PATH through `$GITHUB_PATH`. It runs after Bun is installed, so a proxy or a Bun it provides does not apply to that install.
   instructions:
     description: Instructions appended to the review prompt, for rules specific to this repository.
+  override-instructions:
+    description: Complete instructions for a custom task. A nonempty value replaces the built-in instructions and skips the review verdict and publication. The final message goes to the Actions summary.
   model-catalog:
     description: Contents of a Codex model catalog; name it in `model-catalog-file` instead to keep it in the repository.
   model-catalog-file:
@@ -67,10 +69,11 @@ runs:
       env:
         BROKER: ${{ inputs.broker }}
         DISPATCHED_PR: ${{ github.event.client_payload.pr || github.event.inputs.pr }}
+        TASK_RUN: ${{ inputs.override-instructions != '' }}
       run: |
         : "${ACTIONS_ID_TOKEN_REQUEST_URL:?Grant the job id-token: write so it can authenticate as the App.}"
         # Tell the broker which execution this token is for, so repository routing can preserve unrelated issue/branch jobs.
-        export REVIEW_TARGET=$(jq -r --arg pr "${DISPATCHED_PR:-}" --arg event "$GITHUB_EVENT_NAME" 'if .pull_request or .issue.pull_request or ($pr != "" and $pr != "false") then "pull_request" elif ($event | IN("issues", "issue_comment", "push", "schedule", "workflow_dispatch", "repository_dispatch")) then "other" else "pull_request" end' "$GITHUB_EVENT_PATH")
+        export REVIEW_TARGET=$(jq -r --arg task "$TASK_RUN" --arg pr "${DISPATCHED_PR:-}" --arg event "$GITHUB_EVENT_NAME" 'if $task == "true" then "other" elif .pull_request or .issue.pull_request or ($pr != "" and $pr != "false") then "pull_request" elif ($event | IN("issues", "issue_comment", "push", "schedule", "workflow_dispatch", "repository_dispatch")) then "other" else "pull_request" end' "$GITHUB_EVENT_PATH")
         mint() {
           oidc=$(bash "$GITHUB_ACTION_PATH/scripts/oidc.sh" "$BROKER") || return
           bash "$GITHUB_ACTION_PATH/scripts/broker-curl.sh" -sS --fail-with-body -X POST -H "Authorization: Bearer $oidc" -H "X-Review-Target: $REVIEW_TARGET" "$BROKER/token" </dev/null
@@ -117,12 +120,19 @@ runs:
         DISPATCHED_ISSUE: ${{ github.event.inputs.issue }}
         DISPATCHED_SHA: ${{ github.event.client_payload.sha }}
         DISPATCHED_BASE: ${{ github.event.client_payload.base }}
+        TASK_RUN: ${{ inputs.override-instructions != '' }}
+        JOB_CHECK_RUN_ID: ${{ job.check_run_id }}
         SESSION_KEY: ${{ inputs.session-key }}
         CODEX_CONFIG: ${{ inputs.codex-config }}
         CONFIG_FILE: ${{ inputs.codex-config-file }}
       run: |
         # Only drafts opened by this job can use its snapshot as proof their session was saved.
         rm -f -- "$RUNNER_TEMP/forked-prs"
+        # A custom task uses the workflow checkout and an independent session.
+        if [ "$TASK_RUN" = true ]; then
+          DISPATCHED_PR= DISPATCHED_ISSUE= DISPATCHED_SHA= DISPATCHED_BASE=
+          SESSION_KEY=${SESSION_KEY:-task-$GITHUB_RUN_ID-${JOB_CHECK_RUN_ID:-$GITHUB_JOB}}
+        fi
         # A queued webhook can name an old head; only its PR number remains authoritative.
         number=$(jq -r '.pull_request.number // .issue.number // empty' "$GITHUB_EVENT_PATH")
         # Two targets would restore one session under the other's group, so a dispatch names one of them.
@@ -134,6 +144,10 @@ runs:
         number=${DISPATCHED_PR:-${DISPATCHED_ISSUE:-$number}}
         # An event on a plain issue is not a review: the agent works on the default branch and decides what, if anything, to do about it.
         agent=$(jq -r 'if .issue and .issue.pull_request == null then "true" else "false" end' "$GITHUB_EVENT_PATH")
+        if [ "$TASK_RUN" = true ]; then
+          agent=true number=
+          echo "PR_NUMBER=" >> "$GITHUB_ENV"
+        fi
         # A manual dispatch carries no issue object, so its input decides: a pull request belongs in `pr`, because its runs share the session group that PR's own runs use.
         if [ -n "$DISPATCHED_ISSUE" ]; then
           has_pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/${{ github.repository }}/issues/$DISPATCHED_ISSUE" --jq 'has("pull_request")' </dev/null) \
@@ -301,6 +315,7 @@ runs:
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
+        TASK_RUN: ${{ inputs.override-instructions != '' }}
       run: |
         # The webhook that started this run also reached any review running at the time, so a consumed event needs no second pass.
         # The workflow sees pull_request_target, but the broker relays the webhook's own pull_request; identity and seeding follow the webhook.
@@ -318,7 +333,7 @@ runs:
         echo "ACTIVITY_ID=$id" >> "$GITHUB_ENV"
         # A completed check alone can precede failed PR publication. Only a saved publication checkpoint closes this head.
         published=$(cat "$CODEX_HOME/sessions/.github-published-head" 2>/dev/null || true)
-        if [ "$GITHUB_EVENT_NAME" = pull_request_target ] && [ "$(jq -r '.action // empty' "$GITHUB_EVENT_PATH")" = synchronize ] && [ -n "$published" ] && [ "$published" = "$HEAD_SHA" ]; then
+        if [ "$TASK_RUN" != true ] && [ "$GITHUB_EVENT_NAME" = pull_request_target ] && [ "$(jq -r '.action // empty' "$GITHUB_EVENT_PATH")" = synchronize ] && [ -n "$published" ] && [ "$published" = "$HEAD_SHA" ]; then
           echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::This head was already published."
         fi
         receipts=$CODEX_HOME/sessions/.github-deliveries.json
@@ -345,7 +360,7 @@ runs:
         persist-credentials: false
 
     - name: Skip pushes reviewed PRs already cover
-      if: steps.app-token.outputs.skip != 'true' && (github.event_name == 'push' && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && github.event_name == 'push' && env.SKIP != 'true')
       shell: bash
       env:
         BEFORE: ${{ github.event.before }}
@@ -424,7 +439,7 @@ runs:
         echo "CHECK_ID=$id" >> "$GITHUB_ENV"
 
     - name: Mark PR as reviewing
-      if: steps.app-token.outputs.skip != 'true' && (env.PR_NUMBER && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.PR_NUMBER && env.SKIP != 'true')
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
@@ -692,6 +707,7 @@ runs:
         SERVICE_TIER: ${{ inputs.service-tier }}
         VERDICT_RETRIES: ${{ inputs.verdict-retries }}
         EXTRA_INSTRUCTIONS: ${{ inputs.instructions }}
+        OVERRIDE_INSTRUCTIONS: ${{ inputs.override-instructions }}
       run: bash "$GITHUB_ACTION_PATH/scripts/run-review.sh"
 
     - name: Publish check run
@@ -712,14 +728,14 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/scripts/publish-commits.sh"
 
     - name: Publish PR review
-      if: steps.app-token.outputs.skip != 'true' && (env.SUPERSEDED != 'true' && env.PR_NUMBER && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SUPERSEDED != 'true' && env.PR_NUMBER && env.SKIP != 'true')
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/publish-pr.sh"
 
     - name: Finish PR reactions
-      if: steps.app-token.outputs.skip != 'true' && (env.SUPERSEDED != 'true' && env.PR_NUMBER && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SUPERSEDED != 'true' && env.PR_NUMBER && env.SKIP != 'true')
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
@@ -739,7 +755,7 @@ runs:
         printf '%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Checkpoint published review
-      if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SKIP != 'true')
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/scripts/checkpoint-review.sh"
 
@@ -880,7 +896,7 @@ runs:
     - name: Mark forked PRs ready
       # A failed publication skips the snapshot, so the pending list is kept beside the session until every draft is ready.
       # Drafts an earlier run left pending are already in a cache this run could read, whether or not it replaced it.
-      if: steps.app-token.outputs.skip != 'true' && (always())
+      if: steps.app-token.outputs.skip != 'true' && (always() && inputs.override-instructions == '')
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
@@ -927,7 +943,7 @@ runs:
         if [ -z "$left" ]; then rm -f "$CODEX_HOME/sessions/.github-pending-drafts"; else printf '%s' "$left" > "$CODEX_HOME/sessions/.github-pending-drafts"; fi
 
     - name: Merge PR
-      if: steps.app-token.outputs.skip != 'true' && (env.SUPERSEDED != 'true' && env.PR_NUMBER && env.PR_AUTHOR != env.BOT_LOGIN && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SUPERSEDED != 'true' && env.PR_NUMBER && env.PR_AUTHOR != env.BOT_LOGIN && env.SKIP != 'true')
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
