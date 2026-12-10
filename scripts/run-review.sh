@@ -111,6 +111,9 @@ if [ -n "$PR_NUMBER" ]; then
 fi
 if [ "$AGENT" = true ]; then
   # An agent turn posts no verdict, but its closing message is what the run page shows as the summary.
+  if [ "$GITHUB_EVENT_NAME" = issue_comment ] && [ -n "$ACTIVITY_ID" ]; then
+    printf '%s\n' "$ACTIVITY_ID" >> "$RUNNER_TEMP/injected-deliveries.log"
+  fi
   SCHEMA=(--output-last-message "$RUNNER_TEMP/last-message.md")
   OPEN=$(printf 'New GitHub activity on %s:\n%s\nRead the issue and its discussion with `gh issue view %s --comments`; the checkout is %s at %s. Decide what response, if any, it calls for and do it. %s' \
     "$SUBJECT" "$delivery" "$ISSUE_NUMBER" "$BASE" "$HEAD_SHA" "$INSTRUCTIONS")
