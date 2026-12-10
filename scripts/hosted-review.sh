@@ -101,15 +101,15 @@ fi
 check_started=true
 export CHECK_ID
 . "$GITHUB_ACTION_PATH/scripts/mark-review.sh"
-jq -nr --arg event "$GITHUB_EVENT_NAME" --arg delivery "$ACTIVITY_ID" --argjson writer "${ACTIVITY_WRITER:-false}" --rawfile body "$GITHUB_EVENT_PATH" \
-  '"id: \($delivery)\nevent: \($event)\ndata: \(({receivedAt: (now * 1000 | floor), event: $event, delivery: $delivery, body: $body, writer: $writer} | tojson))\n"' > "$RUNNER_TEMP/sse.jsonl"
+jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event "$GITHUB_EVENT_NAME" --arg delivery "$ACTIVITY_ID" --arg id "$ACTIVITY_ID" --argjson writer "${ACTIVITY_WRITER:-false}" --rawfile body "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/sse.jsonl"
 rm -f -- "$RUNNER_TEMP/sse-response"
 if [ -n "${EVENTS_URL:-}" ]; then
   bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" > "$RUNNER_TEMP/sse.err" 2>&1 & SSE_PID=$!
 else
   # The shared CI waiter falls back to polling after a terminal subscription failure.
-  jq -nr --arg delivery "subscription:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:unavailable" \
-    '"event: subscription_recovery\ndata: \(({event: "subscription_recovery", delivery: $delivery, writer: false, body: ({reason: "subscription_failed", status: "not_configured"} | tojson)} | tojson))\n"' >> "$RUNNER_TEMP/sse.jsonl"
+  jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event subscription_recovery --argjson writer false --arg id "" \
+    --arg delivery "subscription:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:unavailable" \
+    --arg body '{"reason":"subscription_failed","status":"not_configured"}' >> "$RUNNER_TEMP/sse.jsonl"
 fi
 step configure
 . "$GITHUB_ACTION_PATH/scripts/configure-review.sh"
