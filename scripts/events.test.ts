@@ -1100,6 +1100,25 @@ test("an issue wakes the agent without a verdict schema", () => {
   expect(out).toContain(`--output-last-message\n${join(dir, "last-message.md")}\n`);
 });
 
+test("preview deployment statuses reach the review with what they report", () => {
+  const stale = frame("deployment_status", { action: "created", deployment: { sha: "older", ref: "feature", environment: "Preview" },
+    deployment_status: { state: "success", environment_url: "https://old.example.test" } }, "stale");
+  const deployed = frame("deployment_status", { action: "created", deployment: { sha: "head", ref: "feature", environment: "Preview" },
+    deployment_status: { state: "success", environment_url: "https://preview.example.test", target_url: "" } }, "deployed");
+  const failing = frame("deployment_status", { action: "created", deployment: { sha: "head", ref: "feature", environment: "Staging" },
+    deployment_status: { state: "failure", log_url: "https://ci.example.test/deployment/1" } }, "failing");
+  const { contexts, text } = runLoggedHook(stale + deployed + failing);
+  // A deployment of another commit is not this review's result, and an empty target URL is not a link.
+  expect(contexts).toEqual([
+    { event: "deployment_status", action: "created", sender: human, deployment: { sha: "head", ref: "feature", environment: "Preview" },
+      deployment_status: { state: "success", environment_url: "https://preview.example.test", target_url: "" } },
+    { event: "deployment_status", action: "created", sender: human, deployment: { sha: "head", ref: "feature", environment: "Staging" },
+      deployment_status: { state: "failure", log_url: "https://ci.example.test/deployment/1" } },
+  ]);
+  expect(text).toContain("deployment_status/created Preview:success https://preview.example.test");
+  expect(text).toContain("deployment_status/created Staging:failure https://ci.example.test/deployment/1");
+});
+
 test("live PR label and assignee changes name what changed", () => {
   const pr = { number: 7, pull_request: { number: 7, head: { sha: "head" } } };
   const labeled = frame("pull_request", { ...pr, action: "labeled", label: { name: "triage", description: "Not needed" } }, "label");
