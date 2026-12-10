@@ -7,10 +7,11 @@ def repo_url: ("https://github.com/" + env.GITHUB_REPOSITORY) as $base
   | if . != null and (. == $base or startswith($base + "/")) then .[($base | length):] else . end;
 def prune: walk(if type == "object" then with_entries(select(.value != null)) else . end);
 # Instructions tell a side issue or pull request to name the subject it answers, so that mention is what makes it
-# relevant. A repository-wide stream would bury the review, and a bug number inside `#71` must not count as `#7`.
+# relevant. Scan whole reference-like tokens so we never restart a repository match inside a long non-matching name.
 def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as $number
-  | $number != "" and ((. // "") | any(capture("(?<![A-Za-z0-9_/])(?<repo>[A-Za-z0-9-]+/[A-Za-z0-9_.-]+)?#" + $number + "(?![A-Za-z0-9])"; "g");
-      .repo == null or (.repo | ascii_downcase) == (env.GITHUB_REPOSITORY | ascii_downcase)));
+  | ("#" + $number) as $bare | ((env.GITHUB_REPOSITORY | ascii_downcase) + $bare) as $qualified
+  | $number != "" and any((. // "" | scan("[A-Za-z0-9_.#/-]+")) | select(contains("#"));
+      (ascii_downcase | rtrimstr(".")) | . == $bare or . == $qualified);
 # The subscription reports its own end as a frame, so a failure needs no second channel here.
 ([split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty]) as $frames
 # Every webhook starts a sibling run of this workflow, and its job check runs describe the review system rather than the CI of the pull request.

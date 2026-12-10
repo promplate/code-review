@@ -1112,7 +1112,8 @@ test("human-opened issues and pull requests reach the review only by naming the 
   const self = frame("pull_request", { action: "opened", number: 7,
     pull_request: { number: 7, title: "Feedback on #7", body: "Feedback on #7.", head: { sha: "head" } } }, "self");
   const outsider = frame("issues", { action: "opened", issue: { number: 11, title: "Regarding #7", body: "Please look at #7." } }, "outsider", false);
-  const { contexts } = runLoggedHook(side + issue + other + foreign + color + self + outsider);
+  const long = frame("issues", { action: "opened", issue: { number: 14, title: "Unrelated", body: "-".repeat(65_000) + "#7" } }, "long-unrelated");
+  const { contexts } = runLoggedHook(side + issue + other + foreign + color + self + outsider + long);
   expect(contexts).toEqual([
     { event: "pull_request", action: "opened", sender: human,
       pull_request: { number: 8, title: "Retry the upload", body: "Covers #7.", head: { sha: "side" }, base: { ref: "main" }, draft: false } },
