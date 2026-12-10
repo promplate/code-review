@@ -103,7 +103,10 @@ else if(path==='users/reviewer[bot]') {
 }
 else if(args.includes('--input') && args[args.indexOf('--input')+1]==='-') {
  const body=await Bun.stdin.text();
- if(path?.includes('/check-runs/')) await Bun.write(temp+'/check.json',body);
+ if(path?.includes('/check-runs/')) {
+  await Bun.write(temp+'/check.json',body);
+  if(mode==='ambiguous-check' && JSON.parse(body).conclusion==='success') {console.error('unexpected EOF'); process.exit(1);}
+ }
 }
 `);
   executable("codex", `#!${process.execPath}
@@ -132,7 +135,8 @@ const invalid=mode==='stale-verdict'||mode==='invalid-verdict'||mode.startsWith(
 const commits=invalid
  ? [{sha:process.env.HEAD_SHA,conclusion:'failure'},{sha:'new-head',conclusion:'success'}]
  : [{sha:process.env.HEAD_SHA,conclusion:'success'}];
-const verdict={conclusion:'success',summary:'',reactions:['+1'],commits,merge:mode.startsWith('merge')?{method:'squash',subject:'Fixture',body:''}:null,annotations:[]};
+const verdict={conclusion:'success',summary:'',reactions:['+1'],commits,merge:mode.startsWith('merge')?{method:'squash',subject:'Fixture',body:''}:null,
+ annotations:mode==='ambiguous-check'?[{path:'a.ts',line:1,level:'warning',message:'Check this'}]:[]};
 await Bun.write(process.argv[process.argv.indexOf('--output-last-message')+1],JSON.stringify(verdict));
 await Bun.write(process.env.CODEX_HOME+'/auth.json',JSON.stringify({tokens:{refresh_token:'refreshed'}}));
 console.log(JSON.stringify({type:'thread.started',thread_id:'test-thread'}));
@@ -517,10 +521,13 @@ test("an invalid verdict on the current head still retries and reports the failu
   expect(existsSync(join(setup.temp, "superseded"))).toBe(false);
 });
 
-test.each(["codex-fails", "publish-fails"])("hosted %s leaves the publication checkpoint uncommitted", mode => {
+test.each(["codex-fails", "publish-fails", "ambiguous-check"])("hosted %s leaves the publication checkpoint uncommitted", mode => {
   const setup=fixture(mode), result=setup.run();
   expect(result.exitCode).not.toBe(0);
   if (mode === "codex-fails") expect(readFileSync(join(setup.state,"last-thread-id"),"utf8")).toBe("");
+  const calls = readFileSync(join(setup.temp, "calls"), "utf8");
+  expect(calls.includes("output[title]=Review failed")).toBe(mode === "codex-fails");
+  if (mode === "ambiguous-check") expect(JSON.parse(readFileSync(join(setup.temp, "check.json"), "utf8")).conclusion).toBe("success");
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"failed",published:false});
   expect(Bun.file(join(setup.state,"sessions/.github-published-head")).size).toBe(0);
 });
