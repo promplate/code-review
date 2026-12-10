@@ -10,7 +10,7 @@ inputs:
   codex-config-file:
     description: Path in this repository to a Codex config.toml, read from the default branch. `codex-config` takes precedence.
   codex-auth:
-    description: Contents of a Codex auth.json, to sign in with ChatGPT instead of an API key; name it in `codex-auth-file` instead to keep it in the repository.
+    description: Contents of a Codex auth.json with a provider API key or ChatGPT credentials. Pass this as a secret.
   codex-auth-file:
     description: Path in this repository to a Codex auth.json, read from the default branch. `codex-auth` takes precedence.
   codex-version:

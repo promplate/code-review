@@ -26,20 +26,24 @@ During a PR review, `bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list` 
    name = "Example"
    base_url = "https://api.example.com/v1"
    wire_api = "responses"
-   experimental_bearer_token = "sk-..."
+   requires_openai_auth = true
    ```
 
    ```sh
    gh secret set CODEX_CONFIG < config.toml
    ```
 
-3. To review on a ChatGPT plan instead of a provider key, log in on any machine with a browser and save the credentials:
+3. Save the provider key as the `CODEX_AUTH` secret. Its value is a one-line Codex `auth.json`: `{"OPENAI_API_KEY":"<provider key>"}`. With `requires_openai_auth = true`, Codex reads the key from that JSON and sends it to the configured `base_url`; it does not require a ChatGPT login. Do not put the key in `config.toml`. To keep the key-free config in the repository, pass its path as `with.codex-config-file` instead of supplying the `codex-config` secret.
+
+   For a ChatGPT plan, save the credentials from a machine with a browser instead:
 
    ```sh
    codex login --device-auth
    # Keep it on one line: the runner masks every line of a multi-line secret, so a lone "{" or "}" redacts every brace in the logs.
    jq -c . ~/.codex/auth.json | gh secret set CODEX_AUTH
    ```
+
+   If you call the composite action directly, you can also set `env_key` in the provider config and pass that variable from a secret on the `uses:` step. The reusable workflow does not forward caller environment variables; use `codex-auth` there.
 
 4. Add `.github/workflows/agent.yml`:
 
@@ -86,7 +90,7 @@ gh api -X POST repos/OWNER/REPO/actions/policies -H 'X-GitHub-Api-Version: 2026-
 JSON
 ```
 
-The reusable workflow owns the permission check, the shared concurrency group and the review step. Pass `authorize: false` only when every trigger is trusted, such as a private repository; without the check, an unauthorized run still takes a queue slot before it exits. `service-tier` and `session-key` reach the action through the same call. `setup` runs shell on the runner before Codex is installed, for tools the review needs; add their directories to the PATH through `$GITHUB_PATH`. `instructions` appends repository rules to the prompt, after the built-in review instructions. Codex takes its config, its ChatGPT credentials and an optional model catalog, and each is either passed as contents or named as a file in this repository: `codex-config-file`, `codex-auth-file` and `model-catalog-file`. A file is read from the default branch rather than the change under review, since these settings shape how Codex runs, and contents win when both are given. The catalog input also takes precedence over a `model_catalog_json` the config names itself.
+The reusable workflow owns the permission check, the shared concurrency group and the review step. Pass `authorize: false` only when every trigger is trusted, such as a private repository; without the check, an unauthorized run still takes a queue slot before it exits. `service-tier` and `session-key` reach the action through the same call. `setup` runs shell on the runner before Codex is installed, for tools the review needs; add their directories to the PATH through `$GITHUB_PATH`. `instructions` appends repository rules to the prompt, after the built-in review instructions. Codex takes its config, its credentials and an optional model catalog, and each is either passed as contents or named as a file in this repository: `codex-config-file`, `codex-auth-file` and `model-catalog-file`. A file is read from the default branch rather than the change under review, since these settings shape how Codex runs, and contents win when both are given. The catalog input also takes precedence over a `model_catalog_json` the config names itself.
 
 A catalog that only the change under review has, such as one a pull request introduces, warns and continues without the override, leaving any `model_catalog_json` in the supplied config intact. A path that neither the default branch nor that change has fails the run. Fetches retry recognized network errors, 5xx responses, bare 429s, and responses whose message identifies a secondary rate limit or abuse detection; primary rate limits and other failures stop immediately. Secondary limits start with a one-minute wait and back off to five minutes, within the same eight-attempt limit.
 
