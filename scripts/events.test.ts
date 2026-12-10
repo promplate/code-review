@@ -1352,7 +1352,14 @@ test("file edits and searches fold into titled blocks", () => {
   const search = { type: "web_search", query: "concurrency queue", action: { type: "search" }, results: [{ title: "Docs", url: "https://x" }] };
   expect(log(search)).toContain(`::group::\u001b[35msearch\u001b[0m concurrency queue\n[{\u001b[36m"title"\u001b[0m:\u001b[32m"Docs"\u001b[0m`);
   expect(log({ ...search, query: "", action: { type: "open_page", url: "https://docs" } })).toContain("::group::\u001b[35mopen\u001b[0m https://docs");
-  expect(log({ ...search, query: "", action: { type: "find_in_page", pattern: "queue", url: "https://docs" } })).toContain("::group::\u001b[35mfind\u001b[0m queue in https://docs");
+  const findTitle = (url: string | null | undefined, results?: object[]) =>
+    log({ type: "web_search", action: { type: "find_in_page", pattern: "queue", url }, results }).split("\n")[0];
+  const find = "::group::\u001b[35mfind\u001b[0m queue";
+  expect(findTitle("https://docs", search.results)).toBe(find + " in https://docs");
+  expect(findTitle("", search.results)).toBe(find + " in https://x");
+  expect(findTitle(undefined, [...search.results, { url: "" }, {}, { url: "https://x" }])).toBe(find + " in https://x");
+  expect(findTitle(null, [...search.results, { url: "https://other" }])).toBe(find);
+  expect(findTitle(undefined)).toBe(find);
   // The start event has nothing to fold and must not print a bare type name.
   expect(log({ type: "web_search", query: "x" }, "item.started")).toBe("");
 });
