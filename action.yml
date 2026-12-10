@@ -377,17 +377,25 @@ runs:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/job/${{ job.check_run_id }}?pr=${{ env.PR_NUMBER }}&attempt=${{ github.run_attempt }}
       run: |
-        # Reuse an unfinished check run on this head: scripts/open-pr.sh leaves a queued one whose external_id is the session key of the review that opened this PR, and abandoned jobs leave in_progress ones.
-        unfinished=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/${{ github.repository }}/commits/${{ env.HEAD_SHA }}/check-runs?check_name=code-review" \
-          --jq 'first(.check_runs[] | select(.status != "completed")) | "\(.id) \(.external_id // "") \((.details_url // "") | capture("/actions/runs/(?<run>[0-9]+)").run // "") \((.details_url // "") | capture("[?&]attempt=(?<attempt>[0-9]+)").attempt // "")"' </dev/null)
-        if [ -n "$unfinished" ]; then
-          id=${unfinished%% *}; rest=${unfinished#* }; fork_key=${rest%% *}; rest=${rest#* }; owner=${rest%% *}; owner_attempt=${rest#* }
-          # A completed owner left the check behind, and an earlier attempt of this run was interrupted before it could finish; any other live owner still has to be respected.
-          if [ -n "$owner" ] && [ "$(GH_TOKEN=${{ github.token }} bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/${{ github.repository }}/actions/runs/$owner" --jq .status </dev/null)" != completed ] \
-            && ! { [ "$owner" = "$GITHUB_RUN_ID" ] && [ -n "$owner_attempt" ] && [ "$owner_attempt" != "$GITHUB_RUN_ATTEMPT" ]; }; then
-            unfinished=
+        # Search past live owners, including earlier pages. An ownerless queued check is the handoff from open-pr.sh.
+        candidates=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/${{ github.repository }}/commits/${{ env.HEAD_SHA }}/check-runs?check_name=code-review&filter=all&per_page=100" --paginate </dev/null \
+          | jq -r '.check_runs[] | select(.status != "completed" and .app.slug == (env.BOT_LOGIN | rtrimstr("[bot]")))
+            | (.details_url // "") as $url | ($url | capture("/actions/runs/(?<run>[0-9]+)").run // "") as $owner
+            | select(if $owner == "" then .status == "queued" and $url == "" and (.external_id // "") != "" and (env.PR_NUMBER // "") != ""
+                else ($url | capture("[?&]pr=(?<pr>[0-9]*)(?:&|$)").pr // null) == (env.PR_NUMBER // "") end)
+            | "\(.id) \(.external_id // "") \($owner) \($url | capture("[?&]attempt=(?<attempt>[0-9]+)").attempt // "")"')
+        unfinished=
+        while IFS= read -r candidate; do
+          [ -n "$candidate" ] || continue
+          id=${candidate%% *}; rest=${candidate#* }; fork_key=${rest%% *}; rest=${rest#* }; owner=${rest%% *}; owner_attempt=${rest#* }
+          # An earlier attempt of this run was interrupted. For other owners, only a successful completed lookup proves abandonment.
+          if [ -n "$owner" ] && ! { [ "$owner" = "$GITHUB_RUN_ID" ] && [ -n "$owner_attempt" ] && [ "$owner_attempt" != "$GITHUB_RUN_ATTEMPT" ]; }; then
+            owner_status=$(GH_TOKEN=${{ github.token }} bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/${{ github.repository }}/actions/runs/$owner" --jq .status </dev/null) || continue
+            [ "$owner_status" = completed ] || continue
           fi
-        fi
+          unfinished=$candidate
+          break
+        done <<< "$candidates"
         if [ -n "$unfinished" ]; then
           echo "fork-key=$fork_key" >> "$GITHUB_OUTPUT"
           bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/${{ github.repository }}/check-runs/$id -X PATCH -f status=in_progress -f details_url=$DETAILS_URL \

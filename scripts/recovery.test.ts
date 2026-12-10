@@ -839,9 +839,9 @@ test.each([true, false])("a lost create reply is reconciled when the check listi
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *'filter=all'*' --paginate'*)
+    if [ ! -f "$RUNNER_TEMP/creates" ]; then echo '{"check_runs":[]}'; exit 0; fi
     printf '%s\\n' '{"check_runs":[{"id":40,"status":"completed","details_url":"details"},{"id":41,"status":"in_progress","details_url":"other"}]}'
     ${listed ? `printf '%s\\n' '{"check_runs":[{"id":42,"status":"in_progress","details_url":"details"}]}'` : `echo 'HTTP 403' >&2; exit 1`} ;;
-  *'/commits/'*'check-runs'*) printf '%s\\n' '{"check_runs":[]}' | jq -r "$4" ;;
   *'/check-runs -f name=code-review'*) echo create >> "$RUNNER_TEMP/creates"; printf 'Post "https://api.github.com/repos/owner/repo/check-runs": EOF\\n' >&2; exit 1 ;;
   *) exit 1 ;;
 esac
