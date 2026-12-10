@@ -1187,7 +1187,9 @@ test("an unusable verdict is diagnosed by the requirement it broke", () => {
   };
   expect(problem("unfinished response")).toBe("the JSON did not parse");
   expect(problem(" \n")).toBe("the JSON did not parse");
-  expect(problem({ summary: "Looks fine.", commits: [{ sha: "head", conclusion: "success" }] })).toBe("");
+  const usable = { summary: "Looks fine.", commits: [{ sha: "head", conclusion: "success" }] };
+  expect(problem(usable)).toBe("");
+  expect(problem((JSON.stringify(usable) + "\n").repeat(2))).toBe("the JSON did not parse");
   expect(problem({ summary: "Looks fine.", commits: [{ sha: "other", conclusion: "success" }] })).toContain("it named no commits entry for head");
   expect(problem({ commits: [] })).toContain("it named no commits entry for head");
   expect(problem({ summary: "Looks fine.", commits: ["head"] })).toContain("it did not fill the review object");
