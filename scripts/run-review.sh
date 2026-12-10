@@ -69,7 +69,11 @@ case "$SERVICE_TIER" in
 esac
 # The event is delivered in the shape the hooks inject into a running review, so both paths read the same context.
 # It goes into the prompt, which is why the hook skips this delivery instead of repeating it.
-delivery=$(jq -c --arg event "$GITHUB_EVENT_NAME" '{event: $event, action: .action, sender: {login: .sender.login, type: .sender.type}, issue: (if .issue then .issue | {number, html_url} else null end), comment: (if .comment then .comment | {id, body, html_url} else null end)} | walk(if type == "object" then with_entries(select(.value != null)) else . end)' "$GITHUB_EVENT_PATH")
+delivery=$(jq -c --arg event "$GITHUB_EVENT_NAME" '
+  {event: $event, action, sender: (.sender | {login, type}), issue: (if .issue then .issue | {number, html_url} else null end), comment: (if .comment then .comment | {id, body, html_url} else null end)}
+  + (if (.action | IN("labeled", "unlabeled")) then {label: (.label | {name})} else {} end)
+  + (if (.action | IN("assigned", "unassigned")) then {assignee: (.assignee | {login})} else {} end)
+  | walk(if type == "object" then with_entries(select(.value != null)) else . end)' "$GITHUB_EVENT_PATH")
 # An agent turn ends in the actions it took, so it writes no verdict object to parse.
 SCHEMA=(--output-schema "$GITHUB_ACTION_PATH/review-schema.json" --output-last-message "$RUNNER_TEMP/review.json")
 DIFF_READ="Run \`git diff $RANGE\` and inspect the changed files."
