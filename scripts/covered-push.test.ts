@@ -224,7 +224,7 @@ test.each(["", "stale marker"])("a newer approval without valid publisher eviden
   expect(setup.run().exitCode).toBe(1);
 });
 
-test("the publisher attests to its checkout even for a bodyless approval, and does not duplicate an attested approval", () => {
+test("the publisher attests to its checkout when it first submits a bodyless approval", () => {
   const setup = fixture();
   const gh = join(setup.dir, "bin", "gh");
   writeFileSync(gh, `#!/bin/bash
@@ -243,7 +243,7 @@ esac
     env: { ...setup.env, PR_NUMBER: "7", PR_AUTHOR: "contributor", REVIEW_HOSTED: "false", GITHUB_SERVER_URL: "https://github.com" },
     timeout: 3000,
   });
-  setup.write("pr-reviews", [review("APPROVED", setup.head, "reviewer[bot]", "")]);
+  setup.write("pr-reviews", []);
   const posted = join(setup.dir, "submitted-review.json");
   const first = publish();
   expect(first.stderr.toString()).toBe("");

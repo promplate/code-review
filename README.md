@@ -145,6 +145,8 @@ Each run reads current state from GitHub. A disconnect (including a clean EOF) o
 
 A head pushed after Codex exits is handled by a subsequent workflow run. When the head moves during a review, the run still publishes checks for the commits it judged; only the PR review, reactions and publication checkpoint wait for that successor. Publication checks the current PR head and warns when the verdict omits it. Pushes that start no workflow still need an external wake-up trigger to guarantee a follow-up review.
 
+An unchanged PR review, including an empty approval, is not submitted again just because the head changed. The new head still gets its checks. An older approval stays on the commit it reviewed, and an approval GitHub has dismissed does not suppress a new one.
+
 Add `repository_dispatch: { types: [code-review] }` to also let the broker start a review when a base push leaves an approved PR conflicting. The dispatch identifies the PR in `client_payload.pr`.
 
 Add `workflow_dispatch` to start a run by hand, and give it `pr` and `issue` inputs to name the target; with neither, it reviews the ref it was dispatched on. A pull request belongs in `pr`, because sessions are grouped by the number they act on: an `issue` input rejects a number the API reports as a pull request rather than running in that PR's group.

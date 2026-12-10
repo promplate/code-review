@@ -673,6 +673,8 @@ esac`);
 test("success reviews keep useful text and omit empty comments", () => {
   const text = "Disabling built-in filtering also disables DOM sorting for custom items.";
   const marker = "<!-- code-review:reviewed-head=head -->";
+  const approved = (commit_id: string, body: string, state = "APPROVED") => ({ user: { login: "reviewer[bot]" }, state, commit_id, body });
+  const oldMarker = "<!-- code-review:reviewed-head=old -->";
   const earlier = [{ user: { login: "reviewer[bot]" }, state: "COMMENTED", body: text }];
   for (const [author, reviews, summary, expected] of [
     ["writer", [], text, { event: "APPROVE", body: `${text}\n\n${marker}` }],
@@ -682,7 +684,14 @@ test("success reviews keep useful text and omit empty comments", () => {
     ["reviewer[bot]", earlier, text, null],
     ["reviewer[bot]", [], "", null],
     ["reviewer[bot]", earlier, " \n", null],
-    ["writer", [{ user: { login: "reviewer[bot]" }, state: "APPROVED", commit_id: "head", body: marker }], "", null],
+    ["writer", [approved("head", marker)], "", null],
+    ["writer", [approved("old", oldMarker)], " \n", null],
+    ["writer", [approved("old", "")], "", null],
+    ["writer", [approved("head", oldMarker)], "", null], // GitHub once attached a review to the wrong commit.
+    ["writer", [approved("old", `${text}\n\n${oldMarker}`), ...earlier], text, null],
+    ["writer", [approved("old", oldMarker)], text, { event: "APPROVE", body: `${text}\n\n${marker}` }],
+    ["writer", [approved("older", ""), approved("old", oldMarker, "DISMISSED")], "", { event: "APPROVE", body: marker }],
+    ["writer", [approved("old", oldMarker, "CHANGES_REQUESTED")], "", { event: "APPROVE", body: marker }],
   ] as const) {
     const setup = fixture();
     // A busy PR can place the bot's latest review on the next page.
@@ -692,7 +701,7 @@ test("success reviews keep useful text and omit empty comments", () => {
 case "$*" in
   *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
-  *'/reviews?'*'--paginate'*) printf '%s\\n' '${JSON.stringify([...firstPage, ...reviews])}' ;;
+  *'/reviews?'*'--paginate'*) printf '%s\\n' '${JSON.stringify(firstPage)}' '${JSON.stringify(reviews)}' ;;
   *'/reviews?'*) printf '%s\\n' '${JSON.stringify(firstPage)}' ;;
   *'/files?'*) printf '[]\\n' ;;
   *'/reviews --input'*) while [ $# -gt 1 ]; do shift; done; cp "$1" "$RUNNER_TEMP/posted.json" ;;
@@ -703,8 +712,9 @@ esac
     expect(run("Publish PR review", setup, { PR_AUTHOR: author }).exitCode).toBe(0);
     const posted = existsSync(join(setup.dir, "posted.json")) ? JSON.parse(readFileSync(join(setup.dir, "posted.json"), "utf8")) : null;
     expect(posted).toEqual(expected && { ...expected, commit_id: "head" });
+    expect(readFileSync(join(setup.dir, "published-head"), "utf8")).toBe("head\n");
   }
-});
+}, 20_000);
 
 test("a failure review does not reopen a thread an unresolved review already covers", () => {
   for (const row of [
@@ -715,18 +725,24 @@ test("a failure review does not reopen a thread an unresolved review already cov
     [false, 12, "another-reviewer", "CHANGES_REQUESTED", true, 1],
     // A standing approval says nothing about the open finding, so the change request is restated.
     [false, 12, "reviewer", "APPROVED", true, 0],
-    // A second run of the same head with nothing new to say keeps the standing change request as it is.
-    [false, 12, "reviewer", "CHANGES_REQUESTED", false, 0, "Boom", "head"],
-    [false, 12, "reviewer", "CHANGES_REQUESTED", false, 0, "Boom", "head", "before-ci"],
-    [false, 12, "reviewer", "CHANGES_REQUESTED", true, 0, "Boom", "before-ci", "before-ci"],
+    // With no new thread, only changed review text warrants another change request.
+    [false, 12, "reviewer", "CHANGES_REQUESTED", false, 0, "Boom", "head", "head", "Boom"],
+    [false, 12, "reviewer", "CHANGES_REQUESTED", false, 0, "Boom", "head", "before-ci", "Boom"],
+    [false, 12, "reviewer", "CHANGES_REQUESTED", false, 0, "Boom", "before-ci", "before-ci", "Boom"],
+    [false, 12, "reviewer", "CHANGES_REQUESTED", true, 0, "Boom", "before-ci", "before-ci", "Different blocker summary"],
+    [true, 12, "reviewer", "CHANGES_REQUESTED", true, 1, "Boom", "before-ci", "before-ci", "Boom"],
+    // Out-of-diff findings live in the body. A new SHA alone does not change them, but a new line does.
+    [true, 12, "reviewer", "CHANGES_REQUESTED", false, 0, "", "old", "old", "Boom\nhttps://github.com/owner/repo/blob/old/a.py#L20", 20],
+    [true, 12, "reviewer", "CHANGES_REQUESTED", true, 0, "", "old", "old", "Boom\nhttps://github.com/owner/repo/blob/old/a.py#L20", 21],
   ] as const) {
-    const [resolved, line, login, last, posted, comments, summary = "", commit = "", original = "head"] = row;
+    const [resolved, line, login, last, posted, comments, summary = "", commit = "", original = "head", previousSummary = "", findingLine = 12] = row;
+    const previousBody = [previousSummary, commit && `<!-- code-review:reviewed-head=${commit} -->`].filter(Boolean).join("\n\n");
     const setup = fixture();
     executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
-  *'/reviews?'*) printf '%s\\n' '${JSON.stringify([{ user: { login: "reviewer[bot]" }, state: last, body: commit ? `<!-- code-review:reviewed-head=${commit} -->` : "", commit_id: commit }])}' ;;
+  *'/reviews?'*) printf '%s\\n' '${JSON.stringify([{ user: { login: "reviewer[bot]" }, state: last, body: previousBody, commit_id: commit }])}' ;;
   *'/files?'*) printf '%s\\n' '{"a.py":[[10,14]]}' ;;
   *'api graphql'*) printf '%s\\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"isResolved":${resolved},"path":"a.py","line":${line},"comments":{"nodes":[{"author":{"login":"${login}"},"body":"Boom"}]}}]}}}}}' ;;
   *'/reviews --input'*) while [ $# -gt 1 ]; do shift; done; cp "$1" "$RUNNER_TEMP/posted.json" ;;
@@ -735,17 +751,20 @@ esac
 `);
     const commits = [{ sha: "head", conclusion: "failure" }];
     if (original !== "head") commits.unshift({ sha: original, conclusion: "success" });
-    writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "failure", summary, annotations: [{ path: "a.py", line: 12, level: "failure", message: "Boom" }], commits }));
+    writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "failure", summary, annotations: [{ path: "a.py", line: findingLine, level: "failure", message: "Boom" }], commits }));
     expect(run("Publish PR review", setup, { HEAD_SHA: original, GITHUB_EVENT_NAME: "pull_request_target" }).exitCode).toBe(0);
     const published = join(setup.dir, "posted.json");
     expect(existsSync(published)).toBe(posted);
     if (posted) {
       const review = JSON.parse(readFileSync(published, "utf8"));
       expect(review.comments).toHaveLength(comments);
-      if (!comments) expect(review).toEqual({ event: "REQUEST_CHANGES", body: "Boom\n\n<!-- code-review:reviewed-head=head -->", comments: [], commit_id: "head" });
+      if (!comments) {
+        const body = findingLine === 12 ? "Boom" : `\n\nBoom\nhttps://github.com/owner/repo/blob/head/a.py#L${findingLine}`;
+        expect(review).toEqual({ event: "REQUEST_CHANGES", body: `${body}\n\n<!-- code-review:reviewed-head=head -->`, comments: [], commit_id: "head" });
+      }
     }
   }
-});
+}, 20_000);
 
 test.each([["", true], ["7", true], ["07", true], ["0", false], ["0.5", false], ["7days", false]] as const)("debug retention %j controls whether the log is archived", (days, saved) => {
   const setup = fixture();
