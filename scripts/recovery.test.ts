@@ -606,6 +606,26 @@ test("hook receipts survive publication and restore from the cached JSON format"
   expect(hook().stdout.toString()).toBe("");
 });
 
+test("consumed issue comments do not restart the agent after the default branch moves", () => {
+  const setup = fixture();
+  const env = { AGENT: "true", PR_NUMBER: "", ISSUE_NUMBER: "7" };
+  const receipts = join(setup.dir, "sessions/.github-deliveries.json"), path = join(setup.dir, "event.json");
+  const event = { ...comment, issue: { number: 7 } };
+  executable(setup.dir, "gh", "#!/bin/sh\necho write\n");
+  writeFileSync(path, JSON.stringify(event));
+  writeFileSync(receipts, JSON.stringify([delivery]));
+  expect(gate(setup, env)).not.toContain("SKIP=true");
+  writeFileSync(join(setup.dir, "sessions/.github-published-head"), "old\n");
+  expect(gate(setup, { ...env, HEAD_SHA: "new" })).toContain("SKIP=true");
+  writeFileSync(path, JSON.stringify({ ...event, comment: { id: 2 } }));
+  expect(gate(setup, env)).not.toContain("SKIP=true");
+
+  writeFileSync(path, JSON.stringify({ ...event, action: "edited", comment: { id: 1, updated_at: "2026-12-10T00:00:00Z" } }));
+  const edited = gate(setup, env).match(/ACTIVITY_ID=(.+)/)![1];
+  writeFileSync(receipts, JSON.stringify([edited]));
+  expect(gate(setup, env)).not.toContain("SKIP=true");
+});
+
 for (const failed of ["Publish check run", "Publish other commit verdicts", "Publish PR review", ""]) {
   test(`publication ${failed ? `failure in ${failed} stays replayable` : "success checkpoints consumed activity"}`, () => {
     const setup = fixture();
