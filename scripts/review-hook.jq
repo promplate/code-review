@@ -80,10 +80,9 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
             log_url: ($body.deployment_status.log_url | repo_url), target_url: ($body.deployment_status.target_url | repo_url)}} else {} end)
       + (if $frame.event == "pull_request" then {pull_request: {number: $body.pull_request.number, head: {sha: $body.pull_request.head.sha},
           base: ($body.pull_request.base | if .ref == null then null else {ref} end), draft: $body.pull_request.draft,
-          # An edited title or description is the change itself; an opened one is new to the review and its text is
-          # the mention that linked it. Other pull request events do not need the PR text again.
-          title: (if ($body.action | IN("opened", "edited")) then ($body.pull_request.title | clip(200)) else null end),
-          body: (if ($body.action | IN("opened", "edited")) then ($body.pull_request.body // "" | clip(2000)) else null end),
+          # An opened PR is linked by its text. On an edit, unchanged fields may belong to someone else.
+          title: (if $body.action == "opened" or ($body.action == "edited" and $body.changes.title != null) then ($body.pull_request.title | clip(200)) else null end),
+          body: (if $body.action == "opened" or ($body.action == "edited" and $body.changes.body != null) then ($body.pull_request.body // "" | clip(2000)) else null end),
           merged: (if $body.action == "closed" then $body.pull_request.merged else null end)},
           # What an edit changed: a new base means a different diff, which the new title and body alone cannot say.
           # Previous title/body text may belong to someone other than the editor, even when the editor has write access.
