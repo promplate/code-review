@@ -29,10 +29,13 @@ if [ -n "$MERGE_ERROR" ]; then printf '%s\\n' "$MERGE_ERROR" >&2; exit 1; fi
   }
 }
 
-test("explains why a published review could not merge a workflow change", () => {
-  const result = run(denied);
+test.each([
+  denied,
+  "GraphQL: refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission (mergePullRequest)",
+])("explains a workflow permission denial after publication: %s", error => {
+  const result = run(error);
   expect(result.code).toBe(1);
-  expect(result.err).toContain(denied);
+  expect(result.err).toContain(error);
   expect(result.out).toContain("::error title=Automatic merge blocked::Review published, but PR #2245 was not merged");
   expect(result.summary).toContain("GitHub App lacks Workflows write permission");
   expect(result.summary).toContain("Ask a maintainer");

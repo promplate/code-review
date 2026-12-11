@@ -14,17 +14,16 @@ read -r state head < <(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos
 [ "$head" = "$target" ] || { echo "::notice::Not merging: the branch moved past $target to $head."; exit 0; }
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
-if bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh pr merge "$PR_NUMBER" --$(jq -r .method <<< "$merge") --subject "$(jq -r .subject <<< "$merge")" --body "$(jq -r .body <<< "$merge")" --match-head-commit "$target" </dev/null 2> "$log"; then
-  cat "$log" >&2
-else
-  status=$?
-  cat "$log" >&2
-  if grep -Eq '^GraphQL: refusing to allow a GitHub App to create or update workflow .+ without workflows permission [(]mergePullRequest[)]$' "$log"; then
-    message="Review published, but PR #$PR_NUMBER was not merged: the GitHub App lacks Workflows write permission. Ask a maintainer with permission to merge the reviewed commit."
-    printf '::error title=Automatic merge blocked::%s\n' "$message"
-    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-      printf '**Automatic merge blocked:** %s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
-    fi
+# Keep stdout on fd 3 so tee forwards each retry's stderr even if the job is cancelled during backoff.
+{
+  bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh pr merge "$PR_NUMBER" --$(jq -r .method <<< "$merge") --subject "$(jq -r .subject <<< "$merge")" --body "$(jq -r .body <<< "$merge")" --match-head-commit "$target" </dev/null 2>&1 >&3 | tee "$log" >&2
+} 3>&1 && exit 0
+status=${PIPESTATUS[0]}
+if [ "$status" -ne 0 ] && grep -Eq '^GraphQL: refusing to allow a GitHub App to create or update workflow( .+)? without (workflows|`workflows`) permission [(]mergePullRequest[)]$' "$log"; then
+  message="Review published, but PR #$PR_NUMBER was not merged: the GitHub App lacks Workflows write permission. Ask a maintainer with permission to merge the reviewed commit."
+  printf '::error title=Automatic merge blocked::%s\n' "$message"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf '**Automatic merge blocked:** %s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
   fi
-  exit "$status"
 fi
+exit "$status"
