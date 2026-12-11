@@ -469,20 +469,30 @@ test("activity links drop this repository's prefix and keep external ones", () =
 });
 
 test("an edited pull request title and body reach the review", () => {
-  const { output } = runHook(frame("pull_request", { action: "edited", pull_request: { number: 7, title: "New title", body: "New description", head: { sha: "head" } } }, "edit"));
+  const { output } = runHook(frame("pull_request", { action: "edited", pull_request: { number: 7, title: "New title", body: "New description", head: { sha: "head" } },
+    changes: { title: { from: "Old title" }, body: { from: "Old body" } } }, "edit"));
   expect(output).toContain('\\"title\\":\\"New title\\"');
   expect(output).toContain('\\"body\\":\\"New description\\"');
 });
 
 test.each([null, ""])("clearing a PR description preserves an explicit empty body (%j)", (body) => {
-  const { output } = runHook(frame("pull_request", { action: "edited", pull_request: { number: 7, title: "Unchanged title", body, head: { sha: "head" } } }, "clear-description"));
+  const { output } = runHook(frame("pull_request", { action: "edited", pull_request: { number: 7, title: "Unchanged title", body, head: { sha: "head" } },
+    changes: { body: { from: "Old description" } } }, "clear-description"));
   const activity = JSON.parse(JSON.parse(output).reason.split("\n")[1]);
   expect(activity.pull_request.body).toBe("");
+  expect(activity.pull_request).not.toHaveProperty("title");
+});
+
+test("a title edit delivers only the title under the editor’s name", () => {
+  const pull_request = { number: 7, title: "Updated title", body: "Contributor’s description", head: { sha: "head" } };
+  const { contexts } = runLoggedHook(frame("pull_request", { action: "edited", pull_request, changes: { title: { from: "Old title" } } }));
+  expect(contexts[0].pull_request).toEqual({ number: 7, title: "Updated title", head: { sha: "head" } });
 });
 
 test("a truncated edit says so instead of hiding the change", () => {
   const body = "x".repeat(2000) + "TAIL";
-  const { output } = runHook(frame("pull_request", { action: "edited", pull_request: { number: 7, title: "t".repeat(201), body, head: { sha: "head" } } }, "long-edit"));
+  const { output } = runHook(frame("pull_request", { action: "edited", pull_request: { number: 7, title: "t".repeat(201), body, head: { sha: "head" } },
+    changes: { title: { from: "Short title" }, body: { from: "Short body" } } }, "long-edit"));
   expect(output).toContain("truncated at 2000 of 2004 characters");
   expect(output).not.toContain("TAIL");
   expect(output).toContain("truncated at 200 of 201 characters");
