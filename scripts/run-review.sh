@@ -314,8 +314,8 @@ fi
     end) as $head
   | ("\($head) · \($input | h) input, \(if $input > 0 then $cached * 1000 / $input | round / 10 else 0 end)% cached · \($output | h) output, \(if $output > 0 then $reasoning * 1000 / $output | round / 10 else 0 end)% reasoning",
      ($turns | map({input_tokens, cache_read_tokens: .cached_input_tokens, output_tokens}) | tojson),
-     ({inputTokens:$input, cachedInputTokens:$cached, outputTokens:$output, reasoningOutputTokens:$reasoning}
-       + (if $stats then ($stats | {calls,start,end,window,compactions}) else {turns:($turns|length)} end)
+     ({inputTokens: $input, cachedInputTokens: $cached, outputTokens: $output, reasoningOutputTokens: $reasoning}
+       + (if $stats then ($stats | {calls, start, "end", window, compactions}) else {turns: ($turns | length)} end)
        | if all(.[]; . == null or type == "number") then tojson else "" end))' < "$RUNNER_TEMP/codex.jsonl")
 # Price each response separately so an agent loop's total cannot trigger a larger context-size tier.
 # The provider is whatever the config points at, and a model the table does not know has no price at all.
