@@ -994,7 +994,7 @@ process.exit(28);
     expect(args).not.toContain("--max-time");
     // A stream that stops sending pings is dead even if its socket stays open.
     expect(args).toContain("--speed-time");
-    expect(args).toContain("https://example.test/events?token=fixture&pr=7&sha=head&run=12");
+    expect(args).toContain("https://example.test/events?token=fixture&pr=7&sha=head&run=12&review_replay=1");
   }
 });
 

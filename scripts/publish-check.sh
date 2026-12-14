@@ -59,6 +59,7 @@ output: {
   summary: (if $here then ($review | summary_line($commit.conclusion)) else commit_summary($commit.conclusion) end),
   annotations: (if $here then [$review.annotations[:50][] | {path, start_line: .line, end_line: .line, annotation_level: .level, message}] else [] end)
 }}')
+bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
 # Repeating a verdict PATCH appends any annotations it carries.
 retry=(bash "$GITHUB_ACTION_PATH/scripts/retry.sh")
 if jq -e '.output.annotations == []' <<< "$payload" > /dev/null; then retry+=(--idempotent); fi
