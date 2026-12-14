@@ -51,7 +51,18 @@ test.each([handshake(1) + frame(3), handshake(0), "HTTP/2 200\ncontent-type: tex
   expect(existsSync(gap)).toBe(true);
 });
 
-test("Stop injects recovered webhooks but never a replay timeout message", () => {
+test("a new baseline cannot cover the outage before replay was available", () => {
+  const { dir, env } = fixture(), reconnect = join(dir, "reconnect");
+  const recovery = 'event: subscription_recovery\ndata: {"event":"subscription_recovery","delivery":"restored","writer":false,"body":"{}"}\n\n';
+  writeFileSync(reconnect, recovery);
+  const result = Bun.spawnSync(["bash", join(scripts, "sse-frames.sh"), join(dir, "response"), reconnect], {
+    stdin: Buffer.from(handshake(7) + ready(7) + frame(8)), env, timeout: 3000,
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toBe(recovery + frame(8));
+});
+
+test.each([false, true])("Stop injects recovered webhooks but never a replay timeout message (rewriting cursor: %j)", rewriting => {
   const { dir, env } = fixture();
   const position = join(dir, "sse-replay.cursor"), caughtUp = join(dir, "sse-replay.ready");
   writeFileSync(position, cursor(1) + "\n");
@@ -60,9 +71,11 @@ test("Stop injects recovered webhooks but never a replay timeout message", () =>
   writeFileSync(caughtUp, cursor(1) + "\n");
   expect(JSON.parse(hook().stdout.toString()).reason).toContain("ci-1");
   rmSync(caughtUp);
+  if (rewriting) writeFileSync(position, "");
   const incomplete = hook();
   expect(incomplete.exitCode).toBe(0);
   expect(incomplete.stdout.toString()).toBe("");
+  writeFileSync(position, cursor(2) + "\n");
   writeFileSync(caughtUp, cursor(2) + "\n");
   const finalize = Bun.spawnSync(["bash", join(scripts, "replay-guard.sh")], { env });
   expect(finalize.exitCode).toBe(1);

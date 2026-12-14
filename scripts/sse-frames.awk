@@ -42,7 +42,9 @@ function advance(s,   i, digit) {
         prefix = baseline; sub(/[0-9]+$/, "", prefix)
         seq = substr(baseline, length(prefix) + 1)
         save(cursor_file, cursor)
-      } else if (reconnect_file != "") {
+      }
+      # A first baseline on reconnect cannot replay the preceding outage.
+      if (requested == "" && reconnect_file != "") {
         while ((getline line < reconnect_file) > 0) print line
         close(reconnect_file)
         fflush()
