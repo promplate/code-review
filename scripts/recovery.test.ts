@@ -1054,6 +1054,26 @@ esac
   }
 });
 
+test("a reconnect during the check lookup blocks a CI autofix verdict", () => {
+  const setup = fixture();
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ commits: [{ sha: "child", conclusion: "success" }] }));
+  writeFileSync(join(setup.dir, "sse-replay.cursor"), "r1:abc:1\n");
+  for (const name of ["ready", "scanned"]) writeFileSync(join(setup.dir, `sse-replay.${name}`), "r1:abc:1 1\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'check-runs?check_name=code-review'*)
+    echo 'r1:abc:1 2' > "$RUNNER_TEMP/sse-replay.ready"
+    echo '{"check_runs":[]}' ;;
+  *'/check-runs --input'*) cat > "$RUNNER_TEMP/create.json" ;;
+  *) exit 1 ;;
+esac
+`);
+  const result = run("Publish other commit verdicts", setup, { SUPERSEDED: "false" });
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toContain("quiet Stop scan");
+  expect(existsSync(join(setup.dir, "create.json"))).toBe(false);
+});
+
 test("a CI autofix past the reviewed head keeps that head's check annotation-free", () => {
   const setup = fixture();
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'tree\\n'\n");
