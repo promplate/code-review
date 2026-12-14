@@ -1049,13 +1049,21 @@ const expandStep = (entry: any) => {
 const step = (name: string) => expandStep((Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")) as any).runs.steps.find((s: any) => s.name === name));
 
 test.each([
-  ["do_read_limit", "HTTP 500, Cloudflare Durable Objects daily row read limit exceeded"],
-  ["channel_unavailable", "HTTP 500, broker Durable Object request failed"],
-  ["do_read_limit ::error::secret", "HTTP 500"],
-])("SSE cleanup reports only recognized broker errors (%s)", async (code, reason) => {
+  [500, "do_read_limit", "HTTP 500, Cloudflare Durable Objects daily row read limit exceeded"],
+  [500, "channel_unavailable", "HTTP 500, broker event channel unavailable"],
+  [500, "storage_readonly", "HTTP 500, broker event storage is read-only"],
+  [500, "storage_full", "HTTP 500, broker event storage is full"],
+  [500, "storage_io_error", "HTTP 500, broker event storage I/O failed"],
+  [500, "storage_unavailable", "HTTP 500, broker event storage unavailable"],
+  [503, "storage_busy", "HTTP 503, broker timed out waiting for a storage lock"],
+  [503, "broker_draining", "HTTP 503, broker is draining connections"],
+  [500, "do_read_limit ::error::secret", "HTTP 500"],
+  [503, "storage_busy ::error::secret", "HTTP 503"],
+  [503, "do_read_limit", "HTTP 503"],
+])("SSE cleanup reports only recognized broker errors (%d %s)", async (status, code, reason) => {
   const { dir, env } = fixture();
   executable(dir, "sleep", '#!/bin/sh\nkill -TERM "$PPID"\n');
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("secret", { status: 500, headers: { "X-Review-Error": code } }) });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("secret", { status, headers: { "X-Review-Error": code } }) });
   try {
     const child = Bun.spawn(["bash", join(scripts, "subscribe.sh")], { env: { ...env, EVENTS_URL: `${server.url}?sig=secret` }, timeout: 3000 });
     expect(await child.exited).toBe(143);

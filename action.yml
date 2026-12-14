@@ -1032,7 +1032,13 @@ runs:
             /^curl: \([0-9]+\) / { reason = "curl " substr($2, 2, length($2) - 2) }
             /^Expected HTTP 200 text\/event-stream, received / {
               if ($6 == 500 && $7 == "do_read_limit") reason = "HTTP 500, Cloudflare Durable Objects daily row read limit exceeded"
-              else if ($6 == 500 && $7 == "channel_unavailable") reason = "HTTP 500, broker Durable Object request failed"
+              else if ($6 == 500 && $7 == "channel_unavailable") reason = "HTTP 500, broker event channel unavailable"
+              else if ($6 == 500 && $7 == "storage_readonly") reason = "HTTP 500, broker event storage is read-only"
+              else if ($6 == 500 && $7 == "storage_full") reason = "HTTP 500, broker event storage is full"
+              else if ($6 == 500 && $7 == "storage_io_error") reason = "HTTP 500, broker event storage I/O failed"
+              else if ($6 == 500 && $7 == "storage_unavailable") reason = "HTTP 500, broker event storage unavailable"
+              else if ($6 == 503 && $7 == "storage_busy") reason = "HTTP 503, broker timed out waiting for a storage lock"
+              else if ($6 == 503 && $7 == "broker_draining") reason = "HTTP 503, broker is draining connections"
               else if ($6 ~ /^[0-9][0-9][0-9]$/) reason = $6 == 200 ? "unexpected content type" : "HTTP " $6
               else if (!reason) reason = "no response"
             }
