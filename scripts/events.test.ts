@@ -775,6 +775,14 @@ test("HTTP framing skips informational headers before accepting an HTTP/2 event 
   expect(readFileSync(response, "utf8")).toBe("200 text/event-stream\n");
 });
 
+test("HTTP framing accepts a broker error without whitespace after the colon", () => {
+  const { dir, env } = fixture(), response = join(dir, "response");
+  const headers = "HTTP/1.1 500 Internal Server Error\r\nx-review-error:do_read_limit\r\n\r\n";
+  const result = Bun.spawnSync(["bash", join(scripts, "sse-frames.sh"), response], { env, stdin: Buffer.from(headers) });
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(response, "utf8")).toBe("500 do_read_limit\n");
+});
+
 test("the subscription survives 360 HTTP failures and stops all its own children", async () => {
   const { dir, env } = fixture();
   executable(dir, "sleep", "#!/usr/bin/env bash\nexit 0\n");

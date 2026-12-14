@@ -28,7 +28,10 @@ function advance(s,   i, digit) {
   if (response_file != "" && !headers_done) {
     if ($1 ~ /^HTTP\//) { status = $2; media = ""; baseline = ""; broker_error = "" }
     # curl -f discards error bodies. Only accept public diagnostic codes on a failed response.
-    if (tolower($1) == "x-review-error:" && NF == 2 && ($2 == "do_read_limit" || $2 == "channel_unavailable")) broker_error = $2
+    if (tolower($0) ~ /^x-review-error:/) {
+      code = $0; sub(/^[^:]*:[ \t]*/, "", code); sub(/[ \t]*$/, "", code)
+      if (code == "do_read_limit" || code == "channel_unavailable") broker_error = code
+    }
     if (tolower($0) ~ /^content-type:/) { media = tolower($0); sub(/^[^:]*:[ \t]*/, "", media); sub(/[ \t]*;.*/, "", media); sub(/[ \t]*$/, "", media) }
     if (tolower($0) ~ /^x-review-replay-cursor:/) { baseline = $0; sub(/^[^:]*:[ \t]*/, "", baseline); sub(/[ \t]*$/, "", baseline) }
     if ($0 == "") {
