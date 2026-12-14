@@ -8,8 +8,14 @@ if [ "${1:-}" = --prepare ]; then
   # Snapshot before reading GitHub state. Taking a new snapshot after a failed GET would skip events in the outage.
   rm -f -- "$initial"
   [ -n "${EVENTS_URL:-}" ] || exit 0
-  response=$(curl --head -fs --max-time 3 --retry 1 --retry-max-time 4 -o /dev/null -w '%{http_code} %header{x-review-replay-cursor}' "$EVENTS_URL") || exit 0
-  if [[ $response =~ ^200\ (r1:[0-9a-f-]+:(0|[1-9][0-9]*))$ ]]; then printf '%s\n' "${BASH_REMATCH[1]}" > "$initial"; fi
+  # curl before 7.84 lacks %header. Only the final response can supply the cursor.
+  cursor=$(curl --head -fs --max-time 3 --retry 1 --retry-max-time 4 --suppress-connect-headers "$EVENTS_URL" | awk '
+    /^HTTP\// { status = $2; baseline = ""; next }
+    /^[ \t]/ { baseline = "" }
+    tolower($0) ~ /^x-review-replay-cursor:/ { baseline = $0; sub(/^[^:]*:[ \t]*/, "", baseline); sub(/[ \t\r]*$/, "", baseline) }
+    END { if (status == 200 && baseline ~ /^r1:[0-9a-f-]+:(0|[1-9][0-9]*)$/) print baseline }
+  ') || exit 0
+  if [ -n "$cursor" ]; then printf '%s\n' "$cursor" > "$initial"; fi
   exit 0
 fi
 rm -f -- "$cursor_file" "$ready_file" "$gap_file" "$RUNNER_TEMP/sse-replay.scanned"

@@ -67,7 +67,12 @@ const stopInput = Buffer.from('{"hook_event_name":"Stop"}');
 test("an unavailable or invalid HEAD never reuses a previous run's cursor", () => {
   const { dir, env } = fixture(), initial = join(dir, "sse-replay.initial");
   writeFileSync(join(dir, "curl"), '#!/bin/sh\nprintf "%s" "$RESPONSE"\nexit "$STATUS"\n', { mode: 0o755 });
-  for (const [RESPONSE, STATUS] of [[`503 ${cursor(0)}`, "22"], [`302 ${cursor(0)}`, "0"], ["200 ", "0"], [`200 ${cursor(0)}\nextra`, "0"]]) {
+  const headers = (status: number, value: string) => `HTTP/2 ${status}\r\nX-Review-Replay-Cursor: ${value}\r\n\r\n`;
+  for (const [RESPONSE, STATUS] of [
+    [headers(200, cursor(0)), "22"], [headers(302, cursor(0)), "0"], [headers(200, ""), "0"],
+    [headers(200, `${cursor(0)}\r\n extra`), "0"], [headers(200, "r1:abc:01"), "0"],
+    [headers(103, cursor(0)) + "HTTP/2 200\r\n\r\n", "0"],
+  ]) {
     writeFileSync(initial, cursor(1));
     const result = Bun.spawnSync(["bash", join(scripts, "subscribe.sh"), "--prepare"], { env: { ...env, RESPONSE, STATUS } });
     expect(result.exitCode).toBe(0);
