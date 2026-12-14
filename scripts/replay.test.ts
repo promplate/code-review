@@ -64,6 +64,49 @@ test("a new baseline cannot cover the outage before replay was available", () =>
 
 const stopInput = Buffer.from('{"hook_event_name":"Stop"}');
 
+test("an unavailable or invalid HEAD never reuses a previous run's cursor", () => {
+  const { dir, env } = fixture(), initial = join(dir, "sse-replay.initial");
+  writeFileSync(join(dir, "curl"), '#!/bin/sh\nprintf "%s" "$RESPONSE"\nexit "$STATUS"\n', { mode: 0o755 });
+  for (const [RESPONSE, STATUS] of [[`503 ${cursor(0)}`, "22"], [`302 ${cursor(0)}`, "0"], ["200 ", "0"], [`200 ${cursor(0)}\nextra`, "0"]]) {
+    writeFileSync(initial, cursor(1));
+    const result = Bun.spawnSync(["bash", join(scripts, "subscribe.sh"), "--prepare"], { env: { ...env, RESPONSE, STATUS } });
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(initial)).toBe(false);
+  }
+});
+
+test("the first failed GET retries from the prepared cursor without prompting the model", async () => {
+  const { dir, env } = fixture(), calls: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    calls.push(`${request.method} ${request.headers.get("last-event-id") ?? "-"}`);
+    const headers = { "X-Review-Replay-Cursor": cursor(7) };
+    if (request.method === "HEAD") return new Response(null, { headers });
+    if (calls.length === 2) return new Response(null, { status: 503 });
+    const stream = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(frame(8) + ready(8))); } });
+    return new Response(stream, { headers: { ...headers, "Content-Type": "text/event-stream" } });
+  } });
+  env.EVENTS_URL = `${server.url}events/42?sig=fixture`;
+  const subscribe = (...args: string[]) => Bun.spawn(["bash", join(scripts, "subscribe.sh"), ...args], { env, timeout: 6000 });
+  let child: ReturnType<typeof subscribe> | undefined;
+  try {
+    expect(await subscribe("--prepare").exited).toBe(0);
+    child = subscribe();
+    const caughtUp = join(dir, "sse-replay.ready");
+    for (const end = Date.now() + 4000; (!existsSync(caughtUp) || !readFileSync(caughtUp, "utf8").trim()) && Date.now() < end;) await Bun.sleep(10);
+    expect(calls).toEqual(["HEAD -", `GET ${cursor(7)}`, `GET ${cursor(7)}`]);
+    expect(readFileSync(caughtUp, "utf8").trim()).toBe(`${cursor(8)} 2`);
+    expect(readFileSync(join(dir, "sse.jsonl"), "utf8")).not.toContain("subscription_recovery");
+    const stop = () => Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { stdin: stopInput, env, timeout: 3000 }).stdout.toString();
+    expect(JSON.parse(stop()).reason).toContain("ci-8");
+    expect(stop()).toBe("");
+    expect(Bun.spawnSync(["bash", join(scripts, "replay-guard.sh")], { env }).exitCode).toBe(0);
+  } finally {
+    child?.kill();
+    await child?.exited;
+    server.stop(true);
+  }
+}, 10000);
+
 test("Stop refuses a verdict when a replay changes connections during its scan", () => {
   const { dir, env } = fixture();
   const realJq = Bun.which("jq")!;

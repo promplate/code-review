@@ -69,6 +69,7 @@ cleanup() {
 }
 trap cleanup EXIT
 step resolve
+bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" --prepare
 pr=$(retry gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" </dev/null)
 current=$(jq -r .head.sha <<< "$pr")
 if ! jq -e --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name == $repo' <<< "$pr" >/dev/null; then finish_without_review skipped; exit 0; fi

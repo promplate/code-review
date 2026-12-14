@@ -3,7 +3,17 @@ set -euo pipefail
 curl_pid= parser_pid= sleep_pid= warned= pipe_dir= retry_delay=1 connection=0 short_streams=0
 response_file=$RUNNER_TEMP/sse-response
 cursor_file=$RUNNER_TEMP/sse-replay.cursor ready_file=$RUNNER_TEMP/sse-replay.ready gap_file=$RUNNER_TEMP/sse-replay.gap
+initial=$RUNNER_TEMP/sse-replay.initial
+if [ "${1:-}" = --prepare ]; then
+  # Snapshot before reading GitHub state. Taking a new snapshot after a failed GET would skip events in the outage.
+  rm -f -- "$initial"
+  [ -n "${EVENTS_URL:-}" ] || exit 0
+  response=$(curl --head -fs --max-time 3 --retry 1 --retry-max-time 4 -o /dev/null -w '%{http_code} %header{x-review-replay-cursor}' "$EVENTS_URL") || exit 0
+  if [[ $response =~ ^200\ (r1:[0-9a-f-]+:(0|[1-9][0-9]*))$ ]]; then printf '%s\n' "${BASH_REMATCH[1]}" > "$initial"; fi
+  exit 0
+fi
 rm -f -- "$cursor_file" "$ready_file" "$gap_file" "$RUNNER_TEMP/sse-replay.scanned"
+if [ -s "$initial" ]; then mv -- "$initial" "$cursor_file"; fi
 cleanup() {
   status=$?
   trap - EXIT
