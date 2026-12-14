@@ -1033,6 +1033,23 @@ const expandStep = (entry: any) => {
 };
 const step = (name: string) => expandStep((Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")) as any).runs.steps.find((s: any) => s.name === name));
 
+test("SSE cleanup warns once without echoing broker headers or signed URLs", () => {
+  const { dir, env } = fixture();
+  const cleanup = (log: string, pid = "subscriber") => {
+    writeFileSync(join(dir, "sse.err"), log);
+    const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", 'kill() { :; }\n' + step("Stop the SSE subscription").run], { env: { ...env, SSE_PID: pid } });
+    expect(result.exitCode).toBe(0);
+    return result.stdout.toString().trim();
+  };
+  const failure = "curl: (22) HTTP error\nExpected HTTP 200 text/event-stream, received 500 ::error::untrusted (curl 22).\n";
+  expect(cleanup(failure.repeat(10))).toBe("::warning::SSE subscription encountered an error (HTTP 500). Live updates may have been missed.");
+  expect(cleanup("curl: (28) timeout https://example.test/?token=secret\nExpected HTTP 200 text/event-stream, received no response (curl 28).\n")).toBe("::warning::SSE subscription encountered an error (curl 28). Live updates may have been missed.");
+  expect(cleanup("Expected HTTP 200 text/event-stream, received 200 text/html (curl 0).\n")).toContain("(unexpected content type)");
+  expect(cleanup("sse-frames: invalid cursor\n")).toContain("(invalid event stream)");
+  expect(cleanup(failure, "")).toBe("");
+  expect(cleanup("")).toBe("");
+});
+
 test("token setup backs off within and between failed refresh batches", () => {
   const { dir, env } = fixture();
   executable(dir, "curl", `#!${process.execPath}

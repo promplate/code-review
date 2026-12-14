@@ -471,6 +471,7 @@ runs:
         jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event "${EVENT_NAME:-$GITHUB_EVENT_NAME}" --arg delivery "$ACTIVITY_ID" --arg id "$ACTIVITY_ID" --argjson writer "${ACTIVITY_WRITER:-false}" --rawfile body "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/sse.jsonl"
         # GitHub supplies current state; the subscription only supplies live activity.
         # The runner holds the step open for 5 seconds while a background child keeps its output pipe, so point the subscription at a file.
+        : > "$RUNNER_TEMP/sse.err"
         bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" >> "$RUNNER_TEMP/sse.err" 2>&1 &
         echo "SSE_PID=$!" >> "$GITHUB_ENV"
 
@@ -1023,7 +1024,18 @@ runs:
       shell: bash
       run: |
         kill "$SSE_PID" "$TOKEN_PID" 2>/dev/null || true
-        tail -3 "$RUNNER_TEMP/sse.err" 2>/dev/null || true
+        if [ -n "$SSE_PID" ] && [ -s "$RUNNER_TEMP/sse.err" ]; then
+          # Report retries once. Keep broker-controlled headers and signed URLs out of workflow commands.
+          awk '
+            /^curl: \([0-9]+\) / { reason = "curl " substr($2, 2, length($2) - 2) }
+            /^Expected HTTP 200 text\/event-stream, received / {
+              if ($6 ~ /^[0-9][0-9][0-9]$/) reason = $6 == 200 ? "unexpected content type" : "HTTP " $6
+              else if (!reason) reason = "no response"
+            }
+            /^sse-frames:/ { reason = "invalid event stream" }
+            END { print "::warning::SSE subscription encountered an error" (reason ? " (" reason ")" : "") ". Live updates may have been missed." }
+          ' "$RUNNER_TEMP/sse.err"
+        fi
         tail -3 "$RUNNER_TEMP/token.err" 2>/dev/null || true
 
     - name: Drop the plugin cache
