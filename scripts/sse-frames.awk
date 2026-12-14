@@ -30,14 +30,15 @@ function advance(s,   i, digit) {
     # curl -f discards error bodies. Only accept public diagnostic codes on a failed response.
     if (tolower($0) ~ /^x-review-error:/) {
       code = $0; sub(/^[^:]*:[ \t]*/, "", code); sub(/[ \t]*$/, "", code)
-      if (code == "do_read_limit" || code == "channel_unavailable") broker_error = code
+      if (status == 500 && code ~ /^(do_read_limit|channel_unavailable|storage_readonly|storage_full|storage_io_error|storage_unavailable)$/) broker_error = code
+      if (status == 503 && (code == "storage_busy" || code == "broker_draining")) broker_error = code
     }
     if (tolower($0) ~ /^content-type:/) { media = tolower($0); sub(/^[^:]*:[ \t]*/, "", media); sub(/[ \t]*;.*/, "", media); sub(/[ \t]*$/, "", media) }
     if (tolower($0) ~ /^x-review-replay-cursor:/) { baseline = $0; sub(/^[^:]*:[ \t]*/, "", baseline); sub(/[ \t]*$/, "", baseline) }
     if ($0 == "") {
       if (status >= 100 && status < 200) { status = ""; media = ""; baseline = ""; next }
       headers_done = 1
-      print status " " (status == 500 ? broker_error : media) > response_file
+      print status " " (status == 500 || status == 503 ? broker_error : media) > response_file
       close(response_file)
       if (status != 200 || media != "text/event-stream") exit
       if (requested != "" && baseline != requested) fail("The broker did not resume at the requested cursor.")
