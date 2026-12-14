@@ -775,6 +775,14 @@ test("HTTP framing skips informational headers before accepting an HTTP/2 event 
   expect(readFileSync(response, "utf8")).toBe("200 text/event-stream\n");
 });
 
+test("HTTP framing accepts a broker error without whitespace after the colon", () => {
+  const { dir, env } = fixture(), response = join(dir, "response");
+  const headers = "HTTP/1.1 500 Internal Server Error\r\nx-review-error:do_read_limit\r\n\r\n";
+  const result = Bun.spawnSync(["bash", join(scripts, "sse-frames.sh"), response], { env, stdin: Buffer.from(headers) });
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(response, "utf8")).toBe("500 do_read_limit\n");
+});
+
 test("the subscription survives 360 HTTP failures and stops all its own children", async () => {
   const { dir, env } = fixture();
   executable(dir, "sleep", "#!/usr/bin/env bash\nexit 0\n");
@@ -1039,6 +1047,23 @@ const expandStep = (entry: any) => {
   return entry;
 };
 const step = (name: string) => expandStep((Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")) as any).runs.steps.find((s: any) => s.name === name));
+
+test.each([
+  ["do_read_limit", "HTTP 500, Cloudflare Durable Objects daily row read limit exceeded"],
+  ["channel_unavailable", "HTTP 500, broker Durable Object request failed"],
+  ["do_read_limit ::error::secret", "HTTP 500"],
+])("SSE cleanup reports only recognized broker errors (%s)", async (code, reason) => {
+  const { dir, env } = fixture();
+  executable(dir, "sleep", '#!/bin/sh\nkill -TERM "$PPID"\n');
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("secret", { status: 500, headers: { "X-Review-Error": code } }) });
+  try {
+    const child = Bun.spawn(["bash", join(scripts, "subscribe.sh")], { env: { ...env, EVENTS_URL: `${server.url}?sig=secret` }, timeout: 3000 });
+    expect(await child.exited).toBe(143);
+    const warning = Bun.spawnSync(["bash", "-ec", 'kill() { :; }\n' + step("Stop the SSE subscription").run], { env: { ...env, SSE_PID: "subscriber" } });
+    expect(warning.stdout.toString().trim()).toBe(`::warning::SSE subscription encountered an error (${reason}). Live updates may have been missed.`);
+    expect(readFileSync(join(dir, "sse.jsonl"), "utf8")).not.toContain("secret");
+  } finally { server.stop(true); }
+});
 
 test("SSE cleanup warns once without echoing broker headers or signed URLs", () => {
   const { dir, env } = fixture();
