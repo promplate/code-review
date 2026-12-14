@@ -61,8 +61,9 @@ while true; do
     fi
     if IFS= read -r -t "$window" line <&3; then
       [[ "$line" != *subscription_failed* ]] || dead=1
-      # The subscription reports every interruption, so a recovery frame is the signal to re-read instead of polling.
-      [[ "$line" != *subscription_recovery* ]] || break
+      if [ "$line" = ': review-replay-gap' ]; then echo 'The event subscription lost replay continuity.' >&2; exit 1; fi
+      # During a reconnect, re-read CI without inserting transport state into the review.
+      [[ "$line" != *subscription_recovery* && "$line" != ': review-replay-paused' ]] || break
       # Most frames are for other commits, and jq per line costs more than the match that rejects them.
       [[ "$line" == *"$SHA"* ]] || continue
       if jq -eR 'select(startswith("data: ")) | .[6:] | fromjson? | .event as $event | .body | fromjson

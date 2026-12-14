@@ -96,7 +96,7 @@ if [ "$AGENT" != true ] && [ -n "$PR_NUMBER" ]; then
   else
     DIFF_READ="The checkout has no usable merge base with origin/$BASE. Verify that the live head is $HEAD_SHA before using the PR files on GitHub. If the diff cannot be verified, report the coverage gap and set merge to null."
   fi
-  # The stream is live-only. An earlier read can miss changes before the first connection.
+  # The first connection sets the replay baseline; an earlier read can miss changes before that connection.
   if [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] &&
     grep -qx '200 text/event-stream' "$RUNNER_TEMP/sse-response" 2>/dev/null &&
     pr_context=$(bash "$GITHUB_ACTION_PATH/scripts/pr-context.sh" "$BASE" </dev/null 2>/dev/null); then
@@ -344,6 +344,8 @@ echo "**$MODEL_NAME usage** — $detail" >> "$GITHUB_STEP_SUMMARY"
 # Draft fix PRs opened during the review outlive this runner; keep their URLs beside the session so a retry can still mark them ready.
 mkdir -p "$CODEX_HOME/sessions"
 [ ! -s "$RUNNER_TEMP/forked-prs" ] || cat "$RUNNER_TEMP/forked-prs" >> "$CODEX_HOME/sessions/.github-pending-drafts"
+# A verified catch-up is a runtime requirement, not something the model should infer from reconnect notices.
+[ -n "${OVERRIDE_INSTRUCTIONS:-}" ] || bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
 # Failing here leaves a red check the author cannot read, so the response that failed is posted where they do read.
 if [ "$AGENT" != true ] && [ ! -s "$RUNNER_TEMP/superseded" ] && ! verdict; then
   supersede_stale_hosted_check

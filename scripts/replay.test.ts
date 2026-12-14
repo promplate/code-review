@@ -1,0 +1,128 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const scripts = import.meta.dir, root = resolve(scripts, ".."), dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const cursor = (n: number) => `r1:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:${n}`;
+const frame = (n: number) => `id: ${cursor(n)}\nevent: status\ndata: ${JSON.stringify({ event: "status", delivery: `d${n}`, writer: false, body: JSON.stringify({ sha: "head", state: "success", context: `ci-${n}` }) })}\n\n`;
+const ready = (n: number) => `event: replay_ready\ndata: ${cursor(n)}\n\n`;
+const handshake = (n: number) => `HTTP/2 200\ncontent-type: text/event-stream\nx-review-replay-cursor: ${cursor(n)}\n\n`;
+function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), "review-replay-")); dirs.push(dir);
+  return { dir, env: { ...process.env, RUNNER_TEMP: dir, GITHUB_ACTION_PATH: root, GITHUB_RUN_ID: "9", GITHUB_RUN_ATTEMPT: "1", HEAD_SHA: "head", PR_NUMBER: "7", BOT_LOGIN: "reviewer[bot]", PATH: `${dir}:${process.env.PATH}`, EVENTS_URL: "https://example.test/events?test=1" } };
+}
+
+test.each([false, true])("a reconnect sends only the last complete cursor (expired: %s)", expired => {
+  const { dir, env } = fixture();
+  writeFileSync(join(dir, "first"), handshake(0) + ready(0) + frame(1) + frame(2).slice(0, -1));
+  writeFileSync(join(dir, "second"), expired ? "HTTP/2 410\ncontent-type: text/plain\n\nexpired\n" : handshake(1) + frame(2) + frame(3) + ready(3));
+  writeFileSync(join(dir, "curl"), `#!/bin/sh
+if [ ! -e "$RUNNER_TEMP/first-read" ]; then
+  : > "$RUNNER_TEMP/first-read"
+  cat "$RUNNER_TEMP/first"
+else
+  printf '%s\\n' "$@" > "$RUNNER_TEMP/args"
+  cat "$RUNNER_TEMP/second"
+fi
+`, { mode: 0o755 });
+  writeFileSync(join(dir, "sleep"), '#!/bin/sh\n[ ! -e "$RUNNER_TEMP/args" ] || kill -TERM "$PPID"\n', { mode: 0o755 });
+  const result = Bun.spawnSync(["bash", join(scripts, "subscribe.sh")], { env, timeout: 5000 });
+  expect(result.exitCode, result.stderr.toString()).toBe(expired ? 1 : 143);
+  expect(readFileSync(join(dir, "args"), "utf8")).toContain(`Last-Event-ID: ${cursor(1)}\n`);
+  const log = readFileSync(join(dir, "sse.jsonl"), "utf8");
+  expect(log).not.toContain("subscription_recovery");
+  expect(log).not.toContain("replay_ready");
+  expect(log.match(/^id: .+$/gm)).toEqual((expired ? [1] : [1, 2, 3]).map(n => `id: ${cursor(n)}`));
+  expect(readFileSync(join(dir, "sse-replay.cursor"), "utf8").trim()).toBe(cursor(expired ? 1 : 3));
+  expect(existsSync(join(dir, "sse-replay.gap"))).toBe(expired);
+});
+
+test.each([handshake(1) + frame(3), handshake(0), "HTTP/2 200\ncontent-type: text/event-stream\n\n"])("an invalid replay response cannot advance the cursor", input => {
+  const { dir, env } = fixture(), position = join(dir, "sse-replay.cursor"), gap = join(dir, "sse-replay.gap");
+  writeFileSync(position, cursor(1) + "\n");
+  const result = Bun.spawnSync(["bash", join(scripts, "sse-frames.sh"), join(dir, "response")], {
+    stdin: Buffer.from(input), env: { ...env, SSE_REQUESTED_CURSOR: cursor(1), SSE_REPLAY_CURSOR_FILE: position, SSE_REPLAY_GAP_FILE: gap }, timeout: 3000,
+  });
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stdout.toString()).toBe("");
+  expect(readFileSync(position, "utf8")).toBe(cursor(1) + "\n");
+  expect(existsSync(gap)).toBe(true);
+});
+
+test("a new baseline cannot cover the outage before replay was available", () => {
+  const { dir, env } = fixture(), reconnect = join(dir, "reconnect");
+  const recovery = 'event: subscription_recovery\ndata: {"event":"subscription_recovery","delivery":"restored","writer":false,"body":"{}"}\n\n';
+  writeFileSync(reconnect, recovery);
+  const result = Bun.spawnSync(["bash", join(scripts, "sse-frames.sh"), join(dir, "response"), reconnect], {
+    stdin: Buffer.from(handshake(7) + ready(7) + frame(8)), env, timeout: 3000,
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toBe(recovery + frame(8));
+});
+
+const stopInput = Buffer.from('{"hook_event_name":"Stop"}');
+
+test("Stop refuses a verdict when a replay changes connections during its scan", () => {
+  const { dir, env } = fixture();
+  const realJq = Bun.which("jq")!;
+  writeFileSync(join(dir, "sse-replay.cursor"), cursor(1));
+  writeFileSync(join(dir, "sse-replay.ready"), `${cursor(1)} 1\n`);
+  writeFileSync(join(dir, "sse.jsonl"), "");
+  writeFileSync(join(dir, "backlog"), frame(2));
+  // Finish jq's read against the old stream, then simulate reconnect and catch-up before Stop returns.
+  writeFileSync(join(dir, "jq"), `#!/bin/sh
+case "$*" in
+  *review-hook.jq*)
+    ${JSON.stringify(realJq)} "$@" || exit
+    cat "$RUNNER_TEMP/backlog" >> "$RUNNER_TEMP/sse.jsonl"
+    printf '%s\\n' '${cursor(2)} 2' > "$RUNNER_TEMP/sse-replay.ready" ;;
+  *) exec ${JSON.stringify(realJq)} "$@" ;;
+esac
+`, { mode: 0o755 });
+  const stop = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { stdin: stopInput, env, timeout: 4000 });
+  expect(stop.exitCode).toBe(0);
+  expect(stop.stdout.toString()).toBe("");
+  expect(readFileSync(join(dir, "sse.jsonl"), "utf8")).toContain("ci-2");
+  expect(existsSync(join(dir, "sse-replay.scanned"))).toBe(false);
+  const finalize = Bun.spawnSync(["bash", join(scripts, "replay-guard.sh")], { env });
+  expect(finalize.exitCode).toBe(1);
+  expect(finalize.stdout.toString()).toContain("changed during the final event scan");
+});
+
+test("only a quiet Stop on the current connection permits publication", () => {
+  const { dir, env } = fixture(), caughtUp = join(dir, "sse-replay.ready");
+  writeFileSync(join(dir, "sse-replay.cursor"), cursor(1));
+  writeFileSync(join(dir, "sse.jsonl"), frame(1));
+  writeFileSync(caughtUp, `${cursor(1)} 1\n`);
+  const guard = () => Bun.spawnSync(["bash", join(scripts, "replay-guard.sh")], { env });
+  const stop = () => Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { stdin: stopInput, env, timeout: 4000 });
+  expect(guard().exitCode).toBe(1);
+  expect(JSON.parse(stop().stdout.toString()).reason).toContain("ci-1");
+  expect(guard().exitCode).toBe(1);
+  expect(stop().stdout.toString()).toBe("");
+  expect(guard().exitCode).toBe(0);
+  writeFileSync(caughtUp, `${cursor(1)} 2\n`);
+  expect(guard().exitCode).toBe(1);
+});
+
+test.each([false, true])("Stop injects recovered webhooks but never a replay timeout message (rewriting cursor: %j)", rewriting => {
+  const { dir, env } = fixture();
+  const position = join(dir, "sse-replay.cursor"), caughtUp = join(dir, "sse-replay.ready");
+  writeFileSync(position, cursor(1) + "\n");
+  writeFileSync(join(dir, "sse.jsonl"), frame(1));
+  const hook = () => Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { stdin: Buffer.from('{"hook_event_name":"Stop"}'), env: { ...env, REVIEW_REPLAY_STOP_TIMEOUT: "0" }, timeout: 4000 });
+  writeFileSync(caughtUp, cursor(1) + "\n");
+  expect(JSON.parse(hook().stdout.toString()).reason).toContain("ci-1");
+  rmSync(caughtUp);
+  if (rewriting) writeFileSync(position, "");
+  const incomplete = hook();
+  expect(incomplete.exitCode).toBe(0);
+  expect(incomplete.stdout.toString()).toBe("");
+  writeFileSync(position, cursor(2) + "\n");
+  writeFileSync(caughtUp, cursor(2) + "\n");
+  const finalize = Bun.spawnSync(["bash", join(scripts, "replay-guard.sh")], { env });
+  expect(finalize.exitCode).toBe(1);
+  expect(finalize.stdout.toString()).toContain("final event scan");
+});

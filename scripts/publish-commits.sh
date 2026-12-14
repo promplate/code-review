@@ -21,6 +21,7 @@ jq -c --arg head "$HEAD_SHA" '.commits[] | select(.sha != $head)' "$RUNNER_TEMP/
       | jq -rs 'any(.[].workflow_runs[]; .name == env.GITHUB_WORKFLOW)') || exit 1
     [ "$covered" = false ] || continue
   fi
+  bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
   # A commit verdict stands on its own: the pull request review carries the findings, so this check names the conclusion only.
   jq -n -L "$GITHUB_ACTION_PATH/scripts" --arg sha "$sha" --arg conclusion "$conclusion" --arg details "${DETAILS_URL:-$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID}" 'include "summary"; {name: "code-review", head_sha: $sha, status: "completed", conclusion: $conclusion, details_url: $details, output: {
     title: commit_title($conclusion),
