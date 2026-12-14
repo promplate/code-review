@@ -26,13 +26,15 @@ function advance(s,   i, digit) {
   sub(/\r$/, "")
   # curl -i puts response headers before the body. Reject non-SSE bytes before they can enter the log.
   if (response_file != "" && !headers_done) {
-    if ($1 ~ /^HTTP\//) { status = $2; media = ""; baseline = "" }
+    if ($1 ~ /^HTTP\//) { status = $2; media = ""; baseline = ""; broker_error = "" }
+    # curl -f discards error bodies. Only accept public diagnostic codes on a failed response.
+    if (tolower($1) == "x-review-error:" && NF == 2 && ($2 == "do_read_limit" || $2 == "channel_unavailable")) broker_error = $2
     if (tolower($0) ~ /^content-type:/) { media = tolower($0); sub(/^[^:]*:[ \t]*/, "", media); sub(/[ \t]*;.*/, "", media); sub(/[ \t]*$/, "", media) }
     if (tolower($0) ~ /^x-review-replay-cursor:/) { baseline = $0; sub(/^[^:]*:[ \t]*/, "", baseline); sub(/[ \t]*$/, "", baseline) }
     if ($0 == "") {
       if (status >= 100 && status < 200) { status = ""; media = ""; baseline = ""; next }
       headers_done = 1
-      print status " " media > response_file
+      print status " " (status == 500 ? broker_error : media) > response_file
       close(response_file)
       if (status != 200 || media != "text/event-stream") exit
       if (requested != "" && baseline != requested) fail("The broker did not resume at the requested cursor.")

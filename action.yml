@@ -1029,7 +1029,9 @@ runs:
           awk '
             /^curl: \([0-9]+\) / { reason = "curl " substr($2, 2, length($2) - 2) }
             /^Expected HTTP 200 text\/event-stream, received / {
-              if ($6 ~ /^[0-9][0-9][0-9]$/) reason = $6 == 200 ? "unexpected content type" : "HTTP " $6
+              if ($6 == 500 && $7 == "do_read_limit") reason = "HTTP 500, Cloudflare Durable Objects daily row read limit exceeded"
+              else if ($6 == 500 && $7 == "channel_unavailable") reason = "HTTP 500, broker Durable Object request failed"
+              else if ($6 ~ /^[0-9][0-9][0-9]$/) reason = $6 == 200 ? "unexpected content type" : "HTTP " $6
               else if (!reason) reason = "no response"
             }
             /^sse-frames:/ { reason = "invalid event stream" }

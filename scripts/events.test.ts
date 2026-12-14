@@ -1040,6 +1040,23 @@ const expandStep = (entry: any) => {
 };
 const step = (name: string) => expandStep((Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")) as any).runs.steps.find((s: any) => s.name === name));
 
+test.each([
+  ["do_read_limit", "HTTP 500, Cloudflare Durable Objects daily row read limit exceeded"],
+  ["channel_unavailable", "HTTP 500, broker Durable Object request failed"],
+  ["do_read_limit ::error::secret", "HTTP 500"],
+])("SSE cleanup reports only recognized broker errors (%s)", async (code, reason) => {
+  const { dir, env } = fixture();
+  executable(dir, "sleep", '#!/bin/sh\nkill -TERM "$PPID"\n');
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("secret", { status: 500, headers: { "X-Review-Error": code } }) });
+  try {
+    const child = Bun.spawn(["bash", join(scripts, "subscribe.sh")], { env: { ...env, EVENTS_URL: `${server.url}?sig=secret` }, timeout: 3000 });
+    expect(await child.exited).toBe(143);
+    const warning = Bun.spawnSync(["bash", "-ec", 'kill() { :; }\n' + step("Stop the SSE subscription").run], { env: { ...env, SSE_PID: "subscriber" } });
+    expect(warning.stdout.toString().trim()).toBe(`::warning::SSE subscription encountered an error (${reason}). Live updates may have been missed.`);
+    expect(readFileSync(join(dir, "sse.jsonl"), "utf8")).not.toContain("secret");
+  } finally { server.stop(true); }
+});
+
 test("SSE cleanup warns once without echoing broker headers or signed URLs", () => {
   const { dir, env } = fixture();
   const cleanup = (log: string, pid = "subscriber") => {
