@@ -62,7 +62,8 @@ function advance(s,   i, digit) {
   if ($0 == "") {
     if (cursor != "" && event == "replay_ready") {
       if (!has_data || data != cursor) fail("Replay catch-up does not match the committed cursor.")
-      save(ready_file, cursor)
+      # Include the connection number: even an empty replay must invalidate an earlier scan.
+      save(ready_file, cursor " " ENVIRON["SSE_REPLAY_CONNECTION"])
     } else {
       if (cursor != "" && has_data && id != prefix advance(seq)) fail("The replay stream skipped an event cursor.")
       printf "%s", frame

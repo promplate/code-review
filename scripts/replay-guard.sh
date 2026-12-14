@@ -14,3 +14,7 @@ if [ -e "$cursor" ] && [ ! -s "$ready" ]; then
   echo '::error::The event subscription is still catching up; refusing to publish an incomplete result.'
   exit 1
 fi
+if [ "${1:-}" != --stop ] && [ -e "$cursor" ] && ! cmp -s "$ready" "$RUNNER_TEMP/sse-replay.scanned"; then
+  echo '::error::The replay connection has not been checked by a quiet Stop scan; refusing to publish an incomplete result.'
+  exit 1
+fi

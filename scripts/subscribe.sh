@@ -3,7 +3,7 @@ set -euo pipefail
 curl_pid= parser_pid= sleep_pid= warned= pipe_dir= retry_delay=1 connection=0
 response_file=$RUNNER_TEMP/sse-response
 cursor_file=$RUNNER_TEMP/sse-replay.cursor ready_file=$RUNNER_TEMP/sse-replay.ready gap_file=$RUNNER_TEMP/sse-replay.gap
-rm -f -- "$cursor_file" "$ready_file" "$gap_file"
+rm -f -- "$cursor_file" "$ready_file" "$gap_file" "$RUNNER_TEMP/sse-replay.scanned"
 cleanup() {
   status=$?
   trap - EXIT
@@ -46,7 +46,7 @@ while true; do
   connection=$((connection + 1))
   started=$SECONDS
   # Separate children let cancellation interrupt wait and reap the entire subscription, including the frame parser.
-  SSE_REQUESTED_CURSOR=$requested SSE_REPLAY_CURSOR_FILE=$cursor_file SSE_REPLAY_READY_FILE=$ready_file SSE_REPLAY_GAP_FILE=$gap_file \
+  SSE_REQUESTED_CURSOR=$requested SSE_REPLAY_CONNECTION=$connection SSE_REPLAY_CURSOR_FILE=$cursor_file SSE_REPLAY_READY_FILE=$ready_file SSE_REPLAY_GAP_FILE=$gap_file \
     bash "$GITHUB_ACTION_PATH/scripts/sse-frames.sh" "$response_file" "$pipe_dir/reconnect" < "$pipe_dir/stream" >> "$RUNNER_TEMP/sse.jsonl" &
   parser_pid=$!
   # The broker pings every 15 seconds; a silent minute is a dead stream, including while waiting for headers.

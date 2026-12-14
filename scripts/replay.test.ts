@@ -62,6 +62,51 @@ test("a new baseline cannot cover the outage before replay was available", () =>
   expect(result.stdout.toString()).toBe(recovery + frame(8));
 });
 
+const stopInput = Buffer.from('{"hook_event_name":"Stop"}');
+
+test("Stop refuses a verdict when a replay changes connections during its scan", () => {
+  const { dir, env } = fixture();
+  const realJq = Bun.which("jq")!;
+  writeFileSync(join(dir, "sse-replay.cursor"), cursor(1));
+  writeFileSync(join(dir, "sse-replay.ready"), `${cursor(1)} 1\n`);
+  writeFileSync(join(dir, "sse.jsonl"), "");
+  writeFileSync(join(dir, "backlog"), frame(2));
+  // Finish jq's read against the old stream, then simulate reconnect and catch-up before Stop returns.
+  writeFileSync(join(dir, "jq"), `#!/bin/sh
+case "$*" in
+  *review-hook.jq*)
+    ${JSON.stringify(realJq)} "$@" || exit
+    cat "$RUNNER_TEMP/backlog" >> "$RUNNER_TEMP/sse.jsonl"
+    printf '%s\\n' '${cursor(2)} 2' > "$RUNNER_TEMP/sse-replay.ready" ;;
+  *) exec ${JSON.stringify(realJq)} "$@" ;;
+esac
+`, { mode: 0o755 });
+  const stop = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { stdin: stopInput, env, timeout: 4000 });
+  expect(stop.exitCode).toBe(0);
+  expect(stop.stdout.toString()).toBe("");
+  expect(readFileSync(join(dir, "sse.jsonl"), "utf8")).toContain("ci-2");
+  expect(existsSync(join(dir, "sse-replay.scanned"))).toBe(false);
+  const finalize = Bun.spawnSync(["bash", join(scripts, "replay-guard.sh")], { env });
+  expect(finalize.exitCode).toBe(1);
+  expect(finalize.stdout.toString()).toContain("changed during the final event scan");
+});
+
+test("only a quiet Stop on the current connection permits publication", () => {
+  const { dir, env } = fixture(), caughtUp = join(dir, "sse-replay.ready");
+  writeFileSync(join(dir, "sse-replay.cursor"), cursor(1));
+  writeFileSync(join(dir, "sse.jsonl"), frame(1));
+  writeFileSync(caughtUp, `${cursor(1)} 1\n`);
+  const guard = () => Bun.spawnSync(["bash", join(scripts, "replay-guard.sh")], { env });
+  const stop = () => Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { stdin: stopInput, env, timeout: 4000 });
+  expect(guard().exitCode).toBe(1);
+  expect(JSON.parse(stop().stdout.toString()).reason).toContain("ci-1");
+  expect(guard().exitCode).toBe(1);
+  expect(stop().stdout.toString()).toBe("");
+  expect(guard().exitCode).toBe(0);
+  writeFileSync(caughtUp, `${cursor(1)} 2\n`);
+  expect(guard().exitCode).toBe(1);
+});
+
 test.each([false, true])("Stop injects recovered webhooks but never a replay timeout message (rewriting cursor: %j)", rewriting => {
   const { dir, env } = fixture();
   const position = join(dir, "sse-replay.cursor"), caughtUp = join(dir, "sse-replay.ready");

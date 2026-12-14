@@ -10,7 +10,10 @@ case $event in
   *) exit 0 ;;
 esac
 [ -f "$RUNNER_TEMP/sse.jsonl" ] || exit 0
-if [ "$event" = Stop ]; then bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh" --stop >&2 || exit 0; fi
+if [ "$event" = Stop ]; then
+  rm -f -- "$RUNNER_TEMP/sse-replay.scanned"
+  bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh" --stop >&2 || exit 0
+fi
 # An unchanged stream carries nothing new; Stop always scans so a skipped or failed delivery still reaches the review.
 size=$(wc -c < "$RUNNER_TEMP/sse.jsonl")
 [ "$event" = Stop ] || [ "$size" != "$(cat "$RUNNER_TEMP/injected.size" 2>/dev/null)" ] || exit 0

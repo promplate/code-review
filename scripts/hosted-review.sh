@@ -19,7 +19,7 @@ export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary.md"
 export UV_CACHE_DIR="$RUNNER_TEMP/uv/cache" UV_TOOL_DIR="$RUNNER_TEMP/uv/tools" UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/uv/python"
 mkdir -p "$CODEX_HOME/sessions" "$RUNNER_TEMP"
 umask 077
-rm -f "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/result.json" "$RUNNER_TEMP/check-publication-attempted" "$RUNNER_TEMP"/sse-replay.{cursor,ready,gap}
+rm -f "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/result.json" "$RUNNER_TEMP/check-publication-attempted" "$RUNNER_TEMP"/sse-replay.{cursor,ready,gap,scanned}
 SSE_PID= review_started=false published=false check_published=false check_started=false
 # Optional progress index for callers that redirect stdout and stderr to a file. The
 # newline makes each boundary safe for line-oriented readers and credential masking.
