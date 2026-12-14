@@ -904,6 +904,10 @@ test.each(["html", "streaming html", "wrong type with SSE bytes", "no headers", 
     const log = readFileSync(join(dir, "sse.jsonl"), "utf8");
     expect(log).toContain("connection_failed");
     expect(log.includes("connection_restored")).toBe(mode === "empty SSE" || mode === "SSE timeout");
+    if (mode === "empty SSE") {
+      const warning = Bun.spawnSync(["bash", "-ec", 'kill() { :; }\n' + step("Stop the SSE subscription").run], { env: { ...env, SSE_PID: "subscriber" } });
+      expect(warning.stdout.toString()).toContain("::warning::SSE subscription encountered an error (repeated early EOF)");
+    }
     expect(log).not.toContain("invalid-event"); expect(log).not.toContain("<html>"); expect(log).not.toContain("content-type:");
   } finally { if (child.exitCode === null) child.kill("SIGTERM"); await child.exited; server.stop(true); }
 });
@@ -911,13 +915,16 @@ test.each(["html", "streaming html", "wrong type with SSE bytes", "no headers", 
 test.each([
   ["outage and recovery", [22, 22, 22, 22, 22, 22, 22, 22, 28, 7, 0, 22, 22], [[1, 1], [2, 2], [3, 4], [6, 8], [12, 16], [23, 30], [23, 30], [23, 30], [23, 30], [23, 30], [23, 30], [23, 30], [23, 30]]],
   ["timeouts and EOF", [28, 28, 0], [[1, 1], [2, 2], [3, 4]]],
+  ["a single clean EOF", [0], [[1, 1]]],
 ] as const)("subscription retry delays stay bounded through %s", (_, statuses, bounds) => {
   const { dir, env } = fixture();
   writeFileSync(join(dir, "statuses"), statuses.join("\n") + "\n");
+  writeFileSync(join(dir, "delays"), "");
   executable(dir, "curl", '#!/usr/bin/env bash\nprintf "HTTP/1.1 200 OK\\r\\nContent-Type: text/event-stream\\r\\n\\r\\n"\ncount=$(wc -l < "$RUNNER_TEMP/delays" 2>/dev/null || echo 0)\nexit "$(sed -n "$((count + 1))p" "$RUNNER_TEMP/statuses")"\n');
   executable(dir, "sleep", `#!/usr/bin/env bash\nprintf '%s\\n' "$1" >> "$RUNNER_TEMP/delays"\n[ "$(wc -l < "$RUNNER_TEMP/delays")" -lt ${statuses.length} ] || kill -TERM "$PPID"\n`);
   const child = Bun.spawnSync(["bash", join(scripts, "subscribe.sh")], { env: { ...env, EVENTS_URL: "https://example.test/?fixture=1" }, timeout: 3000 });
   expect(child.exitCode).toBe(143);
+  expect(readFileSync(join(dir, "sse.err"), "utf8")).toBe("");
   const delays = readFileSync(join(dir, "delays"), "utf8").trim().split("\n").map(Number);
   expect(delays).toHaveLength(bounds.length);
   for (const [i, [min, max]] of bounds.entries()) { expect(delays[i]!).toBeGreaterThanOrEqual(min); expect(delays[i]!).toBeLessThanOrEqual(max); }

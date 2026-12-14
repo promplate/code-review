@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-curl_pid= parser_pid= sleep_pid= warned= pipe_dir= retry_delay=1 connection=0
+curl_pid= parser_pid= sleep_pid= warned= pipe_dir= retry_delay=1 connection=0 short_streams=0
 response_file=$RUNNER_TEMP/sse-response
 cursor_file=$RUNNER_TEMP/sse-replay.cursor ready_file=$RUNNER_TEMP/sse-replay.ready gap_file=$RUNNER_TEMP/sse-replay.gap
 rm -f -- "$cursor_file" "$ready_file" "$gap_file" "$RUNNER_TEMP/sse-replay.scanned"
@@ -61,6 +61,13 @@ while true; do
   if [ "$parser_status" != 0 ] || [ "$response" != '200 text/event-stream' ]; then kill "$curl_pid" 2>/dev/null || true; fi
   curl_status=0; wait "$curl_pid" || curl_status=$?; curl_pid=
   [ "$parser_status" = 0 ] || exit "$parser_status"
+  # A broker can repeatedly close before the first scheduled ping without curl reporting an error.
+  if [ "$response" = '200 text/event-stream' ] && [ "$curl_status" = 0 ] && [ "$((SECONDS - started))" -lt 15 ]; then
+    short_streams=$((short_streams + 1))
+    if [ "$short_streams" = 2 ]; then echo 'SSE: repeated early EOF' >> "$RUNNER_TEMP/sse.err"; fi
+  else
+    short_streams=0
+  fi
   if [ "$response" != '200 text/event-stream' ]; then
     printf 'Expected HTTP 200 text/event-stream, received %s (curl %s).\n' "${response:-no response}" "$curl_status" >> "$RUNNER_TEMP/sse.err"
     if [ -n "$requested" ]; then

@@ -1033,6 +1033,7 @@ runs:
               else if (!reason) reason = "no response"
             }
             /^sse-frames:/ { reason = "invalid event stream" }
+            /^SSE: repeated early EOF$/ { reason = "repeated early EOF" }
             END { print "::warning::SSE subscription encountered an error" (reason ? " (" reason ")" : "") ". Live updates may have been missed." }
           ' "$RUNNER_TEMP/sse.err"
         fi
