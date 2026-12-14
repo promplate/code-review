@@ -132,6 +132,8 @@ runs:
         if [ "$TASK_RUN" = true ]; then
           DISPATCHED_PR= DISPATCHED_ISSUE= DISPATCHED_SHA= DISPATCHED_BASE=
           SESSION_KEY=${SESSION_KEY:-task-$GITHUB_RUN_ID-${JOB_CHECK_RUN_ID:-$GITHUB_JOB}}
+        else
+          bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" --prepare
         fi
         # A queued webhook can name an old head; only its PR number remains authoritative.
         number=$(jq -r '.pull_request.number // .issue.number // empty' "$GITHUB_EVENT_PATH")

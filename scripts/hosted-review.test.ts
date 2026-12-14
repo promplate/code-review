@@ -45,7 +45,7 @@ exec '${process.execPath}' "$@"
 `);
   executable("tail", "#!/bin/sh\nexit 0\n");
   executable("sleep", "#!/bin/sh\nexit 0\n");
-  executable("curl", "#!/bin/sh\n[ \"$TEST_MODE\" = late-connection ] || printf 'HTTP/2 200\\r\\nContent-Type: text/event-stream\\r\\n\\r\\n'\nexec /bin/sleep 30\n");
+  executable("curl", "#!/bin/sh\n[ \"$1\" != --head ] || exit 22\n[ \"$TEST_MODE\" = late-connection ] || printf 'HTTP/2 200\\r\\nContent-Type: text/event-stream\\r\\n\\r\\n'\nexec /bin/sleep 30\n");
   executable("gh", `#!${process.execPath}
 import {appendFileSync, existsSync, readFileSync} from 'node:fs';
 const args=process.argv.slice(2), path=args[1], mode=process.env.TEST_MODE, temp=process.env.RUNNER_TEMP;
