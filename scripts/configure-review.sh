@@ -13,19 +13,28 @@ bash "$GITHUB_ACTION_PATH/scripts/retry.sh" bash -ec '
   bot_id=$(gh api "users/$BOT_LOGIN" --jq .id)
   git config user.email "$bot_id+$BOT_LOGIN@users.noreply.github.com"
 ' </dev/null
+# Only these fixed operation names and the exit code may reach a public check. Installer output can contain private registry URLs.
+configure_failed() {
+  configure_error="Could not $1 (exit $2)."
+  printf '::error::%s\n' "$configure_error" >&2
+  if [ "${REVIEW_HOSTED:-}" != true ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
+    printf 'error=%s\n' "$configure_error" >> "$GITHUB_OUTPUT" || true
+  fi
+  exit "$2"
+}
 if ! command -v codex > /dev/null; then
   # A reused runner may already carry Codex; otherwise it is installed inside the job instead of the runner's global bin.
   mkdir -p "$RUNNER_TEMP/codex"
-  bun add --cwd "$RUNNER_TEMP/codex" --silent "@openai/codex${CODEX_VERSION:+@$CODEX_VERSION}"
+  bun add --cwd "$RUNNER_TEMP/codex" --silent "@openai/codex${CODEX_VERSION:+@$CODEX_VERSION}" >/dev/null 2>&1 || configure_failed 'install @openai/codex with Bun' "$?"
   export PATH="$RUNNER_TEMP/codex/node_modules/.bin:$PATH"
   # Actions runs later steps in fresh shells; hosted callers keep the export above.
   [ -z "${GITHUB_PATH:-}" ] || printf '%s\n' "$RUNNER_TEMP/codex/node_modules/.bin" >> "$GITHUB_PATH"
 fi
-CODEX_BIN=$(command -v codex)
+CODEX_BIN=$(command -v codex) || configure_failed 'find codex on PATH after installation' "$?"
 CODEX_RUNTIME=
 # Bun runs the npm launcher, but native binaries and shell wrappers execute directly.
 case "$(file -Lb "$CODEX_BIN")" in *JavaScript*|*Node.js*|*node\ script*) CODEX_RUNTIME="$GITHUB_ACTION_PATH/scripts/review-bun.sh" ;; esac
-RUNTIME_INFO="Bun $(bun --version); $(${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" --version)"
+RUNTIME_INFO="Bun $(bun --version); $(${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" --version 2>/dev/null)" || configure_failed 'run codex --version' "$?"
 export CODEX_BIN CODEX_RUNTIME RUNTIME_INFO
 mkdir -p "$CODEX_HOME"
 # A literal input wins over the file it replaces, so a caller can override a repository's config for one run.
@@ -111,7 +120,7 @@ if [ -n "${REVIEW_TRACE_RELAY_URL:-}" ]; then
 # Existing non-hosted callers retain their explicitly configured tracing.
 elif [ -n "${LANGFUSE_PUBLIC_KEY:-}" ] || [ -f ~/.codex/langfuse.json ]; then
   mkdir -p "$RUNNER_TEMP/langfuse"
-  bun add --cwd "$RUNNER_TEMP/langfuse" --silent @langfuse/codex-observability-plugin
+  bun add --cwd "$RUNNER_TEMP/langfuse" --silent @langfuse/codex-observability-plugin >/dev/null 2>&1 || configure_failed 'install the Langfuse plugin with Bun' "$?"
   printf '[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "bun %s/langfuse/node_modules/@langfuse/codex-observability-plugin/dist/index.mjs"\ntimeout = 30\n' "$RUNNER_TEMP" >> "$CODEX_HOME/config.toml"
   # The plugin is disabled by default and keys do not enable it; only the job's own keys are ours to switch on.
   [ -z "$LANGFUSE_PUBLIC_KEY" ] || export TRACE_TO_LANGFUSE=true

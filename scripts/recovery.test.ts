@@ -156,6 +156,30 @@ exit 1
   }
 });
 
+test.each([
+  ["install", 17, "install @openai/codex with Bun"],
+  ["missing", 1, "find codex on PATH after installation"],
+  ["version", 29, "run codex --version"],
+] as const)("a silent Codex setup failure reaches the check (%s)", (mode, code, operation) => {
+  const setup = fixture(), script = `
+    PATH=/no/tools
+    git() { :; }; bash() { :; }; mkdir() { :; }; file() { :; }
+    bun() { [ "$MODE" != install ] || { echo "$CODEX_VERSION" >&2; return 17; }; }
+    if [ "$MODE" = version ]; then codex() { echo "$CODEX_VERSION"; return 29; }; fi
+  `;
+  const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", script + step("Configure codex").run], { env: { ...setup.env, MODE: mode, CODEX_VERSION: "private-input" } });
+  const summary = `Could not ${operation} (exit ${code}).`;
+  expect(result.exitCode).toBe(code);
+  expect(result.stderr.toString().trim()).toBe(`::error::${summary}`);
+  expect(result.stdout.toString()).toBe("");
+  expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toBe(`error=${summary}\n`);
+  executable(setup.dir, "gh", '#!/bin/sh\ncat > "$RUNNER_TEMP/closed.json"\n');
+  const close = "Close check run on failure or cancellation";
+  expect(step(close).env.CONFIGURE_ERROR).toBe(`\${{ steps.${step("Configure codex").id}.outputs.error }}`);
+  expect(run(close, setup, { CONFIGURE_ERROR: summary }).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.dir, "closed.json"), "utf8"))).toMatchObject({ conclusion: "neutral", output: { summary } });
+});
+
 test.each([false, true])("config files preserve the model's session identity and reach Codex (literal override: %s)", (override) => {
   const setup = fixture({});
   executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
