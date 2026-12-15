@@ -83,7 +83,11 @@ test("an unavailable or invalid HEAD never reuses a previous run's cursor", () =
 test.each([
   ["empty reply", "", true],
   ["truncated headers", `HTTP/1.1 200 OK\r\nX-Review-Replay-Cursor: ${cursor(3)}\r\n`, true],
+  ["truncated blank line", `HTTP/1.1 200 OK\r\nX-Review-Replay-Cursor: ${cursor(3)}\r\n\r`, true],
   ["draining", "HTTP/1.1 503 Unavailable\r\nRetry-After: 1\r\n\r\n", true],
+  ["zero-padded delay", "HTTP/1.1 429 Limited\r\nRetry-After: 01\r\n\r\n", true],
+  ["connection timeout", "HTTP/1.1 522 Connection Timed Out\r\n\r\n", true],
+  ["origin timeout", "HTTP/1.1 524 A Timeout Occurred\r\n\r\n", true],
   ["deferred", "HTTP/1.1 429 Limited\r\nRetry-After: 30\r\n\r\n", false],
   ["legacy", "HTTP/1.1 405 Method Not Allowed\r\n\r\n", false],
 ] as const)("the cursor probe handles %s before the first GET", async (scenario, first, retry) => {

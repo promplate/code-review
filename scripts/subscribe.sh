@@ -10,16 +10,17 @@ if [ "${1:-}" = --prepare ]; then
   [ -n "${EVENTS_URL:-}" ] || exit 0
   # curl --retry misses TLS failures and empty replies. Even a successful HEAD can end mid-header.
   for attempt in 1 2; do
-    probe=$(curl --head -s --max-time 3 --suppress-connect-headers "$EVENTS_URL" | awk '
+    # Append text so awk cannot mistake a lone CR at EOF for a complete blank line.
+    probe=$(curl --head -s --max-time 3 --suppress-connect-headers --write-out 'end\n' "$EVENTS_URL" | awk '
       /^HTTP\// { status = $2; baseline = ""; complete = deferred = 0; next }
       /^\r?$/ { complete = 1; next }
       /^[ \t]/ { baseline = ""; next }
-      tolower($0) ~ /^retry-after:/ && $0 !~ /:[ \t]*[01][ \t]*\r?$/ { deferred = 1 }
+      tolower($0) ~ /^retry-after:/ && $0 !~ /^[^:]*:[ \t]*0*[01][ \t]*\r?$/ { deferred = 1 }
       tolower($0) ~ /^x-review-replay-cursor:/ { baseline = $0; sub(/^[^:]*:[ \t]*/, "", baseline); sub(/[ \t\r]*$/, "", baseline) }
       END {
         if (!complete || status ~ /^1/) print "incomplete headers"
         else if (status == 200 && baseline ~ /^r1:[0-9a-f-]+:(0|[1-9][0-9]*)$/) print baseline
-        else if (status ~ /^(408|429|500|502|503|504)$/) print "HTTP " status (deferred ? " (Retry-After)" : "")
+        else if (status ~ /^(408|429|500|502|503|504|522|524)$/) print "HTTP " status (deferred ? " (Retry-After)" : "")
       }
     ') || probe="curl $?"
     case "$probe" in
