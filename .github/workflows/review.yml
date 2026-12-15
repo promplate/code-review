@@ -34,7 +34,7 @@ on:
       broker:
         description: Service that exchanges the job's OIDC token for an installation token of the App and relays webhooks.
         type: string
-        default: https://review-broker.promplate.dev
+        default: https://api.promplate.dev
       encrypt-snapshots:
         description: Encrypt session snapshots in artifacts or git refs, and debug artifacts, with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
         type: boolean
