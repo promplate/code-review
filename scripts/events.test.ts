@@ -1280,12 +1280,15 @@ test("live PR review requests and milestones identify each target once per deliv
   const added = change("milestoned", { milestone: { number: 3, title: "private" } }, "four");
   const removed = change("demilestoned", { milestone: { number: 3, description: "private" } }, "five");
   const invalid = change("milestoned", { milestone: { number: "private" } }, "six");
-  const { contexts } = runLoggedHook(first + second + first + team + added + removed + invalid);
+  const malformed = change("review_requested", { requested_reviewer: 1, requested_team: [] }, "seven") + change("milestoned", { milestone: false }, "eight");
+  const { contexts } = runLoggedHook(first + second + first + team + malformed + added + removed + invalid);
   const base = { event: "pull_request", sender: human, pull_request };
   expect(contexts).toEqual([
     { ...base, action: "review_requested", requested_reviewer: { login: "alice" } },
     { ...base, action: "review_requested", requested_reviewer: { login: "bob" } },
     { ...base, action: "review_request_removed", requested_team: { slug: "core" } },
+    { ...base, action: "review_requested" },
+    { ...base, action: "milestoned" },
     { ...base, action: "milestoned", milestone: { number: 3 } },
     { ...base, action: "demilestoned", milestone: { number: 3 } },
     { ...base, action: "milestoned" },
