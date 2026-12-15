@@ -8,14 +8,28 @@ if [ "${1:-}" = --prepare ]; then
   # Snapshot before reading GitHub state. Taking a new snapshot after a failed GET would skip events in the outage.
   rm -f -- "$initial"
   [ -n "${EVENTS_URL:-}" ] || exit 0
-  # curl before 7.84 lacks %header. Only the final response can supply the cursor.
-  cursor=$(curl --head -fs --max-time 3 --retry 1 --retry-max-time 4 --suppress-connect-headers "$EVENTS_URL" | awk '
-    /^HTTP\// { status = $2; baseline = ""; next }
-    /^[ \t]/ { baseline = "" }
-    tolower($0) ~ /^x-review-replay-cursor:/ { baseline = $0; sub(/^[^:]*:[ \t]*/, "", baseline); sub(/[ \t\r]*$/, "", baseline) }
-    END { if (status == 200 && baseline ~ /^r1:[0-9a-f-]+:(0|[1-9][0-9]*)$/) print baseline }
-  ') || exit 0
-  if [ -n "$cursor" ]; then printf '%s\n' "$cursor" > "$initial"; fi
+  # curl --retry misses TLS failures and empty replies. Even a successful HEAD can end mid-header.
+  for attempt in 1 2; do
+    probe=$(curl --head -s --max-time 3 --suppress-connect-headers "$EVENTS_URL" | awk '
+      /^HTTP\// { status = $2; baseline = ""; complete = deferred = 0; next }
+      /^\r?$/ { complete = 1; next }
+      /^[ \t]/ { baseline = ""; next }
+      tolower($0) ~ /^retry-after:/ && $0 !~ /:[ \t]*[01][ \t]*\r?$/ { deferred = 1 }
+      tolower($0) ~ /^x-review-replay-cursor:/ { baseline = $0; sub(/^[^:]*:[ \t]*/, "", baseline); sub(/[ \t\r]*$/, "", baseline) }
+      END {
+        if (!complete || status ~ /^1/) print "incomplete headers"
+        else if (status == 200 && baseline ~ /^r1:[0-9a-f-]+:(0|[1-9][0-9]*)$/) print baseline
+        else if (status ~ /^(408|429|500|502|503|504)$/) print "HTTP " status (deferred ? " (Retry-After)" : "")
+      }
+    ') || probe="curl $?"
+    case "$probe" in
+      r1:*) printf '%s\n' "$probe" > "$initial"; exit 0 ;;
+      "") exit 0 ;; # Legacy brokers may not implement HEAD.
+      *Retry-After*) break ;;
+    esac
+    if [ "$attempt" = 1 ]; then sleep 1; fi
+  done
+  printf '::warning::SSE cursor probe failed (%s). Events before the first subscription may be missed.\n' "$probe" >&2
   exit 0
 fi
 rm -f -- "$cursor_file" "$ready_file" "$gap_file" "$RUNNER_TEMP/sse-replay.scanned"

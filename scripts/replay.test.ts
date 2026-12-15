@@ -80,6 +80,45 @@ test("an unavailable or invalid HEAD never reuses a previous run's cursor", () =
   }
 });
 
+test.each([
+  ["empty reply", "", true],
+  ["truncated headers", `HTTP/1.1 200 OK\r\nX-Review-Replay-Cursor: ${cursor(3)}\r\n`, true],
+  ["draining", "HTTP/1.1 503 Unavailable\r\nRetry-After: 1\r\n\r\n", true],
+  ["deferred", "HTTP/1.1 429 Limited\r\nRetry-After: 30\r\n\r\n", false],
+  ["legacy", "HTTP/1.1 405 Method Not Allowed\r\n\r\n", false],
+] as const)("the cursor probe handles %s before the first GET", async (scenario, first, retry) => {
+  const { dir, env } = fixture(), initial = join(dir, "sse-replay.initial");
+  const requests: string[] = [];
+  // A normal HTTP server would finish the headers on our behalf.
+  const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data(socket, bytes) {
+    requests.push(bytes.toString().split(" ")[0]);
+    socket.end(requests.length === 1 ? first : `HTTP/1.1 200 OK\r\nX-Review-Replay-Cursor: ${cursor(7)}\r\n\r\n`);
+  } } });
+  try {
+    env.EVENTS_URL = `http://127.0.0.1:${server.port}/events/42?sig=fixture`;
+    const child = Bun.spawn(["bash", join(scripts, "subscribe.sh"), "--prepare"], { env, stderr: "pipe", timeout: 5000 });
+    expect(await child.exited).toBe(0);
+    const warnings = await new Response(child.stderr).text();
+    if (scenario === "deferred") expect(warnings).toContain("HTTP 429 (Retry-After)");
+    else expect(warnings).toBe("");
+    expect(requests).toEqual(retry ? ["HEAD", "HEAD"] : ["HEAD"]);
+    expect(existsSync(initial) ? readFileSync(initial, "utf8").trim() : "").toBe(retry ? cursor(7) : "");
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("a failed cursor probe stops after two attempts and warns without the signed URL", () => {
+  const { dir, env } = fixture();
+  writeFileSync(join(dir, "curl"), '#!/bin/sh\necho HEAD >> "$RUNNER_TEMP/calls"\nexit 35\n', { mode: 0o755 });
+  const result = Bun.spawnSync(["bash", join(scripts, "subscribe.sh"), "--prepare"], { env, timeout: 4000 });
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(join(dir, "calls"), "utf8")).toBe("HEAD\nHEAD\n");
+  expect(result.stderr.toString()).toMatch(/^::warning::SSE cursor probe failed \(curl 35\)\.[^\n]+\n$/);
+  expect(result.stderr.toString()).not.toContain(env.EVENTS_URL);
+  expect(existsSync(join(dir, "sse-replay.initial"))).toBe(false);
+});
+
 test("the first failed GET retries from the prepared cursor without prompting the model", async () => {
   const { dir, env } = fixture(), calls: string[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
