@@ -93,6 +93,11 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
           changes: (if $body.changes.base then {base: {ref: {from: $body.changes.base.ref.from}}} else null end)} else {} end)
       + (if $frame.event == "pull_request" and ($body.action | IN("labeled", "unlabeled")) then {label: {name: $body.label.name}} else {} end)
       + (if $frame.event == "pull_request" and ($body.action | IN("assigned", "unassigned")) then {assignee: {login: $body.assignee.login}} else {} end)
+      + (if $frame.event == "pull_request" and ($body.action | IN("review_requested", "review_request_removed")) then
+          if ($body.requested_reviewer.login | type) == "string" then {requested_reviewer: {login: $body.requested_reviewer.login}}
+          elif ($body.requested_team.slug | type) == "string" then {requested_team: {slug: $body.requested_team.slug}} else {} end
+        else {} end)
+      + (if $frame.event == "pull_request" and ($body.action | IN("milestoned", "demilestoned")) and ($body.milestone.number | type) == "number" then {milestone: {number: $body.milestone.number}} else {} end)
       + (if $frame.event == "issues" then {issue: {number: $body.issue.number, state: $body.issue.state,
           title: ($body.issue.title | clip(200)), body: (($body.issue.body // "") | clip(2000)), html_url: ($body.issue.html_url | repo_url)}} else {} end)
       # The writer who deleted a comment is not necessarily the author of its text.

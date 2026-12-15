@@ -31,7 +31,7 @@ Verify the webhook signature and repository. Send the [envelope](../scripts/sse-
 
 Keep `delivery` stable across retries and replay. To deduplicate a webhook against the workflow trigger, match the key in [action.yml](../action.yml). It maps `pull_request_target` to `pull_request` and takes the first 40 lowercase hex digits of SHA-256 over five colon-separated fields (event, action, object ID, SHA, timestamp or edit data). Preserve empty fields.
 
-Use `webhook:<X-GitHub-Delivery>` for `check_run` and `pull_request_review_thread`, where [repeated transitions](../scripts/events.test.ts) can have identical bodies. Use it also for `issues`, `deployment_status` and PR label and assignee changes. The trigger key omits the issue, deployment status, label or assignee, so the hook would discard later events with the same key.
+Use the trigger key for the five `pull_request` actions in the [default workflow](../.github/workflows/agent.yml) — `opened`, `synchronize`, `reopened`, `ready_for_review` and `edited`. Use `webhook:<X-GitHub-Delivery>` for all other `pull_request` actions and for `issues`, `deployment_status`, `check_run` and `pull_request_review_thread`. [Distinct events](../scripts/events.test.ts) can share a trigger key or even have identical bodies. If a custom workflow starts reviews on additional PR actions, the action cannot match their delivery GUIDs to its trigger key.
 
 ## Replay on reconnect
 
