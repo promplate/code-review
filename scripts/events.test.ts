@@ -80,6 +80,8 @@ if (argv[1].includes("/actions/workflows/")) {
   process.exit(0);
 }
 const actions = argv[1].includes("/actions/runs");
+// A fast check response can let the waiter reap tail before the wrapper records its PID.
+if (!actions) for (const deadline = performance.now() + 1000; !Bun.file(dir + "/tail-pid").size && performance.now() < deadline;) Bun.sleepSync(5);
 const countFile = dir + (actions ? "/workflow-calls" : "/calls");
 const count = existsSync(countFile) ? Number(readFileSync(countFile, "utf8")) : 0;
 writeFileSync(countFile, String(count + 1));
