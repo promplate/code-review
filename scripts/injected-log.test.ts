@@ -398,6 +398,23 @@ test.each([0, 7])("review log cleanup preserves exit code %i and drains its fina
   expect(() => process.kill(Number(readFileSync(join(dir, "tail.pid"), "utf8")), 0)).toThrow();
 });
 
+test("termination just after forking the log tail reaps the pending FIFO writer", () => {
+  const { dir, env } = fixture();
+  const source = readFileSync(join(import.meta.dir, "injected-log.sh"), "utf8");
+  // Interrupt the worker before its next command, even on machines where startup normally wins the race.
+  const interrupted = source.replace(/^tail .* &$/m, line => `${line}\necho "$!" > "$RUNNER_TEMP/writer.pid"\nkill -TERM "$$"`);
+  const result = Bun.spawnSync(["bash", "-c", interrupted, "worker", join(dir, "injected.log")], { env, stdout: "ignore", stderr: "ignore", timeout: 3000 });
+  const pid = Number(readFileSync(join(dir, "writer.pid"), "utf8"));
+  expect(pid).toBeGreaterThan(1);
+  try {
+    expect(() => process.kill(pid, 0)).toThrow();
+  } catch (error) {
+    process.kill(pid, "SIGKILL");
+    throw error;
+  }
+  expect(result.exitCode).toBe(0);
+});
+
 test("a failed end-marker write cannot hang cleanup or replace the review result", () => {
   const { dir, env } = fixture();
   const source = readFileSync(join(import.meta.dir, "run-review.sh"), "utf8");

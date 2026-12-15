@@ -4,21 +4,22 @@ set -o pipefail
 # The worker owns its tail so the end marker drains every delivered event before both processes exit.
 # Bash 3.2 cannot wait for a process substitution. Start tail as a background job so cleanup can reap it.
 pipe_dir=$(mktemp -d "$RUNNER_TEMP/injected.XXXXXX") || exit 1
-tail_pid=
 cleanup() {
+  # TERM can arrive before a separate assignment saves the PID of our only background job.
+  local tail_pid=$!
   if [ -n "$tail_pid" ]; then
-    kill "$tail_pid" 2>/dev/null || true
+    # The writer can still have our TERM trap while opening the FIFO, before exec.
+    kill -KILL "$tail_pid" 2>/dev/null || true
     wait "$tail_pid" 2>/dev/null || true
   fi
   rm -f "$pipe_dir/stream"
   rmdir "$pipe_dir"
 }
 trap cleanup EXIT
+trap 'exit 0' TERM INT
 mkfifo "$pipe_dir/stream" || exit 1
 tail -n +1 -f "$1" > "$pipe_dir/stream" 2>/dev/null &
-tail_pid=$!
 exec 3< "$pipe_dir/stream" || exit 1
-trap 'exit 0' TERM INT
 # A macOS runner's bash is 3.2, which has no associative arrays, so the lookup cache is two parallel lists.
 # A run only ever probes a handful of keys, and a miss is cached too so a matrix does not repeat a denied lookup per job.
 nkeys=0 workflow_keys=() workflow_values=() cached_value=
