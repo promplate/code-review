@@ -104,7 +104,7 @@ Each run seeds the webhook that started it into its event stream in the same sha
 
 - Only people with write access and other apps' review activity can steer a review; other apps' ordinary comments are ignored, as are the App's own.
 - Editing a pull request's title or description starts a review of the new text, and a running review receives it through the same stream.
-- The review treats a relayed new issue or pull request as related work only when its author can write and its title or description names the reviewed subject — a bare `#7` or this repository's `owner/repo#7`. A different subject like `#71`, another repository's reference and untrusted authors never do. Side issues require an App subscribed to `issues` and a broker that relays those events; the default App subscribes to `pull_request` but not `issues`.
+- The review treats a relayed new issue or pull request as related work only when its author can write and its title or description names the reviewed subject — a bare `#7` or this repository's `owner/repo#7`. A different subject like `#71`, another repository's reference and untrusted authors never do. Side issues require an App subscribed to `issues`, at least **Issues** read access on the installation and a broker that relays those events. The default App subscribes to both `pull_request` and `issues`.
 - All authorized triggers for a PR share one concurrency group. `queue: max` preserves up to 100 pending runs while the active review consumes SSE updates; unauthorized discussion events never take a queue slot, so they cannot cancel a new head's review. A run still authorizing or waiting for the group has consumed no head, so it does not make a newer run skip.
 - While a review runs, its SSE subscription takes the comments live; a synchronous tool hook records them before the model's next message, and a blocked stop catches whatever arrives after the last tool call.
 - Completed checks on the reviewed head wake a review that waits for CI; the review's own check runs and suites never do.
@@ -218,7 +218,7 @@ PR conversation comments use the issue-comment endpoints, but [creating, editing
 
 To review as your own GitHub App, deploy a [compatible broker](docs/broker-protocol.md) with that App's credentials and set `with.broker` on the action or reusable workflow to its HTTPS origin, such as `https://review-broker.example.com`. Both default to `https://api.promplate.dev`. The action learns which login it acts as from the token it mints, so workflows never name the App.
 
-Preview deployment notifications require an App with **Deployments** read access and a `deployment_status` webhook subscription, plus a broker that relays those events. A review displays terminal statuses only for its current head. The default App does not subscribe to `deployment_status`, so preview notifications are not available through the default setup.
+Preview deployment notifications require a `deployment_status` webhook subscription, **Deployments** read access on the installation and a broker that relays those events. The default App subscribes to `deployment_status`. A review considers only terminal statuses for its current head.
 
 A broker may return `{ "skip": true }` from its token endpoint to skip this invocation. The action sends `X-Review-Target: pull_request` for PR reviews and `other` for custom tasks or issue and branch work, so a broker can route those independently. Routing and any external execution service belong to the broker.
 
