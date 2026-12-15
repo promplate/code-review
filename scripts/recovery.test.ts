@@ -180,6 +180,18 @@ test.each([
   expect(JSON.parse(readFileSync(join(setup.dir, "closed.json"), "utf8"))).toMatchObject({ conclusion: "neutral", output: { summary } });
 });
 
+test("only a failed review step can report the fixed login hint on the check", () => {
+  const setup = fixture(), close = "Close check run on failure or cancellation";
+  executable(setup.dir, "gh", '#!/bin/sh\ncat > "$RUNNER_TEMP/closed.json"\n');
+  expect(step(close).env.REVIEW_OUTCOME).toBe(`\${{ steps.${step("Run codex review").id}.outcome }}`);
+  writeFileSync(join(setup.dir, "codex-reauth"), "private-input");
+  for (const REVIEW_OUTCOME of ["failure", "success", "skipped"]) {
+    expect(run(close, setup, { REVIEW_OUTCOME }).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(setup.dir, "closed.json"), "utf8")).output.summary).toBe(REVIEW_OUTCOME === "failure"
+      ? "Codex could not refresh the access token because the refresh token was already used. Sign in again and update the review credentials." : "Codex failed before posting a verdict.");
+  }
+});
+
 test.each([false, true])("config files preserve the model's session identity and reach Codex (literal override: %s)", (override) => {
   const setup = fixture({});
   executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");

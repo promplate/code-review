@@ -10,7 +10,7 @@ if [ -n "${REVIEW_TRACE_RELAY_URL:-}" ]; then
 fi
 # Self-hosted runners can retain temp files from an earlier job. Neither its verdict
 # nor its supersession marker can authorize publishing (or skipping) this review.
-rm -f -- "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/published-head" "$RUNNER_TEMP/last-message.md"
+rm -f -- "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/published-head" "$RUNNER_TEMP/last-message.md" "$RUNNER_TEMP/codex-reauth"
 # Prices come from https://github.com/pydantic/genai-prices; installing it while Codex reviews keeps it off the critical path.
 # Start it in this step so the shell that reports usage can wait for its own child.
 (mkdir -p "$RUNNER_TEMP/prices" && cd "$RUNNER_TEMP/prices" && bun add --silent @pydantic/genai-prices > install.log 2>&1) &
@@ -141,7 +141,7 @@ fresh() {
 codex_patches() { "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/codex-patches.mjs" "$@"; }
 # One process owns stdout: the activity worker renders into a file and this multiplexer prints it between records.
 # Tool progress goes to this log because a delayed Check PATCH could overwrite the verdict.
-log() { codex_patches "${1:-}" | jq --unbuffered -c -f "$GITHUB_ACTION_PATH/scripts/codex-log.jq" | bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs"; }
+log() { codex_patches "${1:-}" --login-hint | jq --unbuffered -c -f "$GITHUB_ACTION_PATH/scripts/codex-log.jq" | bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/log-mux.mjs"; }
 # Hook deliveries never reach the exec stream, so the hook writes them aside and this tail shows them as they land.
 # The worker frames each formatted record for the same writer as the tool log, including while Codex is quiet.
 : > "$RUNNER_TEMP/injected.log"
@@ -201,7 +201,7 @@ baseline=
 if [ -z "$FORK_KEY" ] && [ -s "$CODEX_HOME/last-thread-id" ]; then
   baseline=$(codex_patches --baseline "$(cat "$CODEX_HOME/last-thread-id")")
 fi
-review < /dev/null 2>&1 | tee "$RUNNER_TEMP/codex.jsonl" | log "$baseline" && ran=1
+review < /dev/null 2>&1 | tee "$RUNNER_TEMP/codex.jsonl" | log "$baseline" && ran=1 || codex_status=${PIPESTATUS[0]}
 # A thread recorded under another model or provider cannot be replayed or resumed; its work is lost, the review is not.
 # Only a failed resume itself counts: the same words inside agent output are not a reason to start over.
 if grep -Eq '^(Error: .*|.*"type":"(error|turn\.failed)".*)(unsupported_persisted_item_context|modelProviderMismatch)' "$RUNNER_TEMP/codex.jsonl"; then
@@ -209,7 +209,7 @@ if grep -Eq '^(Error: .*|.*"type":"(error|turn\.failed)".*)(unsupported_persiste
   rm -f "$CODEX_HOME/last-thread-id"
   resume_compactions=0
   : > "$RUNNER_TEMP/codex.jsonl"
-  fresh < /dev/null 2>&1 | tee "$RUNNER_TEMP/codex.jsonl" | log && ran=1
+  fresh < /dev/null 2>&1 | tee "$RUNNER_TEMP/codex.jsonl" | log && ran=1 || codex_status=${PIPESTATUS[0]}
 fi
 # A turn that fails after the review is complete, such as when the provider is at capacity for the next turn, still leaves the verdict it produced.
 [ "$AGENT" = true ] || [ "$ran" = 1 ] || jq -Rrs '[split("\n")[] | fromjson? | objects | select(.type == "item.completed" and .item.type == "agent_message") | .item.text] | last // empty' \
@@ -248,6 +248,8 @@ diagnose() {
     else "ok" end' "$RUNNER_TEMP/review.json" 2>/dev/null) || problem="the JSON did not parse"
   if [ "$problem" = ok ]; then problem=; fi
 }
+# A recovered verdict takes precedence over a late authentication error.
+if [ -f "$RUNNER_TEMP/codex-reauth" ] && { [ "$ran" = 1 ] || [ "$codex_status" = 0 ] || verdict; }; then rm -f "$RUNNER_TEMP/codex-reauth"; fi
 # An unusable answer is asked again a bounded number of times, naming what was wrong each time.
 retries=${VERDICT_RETRIES:-4}
 [[ "$retries" =~ ^[0-9]+$ ]] || retries=4
@@ -267,10 +269,12 @@ while [ "$AGENT" != true ] && [ "$attempt" -lt "$retries" ] && ! verdict && [ -s
     "$(cat "$CODEX_HOME/last-thread-id")" \
     "Your previous reply could not be published because $problem. Reply for $SUBJECT now with the full review JSON, running no further commands, with every field named as in $GITHUB_ACTION_PATH/review-schema.json. Include a commits entry for $HEAD_SHA — the commit this run publishes for — and if that entry is failure, the overall conclusion must be failure and the summary must say what blocks it. Put whatever remains unknown into the summary and judge on what you verified." \
     < /dev/null 2>&1 | tee -a "$RUNNER_TEMP/codex.jsonl" | log "$retry_baseline" || {
-      retry_status=$?
+      retry_status=$? codex_status=${PIPESTATUS[0]}
+      [ "$codex_status" != 0 ] || rm -f "$RUNNER_TEMP/codex-reauth"
       supersede_stale_hosted_check
       [ -s "$RUNNER_TEMP/superseded" ] || exit "$retry_status"
     }
+  rm -f "$RUNNER_TEMP/codex-reauth"
 done
 # Use this run's per-response usage: resumed exec streams can report cumulative session totals.
 # The line and the requests the price reads come from one pass.
