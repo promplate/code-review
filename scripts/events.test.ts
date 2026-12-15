@@ -80,11 +80,14 @@ if (argv[1].includes("/actions/workflows/")) {
   process.exit(0);
 }
 const actions = argv[1].includes("/actions/runs");
-// A fast check response can let the waiter reap tail before the wrapper records its PID.
-if (!actions) for (const deadline = performance.now() + 1000; !Bun.file(dir + "/tail-pid").size && performance.now() < deadline;) Bun.sleepSync(5);
 const countFile = dir + (actions ? "/workflow-calls" : "/calls");
 const count = existsSync(countFile) ? Number(readFileSync(countFile, "utf8")) : 0;
 writeFileSync(countFile, String(count + 1));
+// A fast check response can let the waiter reap tail before the wrapper records its PID.
+while (!actions && !Bun.file(dir + "/tail-pid").size) {
+  if (Date.now() >= Number(process.env.MOCK_DEADLINE)) throw new Error("Timed out waiting for tail-pid");
+  Bun.sleepSync(5);
+}
 const response = JSON.parse(readFileSync(dir + (actions ? "/workflow-responses.json" : "/responses.json"), "utf8"))[count]
   ?? (actions ? { pages: [argv[1].includes("?") ? { workflow_runs: [] } : { workflow_id: 42 }] } : undefined);
 if (!response) { console.error("unexpected API call"); process.exit(1); }
@@ -94,7 +97,9 @@ if (response.error) { console.error(response.error); process.exit(1); }
   // Keep the actual jq evaluator: mocking its JSON output would hide broken filters.
   executable(setup.dir, "jq", `#!/usr/bin/env bash\nprintf 'called\\n' >> "$RUNNER_TEMP/jq-calls"\nexec '${realJq}' "$@"\n`);
   executable(setup.dir, "tail", `#!/usr/bin/env bash\nprintf '%s' "$$" > "$RUNNER_TEMP/tail-pid"\nexec '${realTail}' "$@"\n`);
-  const result = Bun.spawnSync(["bash", join(scripts, "wait-ci.sh"), "head", ...args], { env: { ...setup.env, GH_CONFIG_DIR: join(setup.dir, "gh-config"), GH_TOKEN: "", GITHUB_TOKEN: "", ACTIONS_TOKEN: "", ...extraEnv }, timeout: Math.max(3000, (Number(extraEnv.WAIT_CI_TIMEOUT) || 0) * 1000 + 2000) });
+  const timeout = Math.max(3000, (Number(extraEnv.WAIT_CI_TIMEOUT) || 0) * 1000 + 2000);
+  const env = { ...setup.env, GH_CONFIG_DIR: join(setup.dir, "gh-config"), GH_TOKEN: "", GITHUB_TOKEN: "", ACTIONS_TOKEN: "", ...extraEnv, MOCK_DEADLINE: String(Date.now() + timeout) };
+  const result = Bun.spawnSync(["bash", join(scripts, "wait-ci.sh"), "head", ...args], { env, timeout });
   return { ...setup, result, calls: Number(readFileSync(join(setup.dir, "calls"), "utf8")) };
 }
 
@@ -110,7 +115,7 @@ function expectTailReleased(dir: string) {
 afterEach(() => {
   for (const dir of homes.splice(0)) {
     const pidFile = join(dir, "tail-pid");
-    if (existsSync(pidFile)) {
+    if (Bun.file(pidFile).size) {
       try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGTERM"); } catch (error: any) { if (error.code !== "ESRCH") throw error; }
     }
     rmSync(dir, { recursive: true, force: true });
