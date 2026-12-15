@@ -29,7 +29,9 @@ Return `200 OK` and `Content-Type: text/event-stream` on `GET`. End each frame w
 
 Verify the webhook signature and repository. Send the [envelope](../scripts/sse-frame.jq) on one `data: ` line. Use the GitHub event name for `event`, Unix milliseconds for `receivedAt` and the webhook JSON **string** for `body`. Set `writer` to `true` only after verifying the sender's repository write access.
 
-`delivery` identifies activity across retries and replay. Match the trigger key in [action.yml](../action.yml) to deduplicate a webhook the workflow has already seen. It maps `pull_request_target` to `pull_request` and takes the first 40 lowercase hex digits of SHA-256 over five colon-separated fields (event, action, object ID, SHA, timestamp or edit data). Preserve empty fields. For `check_run` and `pull_request_review_thread`, use `webhook:<X-GitHub-Delivery>` instead. [Repeated transitions](../scripts/events.test.ts) can have identical bodies.
+Keep `delivery` stable across retries and replay. To deduplicate a webhook against the workflow trigger, match the key in [action.yml](../action.yml). It maps `pull_request_target` to `pull_request` and takes the first 40 lowercase hex digits of SHA-256 over five colon-separated fields (event, action, object ID, SHA, timestamp or edit data). Preserve empty fields.
+
+Use `webhook:<X-GitHub-Delivery>` for `check_run` and `pull_request_review_thread`, where [repeated transitions](../scripts/events.test.ts) can have identical bodies. Use it also for `issues`, `deployment_status` and PR label and assignee changes. The trigger key omits the issue, deployment status, label or assignee, so the hook would discard later events with the same key.
 
 ## Replay on reconnect
 
@@ -60,4 +62,4 @@ The runner retries a transient `HEAD` failure once when possible. If `HEAD` yiel
 ## Optional snapshot endpoints
 
 - `POST /snapshot-key` takes an empty body. Return HTTP 200 with `{"key":"<base64>"}` encoding 32 bytes. Keep the key stable per numeric repository ID. The [client](../scripts/snapshot-crypto.ts) still needs it to restore encrypted snapshots after encryption is disabled. Key failures never permit plaintext fallback.
-- `POST /prune-snapshots` receives `{"saved":123,"older":[120,121]}` after an artifact upload. Verify the saved artifact is available and [candidates](../scripts/session-artifacts.sh) are older snapshots of the same session and repository before deleting any. The action ignores the response body and tolerates cleanup failures.
+- `POST /prune-snapshots` receives `{"saved":123,"older":[120,121]}` after an artifact upload. Verify the saved artifact is available and [candidates](../scripts/session-artifacts.sh) are older snapshots of the same session and repository before deleting any. The action prints the response body to the job log and tolerates cleanup failures.
