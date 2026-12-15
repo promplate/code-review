@@ -39,6 +39,7 @@ function fixture(mode = "success") {
 case " $* " in *" --stat "*) exec /bin/sleep 20 ;; esac
 exec '${Bun.which("git")}' "$@"\n`);
   executable("bun", `#!/usr/bin/env bash
+if [ "$1" = add ] && [ "$TEST_MODE" = plugin-install-fails ]; then echo "$LANGFUSE_PUBLIC_KEY" >&2; exit 35; fi
 if [ "$1" = add ] || [ "$PWD" = "$RUNNER_TEMP/prices" ]; then exit 0; fi
 if [ -n "$REVIEW_BUN_LOG" ]; then printf '%s\\t%s\\t%s\\n' "$PWD" "$1" "$2" >> "$REVIEW_BUN_LOG"; fi
 exec '${process.execPath}' "$@"
@@ -569,6 +570,15 @@ test("an invalid verdict on the current head still retries and reports the failu
   expect(result.stdout.toString()).toContain("Codex returned no usable verdict — it marked");
   expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8"))).toMatchObject({status: "failed", published: false});
   expect(existsSync(join(setup.temp, "superseded"))).toBe(false);
+});
+
+test("hosted Codex setup failures identify the failed installation without publishing its output", () => {
+  const setup = fixture("plugin-install-fails");
+  const result = setup.run({ LANGFUSE_PUBLIC_KEY: "private-input", REVIEW_TRACE_RELAY_URL: "" });
+  expect(result.exitCode).toBe(35);
+  const calls = readFileSync(join(setup.temp, "calls"), "utf8");
+  expect(calls).toContain("output[summary]=Could not install the Langfuse plugin with Bun (exit 35).");
+  expect(calls + result.stderr.toString()).not.toContain("private-input");
 });
 
 test.each(["codex-fails", "publish-fails", "ambiguous-check"])("hosted %s leaves the publication checkpoint uncommitted", mode => {
