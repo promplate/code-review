@@ -218,6 +218,8 @@ PR conversation comments use the issue-comment endpoints, but [creating, editing
 
 To review as your own GitHub App, deploy a [compatible broker](docs/broker-protocol.md) with that App's credentials and set `with.broker` on the action or reusable workflow to its HTTPS origin, such as `https://review-broker.example.com`. Both default to `https://api.promplate.dev`. The action learns which login it acts as from the token it mints, so workflows never name the App.
 
+If an older workflow still uses Promplate’s `workers.dev` or `review-broker.promplate.dev` endpoint, set `broker: https://api.promplate.dev` under `with`. This also overrides an old default in a pinned action. Upgrade a pinned reusable workflow first if it predates the [`broker` input](https://github.com/promplate/code-review/pull/94). Keep custom broker URLs unchanged.
+
 Preview deployment notifications require a `deployment_status` webhook subscription, **Deployments** read access on the installation and a broker that relays those events. The default App subscribes to `deployment_status`. A review considers only terminal statuses for its current head.
 
 A broker may return `{ "skip": true }` from its token endpoint to skip this invocation. The action sends `X-Review-Target: pull_request` for PR reviews and `other` for custom tasks or issue and branch work, so a broker can route those independently. Routing and any external execution service belong to the broker.
