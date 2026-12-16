@@ -862,6 +862,29 @@ test("debug artifacts use a per-job name and link to their own upload", () => {
   expect(readFileSync(summary, "utf8")).toContain(`(<${url}>)`);
 });
 
+test.each([["Archive Codex events", "archive"], ["Upload Codex events", "upload"]])("%s failure points to the log and only a confirmed session snapshot", (name, stage) => {
+  const report = step("Report missing debug events"), saved = step("Save the session snapshot to its ref");
+  expect(report.if).toContain(`steps.${step(name).id}.outcome == 'failure'`);
+  expect(report["continue-on-error"]).toBe(true);
+  expect(report.env.SAVED_COMMIT).toContain(`steps.${saved.id}.outputs.saved == 'true'`);
+  expect(report.env.SAVED_COMMIT).toContain(`steps.${saved.id}.outputs.commit`);
+  expect(report.env.SAVED_COMMIT).not.toContain("restore-session-ref");
+  expect(report.env.FAILED_STAGE).toContain(`steps.${step("Archive Codex events").id}.outcome == 'failure' && 'archive' || 'upload'`);
+  expect(report.env.JOB_ID).toBe("${{ job.check_run_id }}");
+  const valid = "a".repeat(40);
+  for (const commit of [valid, "", "z".repeat(40)]) {
+    const setup = fixture(), summary = join(setup.dir, "summary.md");
+    writeFileSync(join(setup.dir, "codex.jsonl"), "private-value");
+    expect(run(report.name, setup, { GITHUB_STEP_SUMMARY: summary, FAILED_STAGE: stage, JOB_ID: "37", SAVED_COMMIT: commit }).exitCode).toBe(0);
+    const note = readFileSync(summary, "utf8");
+    expect(note).toContain(`Failed to ${stage} Codex debug events`);
+    expect(note).toContain("https://github.com/owner/repo/actions/runs/12/job/37");
+    expect(note).not.toContain("private-value");
+    expect(note.includes("snapshot")).toBe(commit === valid);
+    if (commit === valid) expect(note).toContain(`https://github.com/owner/repo/tree/${commit}`);
+  }
+});
+
 test.each([["", true], ["7", true], ["07", true], ["0", false], ["0.5", false], ["7days", false]] as const)("debug retention %j controls whether the log is archived", (days, saved) => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "codex.jsonl"), "{}\n");
