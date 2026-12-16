@@ -1271,6 +1271,30 @@ test("live PR label and assignee changes name what changed", () => {
   expect(contexts[1].assignee).toEqual({ login: "maintainer" });
 });
 
+test("live PR review requests and milestones identify each target once per delivery", () => {
+  const pull_request = { number: 7, head: { sha: "head" } };
+  const change = (action: string, target: object, guid: string) => frame("pull_request", { action, number: 7, pull_request, ...target }, `webhook:${guid}`);
+  const first = change("review_requested", { requested_reviewer: { login: "alice", id: 1 } }, "one");
+  const second = change("review_requested", { requested_reviewer: { login: "bob", id: 2 } }, "two");
+  const team = change("review_request_removed", { requested_team: { slug: "core", description: "private" } }, "three");
+  const added = change("milestoned", { milestone: { number: 3, title: "private" } }, "four");
+  const removed = change("demilestoned", { milestone: { number: 3, description: "private" } }, "five");
+  const invalid = change("milestoned", { milestone: { number: "private" } }, "six");
+  const malformed = change("review_requested", { requested_reviewer: 1, requested_team: [] }, "seven") + change("milestoned", { milestone: false }, "eight");
+  const { contexts } = runLoggedHook(first + second + first + team + malformed + added + removed + invalid);
+  const base = { event: "pull_request", sender: human, pull_request };
+  expect(contexts).toEqual([
+    { ...base, action: "review_requested", requested_reviewer: { login: "alice" } },
+    { ...base, action: "review_requested", requested_reviewer: { login: "bob" } },
+    { ...base, action: "review_request_removed", requested_team: { slug: "core" } },
+    { ...base, action: "review_requested" },
+    { ...base, action: "milestoned" },
+    { ...base, action: "milestoned", milestone: { number: 3 } },
+    { ...base, action: "demilestoned", milestone: { number: 3 } },
+    { ...base, action: "milestoned" },
+  ]);
+});
+
 test("issue runs propagate Codex failures without requiring a verdict", () => {
   const { dir, env } = fixture();
   mkdirSync(join(dir, "sessions"));
