@@ -117,7 +117,11 @@ step configure
 export MODEL_NAME="$("$GITHUB_ACTION_PATH/scripts/review-bun.sh" -e 'const c=Bun.TOML.parse(await Bun.file(process.argv[1]).text()); console.log(c.model || "default")' "$CODEX_HOME/config.toml")"
 step review
 review_started=true
-bash "$GITHUB_ACTION_PATH/scripts/run-review.sh"
+bash "$GITHUB_ACTION_PATH/scripts/run-review.sh" || {
+  code=$?
+  if [ -f "$RUNNER_TEMP/codex-reauth" ]; then configure_error="Codex could not refresh the access token because the refresh token was already used. Sign in again and update the review credentials."; fi
+  exit "$code"
+}
 if [ ! -s "$RUNNER_TEMP/superseded" ]; then
   step publish-check
   bash "$GITHUB_ACTION_PATH/scripts/publish-check.sh"

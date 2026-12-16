@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline";
+import { unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const MAX_READ = 16 * 1024 * 1024;
@@ -77,8 +78,15 @@ if (process.argv[2] === "--baseline") {
     } while (performance.now() < deadline);
   }
 
+  // Exec emits both records on a permanent login failure. An error alone can be retried.
+  // Each invocation handles one attempt, before stderr is wrapped as synthetic errors.
+  const reused = "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.";
+  let loginError = false, loginFailed = false;
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     const event = parse(line);
+    if (event?.type === "turn.started" || event?.type === "thread.started") loginError = false;
+    if (event?.type === "error") loginError = event.message === reused;
+    if (event?.type) loginFailed = loginError && event.type === "turn.failed" && event.error?.message === reused;
     if (event?.type === "thread.started") {
       thread = event.thread_id;
       paired = !!thread && (!baseline || (baseline.thread === thread && Number.isSafeInteger(baseline.offset)));
@@ -95,5 +103,11 @@ if (process.argv[2] === "--baseline") {
     // Keep stderr readable while feeding JSON to jq: its older raw-input reader corrupts split UTF-8 characters.
     if (event !== null && typeof event === "object" && !Array.isArray(event)) console.log(line);
     else console.log(JSON.stringify({ type: "error", message: line }));
+  }
+  if (process.argv[3] === "--login-hint" && process.env.RUNNER_TEMP) {
+    // Never copy a message into the public check, or trust a file left by the previous attempt.
+    const marker = join(process.env.RUNNER_TEMP, "codex-reauth");
+    try { unlinkSync(marker); } catch {}
+    if (loginFailed) try { writeFileSync(marker, "", { flag: "wx" }); } catch {}
   }
 }

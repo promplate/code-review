@@ -707,6 +707,7 @@ runs:
         [ -z "$TRACE_TO_LANGFUSE" ] || echo "TRACE_TO_LANGFUSE=$TRACE_TO_LANGFUSE" >> "$GITHUB_ENV"
 
     - name: Run codex review
+      id: review
       if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
       shell: bash
       env:
@@ -1012,13 +1013,18 @@ runs:
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         CONFIGURE_ERROR: ${{ steps.configure.outputs.error }}
+        REVIEW_OUTCOME: ${{ steps.review.outcome }}
       run: |
         # An attempted PATCH may have taken effect even when GitHub never confirms it.
         if [ "${{ steps.publish.outcome }}" != success ] && [ ! -e "$RUNNER_TEMP/check-publication-attempted" ]; then
           if [ "${{ job.status }}" = cancelled ]; then
             jq -n '{status: "completed", conclusion: "cancelled", output: {title: "Review cancelled", summary: "The run was cancelled before Codex posted a verdict."}}'
           else
-            jq -n --arg summary "${CONFIGURE_ERROR:-Codex failed before posting a verdict.}" '{status: "completed", conclusion: "neutral", output: {title: "Review failed", summary: $summary}}'
+            summary=${CONFIGURE_ERROR:-Codex failed before posting a verdict.}
+            if [ "$REVIEW_OUTCOME" = failure ] && [ -f "$RUNNER_TEMP/codex-reauth" ]; then
+              summary="Codex could not refresh the access token because the refresh token was already used. Sign in again and update the review credentials."
+            fi
+            jq -n --arg summary "$summary" '{status: "completed", conclusion: "neutral", output: {title: "Review failed", summary: $summary}}'
           fi | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/${{ github.repository }}/check-runs/${{ steps.check.outputs.id }} -X PATCH --input -
         fi
         [ -z "$EYES_REACTION_ID" ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api "repos/${{ github.repository }}/$EYES_REACTION_PATH" -X DELETE </dev/null

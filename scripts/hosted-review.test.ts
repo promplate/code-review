@@ -111,6 +111,7 @@ else if(args.includes('--input') && args[args.indexOf('--input')+1]==='-') {
 }
 `);
   executable("codex", `#!${process.execPath}
+import { writeSync } from 'node:fs';
 if(process.argv.includes('--version')) {console.log('codex 0.169.0'); process.exit(0);}
 const mode=process.env.TEST_MODE, retry=process.argv.includes('resume');
 await Bun.write(process.env.RUNNER_TEMP+'/prompt.txt',process.argv.at(-1)!);
@@ -124,6 +125,20 @@ if(process.env.TEST_TRACE_ENV==='true' && process.env.REVIEW_TRACE_RELAY_URL) {
   await Bun.write(process.env.CODEX_HOME+'/sessions/rollout-fixture.jsonl',records.map(record=>JSON.stringify({...record,timestamp})).join('\\n')+'\\n');
 }
 if(retry) { await Bun.write(process.env.RUNNER_TEMP+'/retried',''); const f=process.env.RUNNER_TEMP+'/retry-count', n=Number((await Bun.file(f).text().catch(()=>''))||0); await Bun.write(f,String(n+1)); }
+if(mode.startsWith('auth-') && mode!=='auth-after-verdict' && !(retry && mode==='auth-recovers')) {
+  const message='Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+  const failure=JSON.stringify({type:'turn.failed',error:{message:message+(mode==='auth-other'?' private-input':'')}});
+  console.log(JSON.stringify({type:'thread.started',thread_id:'test-thread'}));
+  if(mode==='auth-marker') await Bun.write(process.env.RUNNER_TEMP+'/codex-reauth','private-input');
+  else if(mode==='auth-stderr') console.error(failure);
+  else if(mode==='auth-tool') console.log(JSON.stringify({type:'item.completed',item:{type:'command_execution',command:'test',aggregated_output:failure}}));
+  else if(!retry||mode!=='auth-stale') {
+    if(mode!=='auth-single') console.log(JSON.stringify({type:'error',message}));
+    console.log(failure);
+  }
+  console.error('private-input');
+  process.exit(mode==='auth-zero' ? 0 : 1);
+}
 if(mode==='worse-on-retry') {
   // The first answer is unreadable; the one that replaces it is valid JSON naming another head.
   const out=process.argv[process.argv.indexOf('--output-last-message')+1];
@@ -142,7 +157,18 @@ await Bun.write(process.argv[process.argv.indexOf('--output-last-message')+1],JS
 await Bun.write(process.env.CODEX_HOME+'/auth.json',JSON.stringify({tokens:{refresh_token:'refreshed'}}));
 console.log(JSON.stringify({type:'thread.started',thread_id:'test-thread'}));
 console.log(JSON.stringify({type:'item.completed',item:{type:'command_execution',command:'git diff',aggregated_output:'test diff'}}));
+if(mode==='late-stderr') {
+  const row=Buffer.from(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({...verdict,summary:'x'.repeat(140000)})}})+'\\n');
+  for(let i=0;i<row.length;) i+=writeSync(1,row,i,row.length-i);
+  writeSync(2,'trailing diagnostic');
+  process.exit(1);
+}
 console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(verdict)}}));
+if(mode==='auth-after-verdict') {
+  console.log(JSON.stringify({type:'error',message:'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.'}));
+  console.log(JSON.stringify({type:'turn.failed',error:{message:'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.'}}));
+  process.exit(1);
+}
 if(mode==='stderr-after-verdict') {
   console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:17,output_tokens:3}}));
   console.error('42');
@@ -543,6 +569,22 @@ test("a non-object stderr line leaves the recovered verdict, thread and usage in
   expect(readFileSync(join(setup.state, "last-thread-id"), "utf8").trim()).toBe("test-thread");
   expect(result.stdout.toString()).toContain("17 input, 0% cached · 3 output");
   expect(existsSync(join(setup.temp, "retried"))).toBe(false);
+});
+
+test("an unterminated stderr line cannot split a large recovered verdict", () => {
+  const setup = fixture("late-stderr"), result = setup.run({ VERDICT_RETRIES: "0" });
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp, "review.json"), "utf8")).summary).toBe("x".repeat(140000));
+});
+
+test.each(["auth-direct", "auth-failed", "auth-stderr", "auth-tool", "auth-other", "auth-marker", "auth-stale", "auth-recovers", "auth-after-verdict", "auth-single", "auth-zero"])("only the last failed Codex attempt can request a new login (%s)", mode => {
+  const setup = fixture(mode), result = setup.run({ VERDICT_RETRIES: mode === "auth-direct" ? "0" : "1" });
+  const calls = readFileSync(join(setup.temp, "calls"), "utf8");
+  expect(result.exitCode === 0).toBe(["auth-recovers", "auth-after-verdict"].includes(mode));
+  expect(existsSync(join(setup.temp, "retried"))).toBe(!["auth-direct", "auth-after-verdict"].includes(mode));
+  expect(calls.includes("output[summary]=Codex could not refresh the access token because the refresh token was already used. Sign in again and update the review credentials.")).toBe(["auth-direct", "auth-failed"].includes(mode));
+  if (mode === "auth-after-verdict") expect(existsSync(join(setup.temp, "codex-reauth"))).toBe(false);
+  expect(calls).not.toContain("private-input");
 });
 
 test("the retries stop where verdict-retries says", () => {
