@@ -1007,6 +1007,23 @@ runs:
         DEBUG_ARTIFACT_URL: ${{ steps.debug-artifact.outputs.artifact-url }}
       run: printf '\n[Download this job’s Codex debug events](<%s>)\n' "$DEBUG_ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
 
+    - name: Report missing debug events
+      if: steps.app-token.outputs.skip != 'true' && always() && (steps.encrypt-events.outcome == 'failure' || steps.debug-artifact.outcome == 'failure')
+      continue-on-error: true
+      shell: bash
+      env:
+        FAILED_STAGE: ${{ steps.encrypt-events.outcome == 'failure' && 'archive' || 'upload' }}
+        JOB_ID: ${{ job.check_run_id }}
+        # A restored ref can predate this job. Only link the snapshot the save step confirmed.
+        SAVED_COMMIT: ${{ steps.save-session-ref.outputs.saved == 'true' && steps.save-session-ref.outputs.commit || '' }}
+      run: |
+        {
+          printf '\nFailed to %s Codex debug events. See the [job log](%s/%s/actions/runs/%s/job/%s) for the error.\n' "$FAILED_STAGE" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$JOB_ID"
+          if [[ "$SAVED_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            printf '\n[View the session snapshot](%s/%s/tree/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$SAVED_COMMIT"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+
     - name: Close check run on failure or cancellation
       if: steps.app-token.outputs.skip != 'true' && ((failure() || cancelled()) && steps.check.outputs.id)
       shell: bash
