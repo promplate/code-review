@@ -191,6 +191,8 @@ When the broker relays `issue_comment` events to issue runs, an active agent rec
 
 ## Custom tasks
 
+For repositories that require squash commits with a lowercase verb, opt in with `merge-message-policy: lowercase-squash` on the action. This checks the actual commit subject and body, not the PR title, immediately before the action merges. Invalid payloads leave the PR open; manual merges remain subject to GitHub repository rules.
+
 Set `override-instructions` to give Codex a complete task on the workflow's checkout. Both the action and reusable workflow accept it:
 
 ```yaml

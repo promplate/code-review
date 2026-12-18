@@ -6,13 +6,13 @@ import { join, resolve } from "node:path";
 const root = resolve(import.meta.dir, "..");
 const denied = "GraphQL: refusing to allow a GitHub App to create or update workflow .github/workflows/llm-gateway-rs-deploy.yml without workflows permission (mergePullRequest)";
 
-function run(error: string, { published = true, head = "reviewed" } = {}) {
+function run(error: string, { published = true, head = "reviewed", policy = "", method = "squash", subject = "fix lint", body = "" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "review-merge-"));
   try {
     const summary = join(dir, "summary");
     writeFileSync(summary, "");
     if (published) writeFileSync(join(dir, "published-head"), "reviewed\n");
-    writeFileSync(join(dir, "review.json"), JSON.stringify({ conclusion: "success", merge: { method: "squash", subject: "fix lint", body: "" } }));
+    writeFileSync(join(dir, "review.json"), JSON.stringify({ conclusion: "success", merge: { method, subject, body } }));
     writeFileSync(join(dir, "gh"), `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$RUNNER_TEMP/calls"
 if [ "$1" = api ]; then printf 'open %s\\n' "$PR_HEAD"; exit 0; fi
@@ -20,7 +20,7 @@ if [ -n "$MERGE_ERROR" ]; then printf '%s\\n' "$MERGE_ERROR" >&2; exit 1; fi
 `, { mode: 0o755 });
     writeFileSync(join(dir, "calls"), "");
     const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_ACTION_PATH: root,
-      GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "2245", GITHUB_STEP_SUMMARY: summary, PR_HEAD: head, MERGE_ERROR: error };
+      GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "2245", GITHUB_STEP_SUMMARY: summary, PR_HEAD: head, MERGE_MESSAGE_POLICY: policy, MERGE_ERROR: error };
     const result = Bun.spawnSync(["bash", join(root, "scripts/merge-review.sh")], { env, timeout: 3000 });
     return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString(),
       summary: readFileSync(summary, "utf8"), calls: readFileSync(join(dir, "calls"), "utf8") };
@@ -64,5 +64,24 @@ test("still requires a published verdict on the current head", () => {
     expect(result.code).toBe(0);
     expect(result.calls).not.toContain("pr merge");
     expect(result.summary).toBe("");
+  }
+});
+
+test("validates the actual payload when opted in", () => {
+  const policy = "lowercase-squash";
+  for (const update of [
+    { subject: "Update Rust crate jiter to 0.21" }, { body: "\n" },
+    { subject: "fix lint (#123)" }, { method: "rebase" }, { subject: "fix lint\n" },
+    { subject: "chore(deps): update lint" }, { subject: "fix " + "x".repeat(69) },
+  ]) {
+    const result = run("", { policy, ...update });
+    expect(result.code).toBe(1);
+    expect(result.out).toContain("Automatic merge blocked");
+    expect(result.calls).not.toContain("pr merge");
+  }
+  for (const update of [{}, { policy: "", subject: "Uppercase" }]) {
+    const result = run("", { policy, ...update });
+    expect(result.code).toBe(0);
+    expect(result.calls).toContain("pr merge");
   }
 });

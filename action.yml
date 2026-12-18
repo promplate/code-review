@@ -52,6 +52,9 @@ inputs:
     description: Provider service tier for reviews, such as `ultrafast` where the model advertises it; `default` or empty sends none.
   setup:
     description: Shell to run on the runner before Codex is installed, for tools the review needs; add directories to the PATH through `$GITHUB_PATH`. It runs after Bun is installed, so a proxy or a Bun it provides does not apply to that install.
+  merge-message-policy:
+    description: Optional policy for automatic merges; use "lowercase-squash" to require a compliant single-line subject and empty body.
+    default: ""
   instructions:
     description: Instructions appended to the review prompt, for rules specific to this repository.
   override-instructions:
@@ -693,7 +696,6 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
       shell: bash
       env:
-        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         CODEX_CONFIG: ${{ inputs.codex-config }}
         CODEX_AUTH: ${{ inputs.codex-auth }}
         CATALOG: ${{ inputs.model-catalog }}
@@ -923,7 +925,6 @@ runs:
         CACHE_HIT: ${{ steps.saved-cache.outputs.cache-hit }}
         RESTORED_CACHE: ${{ steps.selected-cache.outputs.cache-matched-key != '' }}
         SESSION_STORAGE_TYPE: ${{ steps.storage.outputs.type }}
-        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         [ -n "$CODEX_HOME" ] || exit 0
         opened=$(if [ -f "$RUNNER_TEMP/forked-prs" ]; then cat "$RUNNER_TEMP/forked-prs"; fi) || exit 1
@@ -965,6 +966,7 @@ runs:
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
+        MAIN_MERGE_POLICY: ${{ inputs.merge-message-policy }}
       run: bash "$GITHUB_ACTION_PATH/scripts/merge-review.sh"
 
     - name: Archive Codex events

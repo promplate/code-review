@@ -12,6 +12,15 @@ fi
 read -r state head < <(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha' </dev/null)
 [ "$state" = open ] || { echo "::notice::Not merging: the pull request is $state."; exit 0; }
 [ "$head" = "$target" ] || { echo "::notice::Not merging: the branch moved past $target to $head."; exit 0; }
+case ${MERGE_MESSAGE_POLICY:-} in
+  "") ;;
+  lowercase-squash)
+    if ! bun "$GITHUB_ACTION_PATH/scripts/validate-squash-message.ts" <<< "$merge"; then
+      echo "::error title=Automatic merge blocked::The proposed squash commit message violates the configured policy. The PR remains open."
+      exit 1
+    fi ;;
+  *) echo "::error title=Automatic merge blocked::Unknown main merge policy."; exit 1 ;;
+esac
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 # Keep stdout on fd 3 so tee forwards each retry's stderr even if the job is cancelled during backoff.
