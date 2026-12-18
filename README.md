@@ -110,6 +110,8 @@ Each run seeds the webhook that started it into its event stream in the same sha
 - Completed checks on the reviewed head wake a review that waits for CI; the review's own check runs and suites never do.
 - The review decides when a pull request is safe to merge, using CI results it trusts and running the checks that matter when CI is missing or flaky. It leaves work that is still moving, such as recent pushes or an open draft, to the author. The action merges only when the verdict says so and the head has not moved since.
 
+Direct action callers can set `merge-message-policy: lowercase-squash` to allow only squash merges with an empty body and a single-line subject of at most 72 characters. The first word must start with a lowercase ASCII letter and contain only lowercase ASCII letters and hyphens. The subject cannot end in a PR number such as `(#123)` or ` #123`. The action checks the proposed commit message immediately before merging and leaves the PR open if validation fails. Manual merges remain subject to GitHub repository rules.
+
 The tool and stop hooks record consumed context locally. The action checkpoints these receipts with the review session after publishing the checks, PR review and reactions successfully. Session snapshots are Actions artifacts shared across trigger refs by default; `session-data-storage` can move them to custom git refs or the repository's Actions cache (see below). When no artifact exists, the action can resume from a legacy cache visible to the trigger. Queued runs fetch the current PR head and skip consumed activity only when that head also has a saved publication checkpoint. Receiving an event alone never marks it consumed, and a forked review starts its own checkpoint. Receipt deduplication is independent of the transport: the subscription keeps a per-run replay cursor, while session checkpoints record which activities the review consumed.
 
 New session artifacts expire after 1 day by default. When using the reusable workflow, set the repository Actions variable `REVIEW_SESSION_RETENTION_DAYS` to a positive whole number of days to keep them longer. Direct action callers can set `session-retention-days`. GitHub caps the requested retention at the repository limit. Invalid values warn and fall back to 1 day.
@@ -190,8 +192,6 @@ A plain issue is not a review: the agent works on the default branch, keeps one 
 When the broker relays `issue_comment` events to issue runs, an active agent receives writer comments on its own issue, not unrelated issue comments or branch CI results. A queued run skips a comment already handled by a successfully checkpointed run, even if the default branch advanced. Edits still wake the agent: two edits within one second can share a broker delivery ID, so a receipt alone does not prove the later edit was handled.
 
 ## Custom tasks
-
-For repositories that require squash commits with a lowercase verb, opt in with `merge-message-policy: lowercase-squash` on the action. This checks the actual commit subject and body, not the PR title, immediately before the action merges. Invalid payloads leave the PR open; manual merges remain subject to GitHub repository rules.
 
 Set `override-instructions` to give Codex a complete task on the workflow's checkout. Both the action and reusable workflow accept it:
 

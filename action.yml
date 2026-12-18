@@ -696,6 +696,7 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
       shell: bash
       env:
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         CODEX_CONFIG: ${{ inputs.codex-config }}
         CODEX_AUTH: ${{ inputs.codex-auth }}
         CATALOG: ${{ inputs.model-catalog }}
@@ -925,6 +926,7 @@ runs:
         CACHE_HIT: ${{ steps.saved-cache.outputs.cache-hit }}
         RESTORED_CACHE: ${{ steps.selected-cache.outputs.cache-matched-key != '' }}
         SESSION_STORAGE_TYPE: ${{ steps.storage.outputs.type }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         [ -n "$CODEX_HOME" ] || exit 0
         opened=$(if [ -f "$RUNNER_TEMP/forked-prs" ]; then cat "$RUNNER_TEMP/forked-prs"; fi) || exit 1
@@ -966,7 +968,7 @@ runs:
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
-        MAIN_MERGE_POLICY: ${{ inputs.merge-message-policy }}
+        MERGE_MESSAGE_POLICY: ${{ inputs.merge-message-policy }}
       run: bash "$GITHUB_ACTION_PATH/scripts/merge-review.sh"
 
     - name: Archive Codex events

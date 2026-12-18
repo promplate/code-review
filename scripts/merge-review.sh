@@ -15,11 +15,11 @@ read -r state head < <(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos
 case ${MERGE_MESSAGE_POLICY:-} in
   "") ;;
   lowercase-squash)
-    if ! bun "$GITHUB_ACTION_PATH/scripts/validate-squash-message.ts" <<< "$merge"; then
+    if ! "$GITHUB_ACTION_PATH/scripts/review-bun.sh" --no-env-file "$GITHUB_ACTION_PATH/scripts/validate-squash-message.ts" <<< "$merge"; then
       echo "::error title=Automatic merge blocked::The proposed squash commit message violates the configured policy. The PR remains open."
       exit 1
     fi ;;
-  *) echo "::error title=Automatic merge blocked::Unknown main merge policy."; exit 1 ;;
+  *) echo "::error title=Automatic merge blocked::Unknown merge-message-policy."; exit 1 ;;
 esac
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT

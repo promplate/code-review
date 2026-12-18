@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "..");
+const mergeStep = Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")).runs.steps.find((step: any) => step.name === "Merge PR");
 const denied = "GraphQL: refusing to allow a GitHub App to create or update workflow .github/workflows/llm-gateway-rs-deploy.yml without workflows permission (mergePullRequest)";
 
 function run(error: string, { published = true, head = "reviewed", policy = "", method = "squash", subject = "fix lint", body = "" } = {}) {
@@ -21,7 +22,9 @@ if [ -n "$MERGE_ERROR" ]; then printf '%s\\n' "$MERGE_ERROR" >&2; exit 1; fi
     writeFileSync(join(dir, "calls"), "");
     const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_ACTION_PATH: root,
       GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "2245", GITHUB_STEP_SUMMARY: summary, PR_HEAD: head, MERGE_MESSAGE_POLICY: policy, MERGE_ERROR: error };
-    const result = Bun.spawnSync(["bash", join(root, "scripts/merge-review.sh")], { env, timeout: 3000 });
+    writeFileSync(join(dir, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
+    writeFileSync(join(dir, "preload.ts"), 'throw new Error("checkout preload executed");\n');
+    const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", mergeStep.run], { cwd: dir, env, timeout: 3000 });
     return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString(),
       summary: readFileSync(summary, "utf8"), calls: readFileSync(join(dir, "calls"), "utf8") };
   } finally {
@@ -68,10 +71,13 @@ test("still requires a published verdict on the current head", () => {
 });
 
 test("validates the actual payload when opted in", () => {
+  expect(mergeStep.env.MERGE_MESSAGE_POLICY).toBe("${{ inputs.merge-message-policy }}");
   const policy = "lowercase-squash";
   for (const update of [
     { subject: "Update Rust crate jiter to 0.21" }, { body: "\n" },
     { subject: "fix lint (#123)" }, { method: "rebase" }, { subject: "fix lint\n" },
+    { subject: "fix lint #123" }, { method: "merge" }, { policy: "unknown" },
+    { subject: "fix lint\u2028again" }, { subject: "fix lint\u2029again" },
     { subject: "chore(deps): update lint" }, { subject: "fix " + "x".repeat(69) },
   ]) {
     const result = run("", { policy, ...update });
@@ -79,7 +85,7 @@ test("validates the actual payload when opted in", () => {
     expect(result.out).toContain("Automatic merge blocked");
     expect(result.calls).not.toContain("pr merge");
   }
-  for (const update of [{}, { policy: "", subject: "Uppercase" }]) {
+  for (const update of [{}, { subject: "fix " + "x".repeat(68) }, { policy: "", subject: "Uppercase" }]) {
     const result = run("", { policy, ...update });
     expect(result.code).toBe(0);
     expect(result.calls).toContain("pr merge");
