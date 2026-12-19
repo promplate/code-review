@@ -303,7 +303,7 @@ if [ -n "$thread" ] && [ "${#rollouts[@]}" -eq 1 ] && [ -f "${rollouts[0]}" ]; t
       | if .calls > 0 then .requests = [.seen[]] | del(.seen) else null end') || stats=null
   fi
 fi
-{ read -r usage; read -r turns; } < <(jq -Rrs --slurpfile stats <(printf '%s\n' "${stats:-null}") '
+{ read -r usage; read -r turns; read -r metrics; } < <(jq -Rrs --slurpfile stats <(printf '%s\n' "${stats:-null}") '
   def h: if . >= 1000000 then "\(. / 100000 | round / 10)M" elif . >= 1000 then "\(. / 100 | round / 10)k" else "\(.)" end;
   $stats[0] as $stats
   | ($stats.requests // [split("\n")[] | fromjson? | objects | select(.type == "turn.completed") | .usage]) as $turns
@@ -317,7 +317,10 @@ fi
       + (if $stats.compactions == 1 then " · 1 compaction" elif $stats.compactions > 1 then " · \($stats.compactions) compactions" else "" end)
     end) as $head
   | ("\($head) · \($input | h) input, \(if $input > 0 then $cached * 1000 / $input | round / 10 else 0 end)% cached · \($output | h) output, \(if $output > 0 then $reasoning * 1000 / $output | round / 10 else 0 end)% reasoning",
-     ($turns | map({input_tokens, cache_read_tokens: .cached_input_tokens, output_tokens}) | tojson))' < "$RUNNER_TEMP/codex.jsonl")
+     ($turns | map({input_tokens, cache_read_tokens: .cached_input_tokens, output_tokens}) | tojson),
+     ({inputTokens: $input, cachedInputTokens: $cached, outputTokens: $output, reasoningOutputTokens: $reasoning}
+       + (if $stats then ($stats | {calls, start, "end", window, compactions}) else {turns: ($turns | length)} end)
+       | if all(.[]; . == null or type == "number") then tojson else "" end))' < "$RUNNER_TEMP/codex.jsonl")
 # Price each response separately so an agent loop's total cannot trigger a larger context-size tier.
 # The provider is whatever the config points at, and a model the table does not know has no price at all.
 wait "$PRICE_PID" || true
@@ -340,7 +343,10 @@ price=$(printf '%s\n' "$turns" | (cd "$RUNNER_TEMP/prices" 2>/dev/null && bun -e
   }
 ')) || { echo "::warning::The price table could not be read; reporting usage without a price."; price=""; }
 detail="$usage${price:+ · $price}"
-echo "::notice::$MODEL_NAME usage: $detail"
+# Keep the rounded notice for Actions and summaries. Hosted log viewers can use the unrounded counts.
+suffix=""
+if [ "${REVIEW_HOSTED:-}" = true ] && [ -n "$metrics" ]; then suffix=" · ::review-usage-v1::$metrics"; fi
+echo "::notice::$MODEL_NAME usage: $detail$suffix"
 # The review's own lines still reach the summary captured before Codex could touch it.
 [ -z "$STEP_SUMMARY" ] || GITHUB_STEP_SUMMARY=$STEP_SUMMARY
 echo "**$MODEL_NAME usage** — $detail" >> "$GITHUB_STEP_SUMMARY"

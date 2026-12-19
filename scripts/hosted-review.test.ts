@@ -568,6 +568,9 @@ test("a non-object stderr line leaves the recovered verdict, thread and usage in
   expect(JSON.parse(readFileSync(join(setup.temp, "review.json"), "utf8")).conclusion).toBe("success");
   expect(readFileSync(join(setup.state, "last-thread-id"), "utf8").trim()).toBe("test-thread");
   expect(result.stdout.toString()).toContain("17 input, 0% cached · 3 output");
+  expect(JSON.parse(result.stdout.toString().split("::review-usage-v1::")[1].split("\n")[0])).toEqual({
+    turns: 1, inputTokens: 17, cachedInputTokens: 0, outputTokens: 3, reasoningOutputTokens: 0,
+  });
   expect(existsSync(join(setup.temp, "retried"))).toBe(false);
 });
 
