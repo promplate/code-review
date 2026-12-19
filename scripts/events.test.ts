@@ -1548,6 +1548,19 @@ test("file edits and searches fold into titled blocks", () => {
   expect(log({ type: "web_search", query: "x" }, "item.started")).toBe("");
 });
 
+test("Codex tool_call wrapper events do not print a bare tool line", () => {
+  const log = (event: string, item: object) => {
+    const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: event, item }) + "\n") });
+    expect(result.exitCode).toBe(0);
+    return result.stdout.toString();
+  };
+  // 0.179 emits tool_call/exec before the command_execution item that already prints the command.
+  expect(log("item.started", { type: "tool_call", tool: "exec", status: "in_progress" })).toBe("");
+  expect(log("item.completed", { type: "tool_call", tool: "exec", status: "completed" })).toBe("");
+  // A genuinely unknown start still names its tool.
+  expect(log("item.started", { type: "future_item", tool: "mystery" })).toContain("mystery");
+});
+
 test("file edits show exact totals and highlighted transcript diffs after resume", () => {
   const { dir, env } = fixture();
   const thread = "12345678-1234-1234-1234-123456789abc", sessionDir = join(dir, "sessions", "2026", "11", "25");
