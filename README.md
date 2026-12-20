@@ -154,7 +154,7 @@ Older brokers that do not advertise replay still reconnect live-only. Their `sub
 
 A head pushed after Codex exits is handled by a subsequent workflow run. When the head moves during a review, the run still publishes checks for the commits it judged; only the PR review, reactions and publication checkpoint wait for that successor. Publication checks the current PR head and warns when the verdict omits it. Pushes that start no workflow still need an external wake-up trigger to guarantee a follow-up review.
 
-An unchanged PR review, including an empty approval, is not submitted again just because the head changed. The new head still gets its checks. An older approval stays on the commit it reviewed, and an approval GitHub has dismissed does not suppress a new one.
+When the App approves a new PR head, it submits a fresh approval even if the review text is unchanged or empty. On a rerun, it skips an identical approval only if its latest formal review still approves that head and both the commit ID and hidden marker match. A new head alone does not trigger a repeat change request or comment.
 
 Add `repository_dispatch: { types: [code-review] }` to also let the broker start a review when a base push leaves an approved PR conflicting. The dispatch identifies the PR in `client_payload.pr`.
 
