@@ -321,6 +321,7 @@ test("every publication precedes checkpointing and snapshot upload, while merge 
   for (const name of ["Publish check run", "Publish other commit verdicts", "Publish PR review", "Finish PR reactions", "Write review summary"]) expect(index(name)).toBeLessThan(checkpoint);
   expect(checkpoint).toBeLessThan(save);
   expect(save).toBeLessThan(index("Merge PR"));
+  expect(step("Publish PR review").env.REVIEW_ACTIONS_TOKEN).toBe("${{ github.token }}");
   expect(step("Checkpoint published review").if).not.toMatch(/always\(|failure\(/);
   expect(step("Save codex session").if).not.toMatch(/always\(|failure\(/);
   expect(step("Save codex session")["continue-on-error"]).toBe(true);
@@ -634,6 +635,7 @@ test("hook receipts survive publication and restore from the cached JSON format"
   // Parallel rounds may append duplicate receipts; the cache retains distinct deliveries.
   const receipts = join(setup.dir, "injected-deliveries.log");
   writeFileSync(receipts, readFileSync(receipts, "utf8") + delivery + "\n");
+  writeFileSync(join(setup.dir, "published-head"), "head\n");
   expect(run("Checkpoint published review", setup).exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.dir, "sessions/.github-deliveries.json"), "utf8"))).toEqual(["cached-event", delivery]);
   expect(gate(setup)).toContain("SKIP=true");
@@ -799,6 +801,7 @@ test("a failure review does not reopen a thread an unresolved review already cov
     executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
+  *'/actions/runs?head_sha='*) echo '{"workflow_runs":[]}' ;;
   *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
   *'/reviews?'*) printf '%s\\n' '${JSON.stringify([{ user: { login: "reviewer[bot]" }, state: last, body: previousBody, commit_id: commit }])}' ;;
   *'/files?'*) printf '%s\\n' '{"a.py":[[10,14]]}' ;;
@@ -912,6 +915,7 @@ test("snapshot upload failure restores the previous checkpoint and replays newer
   writeFileSync(join(setup.dir, "sessions/.github-published-head"), "old\n");
   cpSync(join(setup.dir, "sessions"), join(setup.dir, "saved"), { recursive: true });
   writeFileSync(join(setup.dir, "injected-deliveries.log"), delivery + "\n");
+  writeFileSync(join(setup.dir, "published-head"), "head\n");
   expect(run("Checkpoint published review", setup).exitCode).toBe(0);
   expect(gate(setup)).toContain("SKIP=true");
   // A failed upload leaves the previous cache intact; a later runner restores only that snapshot.
@@ -928,6 +932,110 @@ test("a handoff cannot checkpoint an intermediate verdict as the successor's ann
   expect(existsSync(join(setup.dir, "sessions/.github-published-head"))).toBe(false);
 });
 
+function advancedHead() {
+  const setup = fixture();
+  const path = (file: string) => join(setup.dir, file);
+  executable(setup.dir, "git", "#!/bin/sh\necho fix\n");
+  executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/collaborators/'*) echo write ;;
+  *'/pulls/7 --jq .head.sha') echo fix ;;
+  *'/actions/runs?head_sha=ci&per_page=100 --paginate') echo '{"workflow_runs":[]}' ;;
+  *'/actions/runs?head_sha=next&per_page=100 --paginate') echo '{"workflow_runs":[{"name":"review"}]}' ;;
+  *'/compare/head...next --jq .status') echo ahead ;;
+  *'/actions/runs?head_sha=fix&per_page=100 --paginate')
+    [ "$GH_TOKEN" = token ] || exit 1
+    case "$LOOKUP" in
+      list) exit 1 ;;
+      empty) exit 0 ;;
+      malformed) echo '{"workflow_runs":[{}]}'; exit 0 ;;
+      truncated) echo '{"total_count":2,"workflow_runs":[{"name":"build"}]}'; exit 0 ;;
+      capped) jq -n '{workflow_runs: [range(1000) | {name:"build"}]}'; exit 0 ;;
+    esac
+    echo '{"workflow_runs":[{"name":"build"}]}'
+    case "$LOOKUP" in
+      partial) exit 1 ;;
+      absent) echo '{"workflow_runs":[]}' ;;
+      *) echo '{"workflow_runs":[{"name":"review"}]}' ;;
+    esac ;;
+  *'/compare/head...fix --jq .status')
+    [ "$GH_TOKEN" = app ] || exit 1
+    case "$LOOKUP" in
+      compare) echo ahead; exit 1 ;;
+      invalid) echo null ;;
+      behind) echo behind ;;
+      *) echo ahead ;;
+    esac ;;
+  *'/check-runs/10 -X PATCH'*) jq -c . >> "$RUNNER_TEMP/checks" ;;
+  *'/check-runs?check_name=code-review'*) echo '{"check_runs":[]}' ;;
+  *'/check-runs --input'*) jq -r .head_sha >> "$RUNNER_TEMP/other" ;;
+  *'/reviews?'*) printf '%s\\n' "$REVIEWS" ;;
+  *'/files?'*) echo '[]' ;;
+  *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
+  *'/reviews --input'*) cp "$4" "$RUNNER_TEMP/posted" ;;
+  *) exit 1 ;;
+esac
+`);
+  writeFileSync(path("review.json"), JSON.stringify({ conclusion: "success", summary: "Fixed", annotations: [],
+    commits: [{ sha: "head", conclusion: "failure" }, { sha: "fix", conclusion: "success" }, { sha: "ci", conclusion: "success" }] }));
+  writeFileSync(path("injected-deliveries.log"), delivery + "\n");
+  const publish = (stage: string, lookup: string, reviews: object[] = []) => {
+    const env = Object.fromEntries(readFileSync(path("github-env"), "utf8").trim().split("\n").filter(Boolean).map(line => line.split("=")));
+    return run(stage, setup, { ...env, GH_TOKEN: "app", LOOKUP: lookup, REVIEWS: JSON.stringify(reviews) }).exitCode;
+  };
+  return { setup, path, publish };
+}
+
+test.each(["list", "partial", "empty", "malformed", "truncated", "capped", "compare", "invalid"])("an inconclusive successor lookup retains the check and leaves the delivery retryable (%s)", lookup => {
+  const { setup, path, publish } = advancedHead();
+  expect(publish("Publish check run", lookup)).toBe(0);
+  expect(publish("Publish other commit verdicts", lookup)).toBe(1);
+  expect(publish("Close check run on failure or cancellation", lookup)).toBe(0);
+  expect(JSON.parse(readFileSync(path("checks"), "utf8"))).toMatchObject({ head_sha: "head", conclusion: "failure" });
+  expect(readFileSync(path("other"), "utf8")).toBe("ci\n");
+  expect(existsSync(path("superseded"))).toBe(false);
+  expect(gate(setup)).not.toContain("SKIP=true");
+});
+
+test("a confirmed successor takes precedence over an inconclusive candidate", () => {
+  const { path, publish } = advancedHead();
+  const body = JSON.stringify({ action: "synchronize", number: 7, after: "next" });
+  writeFileSync(path("sse.jsonl"), `data: ${JSON.stringify({ event: "pull_request", body })}\n\n`);
+  expect(publish("Publish check run", "partial")).toBe(0);
+  expect(readFileSync(path("github-env"), "utf8")).toBe("SUPERSEDED=true\n");
+  expect(readFileSync(path("superseded"), "utf8")).toBe("next\n");
+});
+
+test.each(["ahead", "behind", "absent", "partial", "compare"])("recheck ownership before publishing an advanced PR head (%s)", lookup => {
+  const { setup, path, publish } = advancedHead();
+  expect(publish("Publish check run", "absent")).toBe(0);
+  expect(publish("Publish other commit verdicts", "absent")).toBe(0);
+  expect(readFileSync(path("other"), "utf8")).toBe("fix\nci\n");
+  const uncertain = lookup === "partial" || lookup === "compare";
+  expect(publish("Publish PR review", lookup)).toBe(uncertain ? 1 : 0);
+  expect(existsSync(path("superseded"))).toBe(lookup === "ahead");
+  expect(existsSync(path("posted"))).toBe(!uncertain && lookup !== "ahead");
+  if (uncertain) {
+    expect(existsSync(path("published-head"))).toBe(false);
+    expect(publish("Checkpoint published review", lookup)).toBe(1);
+    expect(existsSync(path("sessions/.github-deliveries.json"))).toBe(false);
+    expect(gate(setup, { HEAD_SHA: "fix" })).not.toContain("SKIP=true");
+    expect(publish("Publish PR review", "absent")).toBe(0);
+  }
+  expect(publish("Checkpoint published review", lookup)).toBe(0);
+  expect(gate(setup, { HEAD_SHA: "fix" }).includes("SKIP=true")).toBe(lookup !== "ahead");
+});
+
+test("a successor takes over even when an identical approval needs no POST", () => {
+  const { path, publish } = advancedHead();
+  const approval = { user: { login: "reviewer[bot]" }, state: "APPROVED", commit_id: "fix", body: "Fixed\n\n<!-- code-review:reviewed-head=fix -->" };
+  expect(publish("Publish PR review", "ahead", [approval])).toBe(0);
+  expect(readFileSync(path("pr-review.json"), "utf8")).toBe("");
+  expect(readFileSync(path("superseded"), "utf8")).toBe("fix\n");
+  expect(existsSync(path("published-head"))).toBe(false);
+});
+
 test("publication detects a head that moved after the last SSE frame", () => {
   for (const hasRun of [true, false]) {
     const setup = fixture();
@@ -936,7 +1044,10 @@ test("publication detects a head that moved after the last SSE frame", () => {
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *'/pulls/7 --jq .head.sha') printf 'newer\\n' ;;
-  *'/actions/runs?head_sha=newer'*) [ "$GH_TOKEN" = token ] && printf '${hasRun}\\n' ;;
+  *'/actions/runs?head_sha=newer&per_page=100 --paginate')
+    [ "$GH_TOKEN" = token ] || exit 1
+    echo '{"workflow_runs":[{"name":"build"}]}'
+    echo '{"workflow_runs":${hasRun ? '[{"name":"review"}]' : "[]"}}' ;;
   *'/compare/head...newer'*) [ -z "$GH_TOKEN" ] && printf 'ahead\\n' ;;
   *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/published.json" ;;
   *) exit 1 ;;
@@ -1142,7 +1253,7 @@ test("a CI autofix past the reviewed head keeps that head's check annotation-fre
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
-  *'/actions/runs?head_sha=tree'*) printf 'false\\n' ;;
+  *'/actions/runs?head_sha=tree'*) echo '{"workflow_runs":[]}' ;;
   *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/published.json" ;;
   *) exit 1 ;;
 esac
@@ -1176,6 +1287,7 @@ test("a review pins to the PR head its verdict covers, not the run's original he
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'fix\\n'\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
+  *'/actions/runs?head_sha='*) echo '{"workflow_runs":[]}' ;;
   *'/pulls/7 --jq .head.sha'*) printf 'fix\\n' ;;
   *'/reviews?'*|*'/files?'*) printf '[]\\n' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;

@@ -749,6 +749,7 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SUPERSEDED != 'true' && env.PR_NUMBER && env.SKIP != 'true')
       shell: bash
       env:
+        REVIEW_ACTIONS_TOKEN: ${{ github.token }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/publish-pr.sh"
 

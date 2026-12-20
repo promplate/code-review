@@ -61,6 +61,12 @@ jq -n -L "$GITHUB_ACTION_PATH/scripts" --rawfile document "$RUNNER_TEMP/review.j
   | if .event == "COMMENT" then . else
       .body = ([.body // "" | select(test("\\S"))] + [reviewed_head_marker($commit)] | join("\n\n"))
     end' <(printf '%s\n' "$HUNKS" "$THREADS" "$VERDICT") > "$RUNNER_TEMP/pr-review.json"
+# A workflow can appear while we prepare the review, even if the checkout still matches.
+if [ "$REVIEW_HOSTED" != true ] && [ "$current" != "$HEAD_SHA" ]; then
+  . "$GITHUB_ACTION_PATH/scripts/successor.sh"
+  newer=$(review_successor "$current") || { echo "::error::Could not rule out a successor review for $current."; exit 1; }
+  if [ -n "$newer" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$newer"; exit 0; fi
+fi
 # Reactions and the checkpoint also depend on this head when the review itself is a duplicate.
 latest=$(head_sha) || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
 if [ "$latest" != "$current" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$latest"; exit 0; fi
