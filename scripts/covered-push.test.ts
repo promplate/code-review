@@ -252,6 +252,16 @@ esac
     event: "APPROVE", body: marker(setup.head), commit_id: setup.head,
   });
   rmSync(posted);
+  setup.write("pr-reviews", [review("APPROVED", setup.tip)]);
+  expect(publish().exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(posted, "utf8"))).toEqual({
+    event: "APPROVE", body: marker(setup.head), commit_id: setup.head,
+  });
+  rmSync(posted);
+  setup.write("pr-reviews", [review("APPROVED", setup.head, "reviewer[bot]", "")]);
+  expect(publish().exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(posted, "utf8")).body).toBe(marker(setup.head));
+  rmSync(posted);
   setup.write("pr-reviews", [review("APPROVED", setup.head)]);
   expect(publish().exitCode).toBe(0);
   expect(existsSync(posted)).toBe(false);
