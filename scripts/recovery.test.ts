@@ -741,10 +741,12 @@ test("success reviews keep useful text and omit empty comments", () => {
     ["reviewer[bot]", [], "", null],
     ["reviewer[bot]", earlier, " \n", null],
     ["writer", [approved("head", marker)], "", null],
-    ["writer", [approved("old", oldMarker)], " \n", null],
-    ["writer", [approved("old", "")], "", null],
-    ["writer", [approved("head", oldMarker)], "", null], // GitHub once attached a review to the wrong commit.
-    ["writer", [approved("old", `${text}\n\n${oldMarker}`), ...earlier], text, null],
+    ["writer", [approved("head", `${text}\n\n${marker}`), ...earlier], text, null],
+    ["writer", [approved("old", oldMarker)], " \n", { event: "APPROVE", body: marker }],
+    ["writer", [approved("old", "")], "", { event: "APPROVE", body: marker }],
+    ["writer", [approved("old", marker)], "", { event: "APPROVE", body: marker }],
+    ["writer", [approved("head", oldMarker)], "", { event: "APPROVE", body: marker }], // GitHub once attached a review to the wrong commit.
+    ["writer", [approved("old", `${text}\n\n${oldMarker}`), ...earlier], text, { event: "APPROVE", body: `${text}\n\n${marker}` }],
     ["writer", [approved("old", oldMarker)], text, { event: "APPROVE", body: `${text}\n\n${marker}` }],
     ["writer", [approved("older", ""), approved("old", oldMarker, "DISMISSED")], "", { event: "APPROVE", body: marker }],
     ["writer", [approved("old", oldMarker, "CHANGES_REQUESTED")], "", { event: "APPROVE", body: marker }],

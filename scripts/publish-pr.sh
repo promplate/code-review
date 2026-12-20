@@ -54,7 +54,7 @@ jq -n -L "$GITHUB_ACTION_PATH/scripts" --rawfile document "$RUNNER_TEMP/review.j
     comments: [$issues[] | select(in_diff) | {path, line, side: "RIGHT", body: .message}]} end
   elif $author == env.BOT_LOGIN then
     if (($review.summary | review_text) | IN("", $lastBody)) then empty else {event: "COMMENT", body: $review.summary} end
-  elif $last == "APPROVED" and ($review.summary | review_text) == $lastBody then empty
+  elif $last == "APPROVED" and ($verdict | attests_to_head($commit)) and ($review.summary | review_text) == $lastBody then empty
   else {event: "APPROVE"} + (if $review.summary | test("\\S") then {body: $review.summary} else {} end) end
   # Pin every submitted review to the tree it judged, so a push racing the request cannot bind it to another commit.
   | . + {commit_id: $commit}
