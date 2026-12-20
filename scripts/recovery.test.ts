@@ -951,6 +951,13 @@ case "$*" in
       empty) exit 0 ;;
       malformed) echo '{"workflow_runs":[{}]}'; exit 0 ;;
       truncated) echo '{"total_count":2,"workflow_runs":[{"name":"build"}]}'; exit 0 ;;
+      overlap|changed|stable)
+        # A new run can shift the last run on one page onto the next, hiding the new run.
+        jq -n --arg lookup "$LOOKUP" '
+          def build($id): {id: $id, name: "build"};
+          {total_count: (if $lookup == "changed" then 101 else 102 end), workflow_runs: [range(100) | build(.)]},
+          {total_count: 102, workflow_runs: [build(if $lookup == "overlap" then 99 else 100 end), build(101)]}'
+        exit ;;
       capped) jq -n '{workflow_runs: [range(1000) | {name:"build"}]}'; exit 0 ;;
     esac
     echo '{"workflow_runs":[{"name":"build"}]}'
@@ -1007,12 +1014,12 @@ test("a confirmed successor takes precedence over an inconclusive candidate", ()
   expect(readFileSync(path("superseded"), "utf8")).toBe("next\n");
 });
 
-test.each(["ahead", "behind", "absent", "partial", "compare"])("recheck ownership before publishing an advanced PR head (%s)", lookup => {
+test.each(["ahead", "behind", "absent", "stable", "overlap", "changed", "partial", "compare"])("recheck ownership before publishing an advanced PR head (%s)", lookup => {
   const { setup, path, publish } = advancedHead();
   expect(publish("Publish check run", "absent")).toBe(0);
   expect(publish("Publish other commit verdicts", "absent")).toBe(0);
   expect(readFileSync(path("other"), "utf8")).toBe("fix\nci\n");
-  const uncertain = lookup === "partial" || lookup === "compare";
+  const uncertain = ["partial", "compare", "overlap", "changed"].includes(lookup);
   expect(publish("Publish PR review", lookup)).toBe(uncertain ? 1 : 0);
   expect(existsSync(path("superseded"))).toBe(lookup === "ahead");
   expect(existsSync(path("posted"))).toBe(!uncertain && lookup !== "ahead");

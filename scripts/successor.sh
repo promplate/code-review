@@ -7,7 +7,10 @@ review_workflow() {
       if length == 0 or any(.[]; (.workflow_runs | type) != "array") then error("Missing workflow runs")
       elif any(.[].workflow_runs[]; .name == env.GITHUB_WORKFLOW) then true
       # GitHub caps head_sha searches at 1,000 runs, even with pagination.
-      elif $count >= 1000 or any(.[]; .total_count > $count) or any(.[].workflow_runs[]; (.name | type) != "string")
+      # A run inserted between pages can shift an earlier result onto the next page and hide the new run.
+      elif $count >= 1000 or any(.[]; .total_count != null and .total_count != $count)
+        or ([.[].workflow_runs[].id | select(. != null)] | group_by(.) | any(length > 1))
+        or any(.[].workflow_runs[]; (.name | type) != "string")
       then error("Incomplete workflow listing")
       else false end'
 }
