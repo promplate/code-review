@@ -4,6 +4,58 @@ def script: sub("^\\S+ -l?c "; "") | if startswith("'") then .[1:-1] elif starts
 # Tool output is greyed, so what the reviewer said stands out from what its commands printed.
 # The viewer ignores the faint attribute, so this uses bright black; it styles each line on its own, so every line carries its own escape.
 def dim: split("\n") | map("\u001b[90m\(.)\u001b[0m") | join("\n");
+# A command keeps its shell shape in the group title: the first word of each command is bold cyan,
+# strings green, variables and assignments cyan, comments grey, flags yellow, keywords magenta and operators bold.
+# Each token closes its own escape, so a wrapped command line carries its own colour in the viewer.
+def shell_language:
+  "(?<space>[ \\t]+)"
+  + "|(?<newline>\\n)"
+  + "|(?<squote>'[^'\\n]*'?)"
+  + "|(?<dquote>\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"?)"
+  + "|(?<comment>(?:^|(?<=[ \\t\\n;|&(]))#[^\\n]*)"
+  + "|(?<var>\\$(?:\\{[^}\\n]*\\}|[A-Za-z_][A-Za-z0-9_]*|[0-9@#?*$!-]))"
+  + "|(?<assign>[A-Za-z_][A-Za-z0-9_]*=)"
+  + "|(?<keyword>(?<![\\w./-])(?:if|then|elif|else|fi|for|while|until|do|done|case|esac|in|function|select|time)(?![\\w./-]))"
+  + "|(?<flag>(?<![\\w./-])(?:--[A-Za-z0-9][\\w-]*(?:=[^\\s'\"`]*)?|-[A-Za-z0-9][\\w-]*))"
+  + "|(?<operator>\\d*>&\\d+-?|\\d*>>?|\\d*<<?|\\|\\||&&|;;|[|;&<>()!{}])"
+  + "|(?<word>[A-Za-z_./~][\\w./~%+@-]*)"
+  + "|(?<other>.)";
+def shell_highlight:
+  reduce (match(shell_language; "g")) as $token
+    ({ parts: [], expect: true, assign: false };
+      ($token | [.captures[] | select(.name != null and .string != null) | .name][0]) as $kind
+      | $token.string as $text
+      | (if $kind == "comment" then "90"
+         elif $kind == "squote" or $kind == "dquote" then "32"
+         elif $kind == "var" or $kind == "assign" then "36"
+         elif $kind == "keyword" then
+           if .expect or ($text | IN("then", "elif", "else", "fi", "do", "done", "esac", "in")) then "35" else null end
+         elif $kind == "flag" then "33"
+         elif $kind == "operator" then "1"
+         elif $kind == "word" then (if .assign then null elif .expect then "1;36" else null end)
+         else null end) as $tone
+      | .parts += [if $tone == null then $text else "\u001b[\($tone)m\($text)\u001b[0m" end]
+      | if $kind == "newline" then .expect = true | .assign = false
+        elif $kind == "space" then .
+        elif $kind == "comment" then .assign = false
+        elif $kind == "squote" or $kind == "dquote" or $kind == "var" then
+          if .assign then .assign = false else .expect = false | .assign = false end
+        elif $kind == "assign" then .expect = true | .assign = true
+        elif $kind == "keyword" then
+          .expect = ($tone != null and ($text | IN("if", "then", "elif", "else", "do", "while", "until", "time"))) | .assign = false
+        elif $kind == "flag" then
+          if .assign then .assign = false else .expect = false end
+        elif $kind == "operator" then
+          .expect = ($text | IN("|", "||", "&&", ";", ";;", "&", "(", "{")) | .assign = false
+        elif $kind == "word" then
+          if .assign then .assign = false
+          else (if .expect then .expect = false else . end) | .assign = false
+          end
+        else .expect = false | .assign = false end
+    )
+  | .parts | join("");
+# Long titles stay plain: matching every token of a huge inline script costs more than the title is worth.
+def shell_title: gsub("(?m)[ \t]+$"; "") | if length <= 16384 then shell_highlight else . end;
 # The Actions viewer can fold bracketed group tags even after the legacy prefix is broken.
 # Replace literal markers in bulk and match modern commands per line so each match only copies its own line.
 def escape_commands: split("\r") | join("") | split("##[") | join("#\u200b#[")
@@ -72,7 +124,7 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
   # Parallel commands overlap, so each is printed once it finishes, titled by its first line.
   elif .type == "item.completed" and .item.type == "command_execution" then
     (.item.aggregated_output | gsub("\r"; "") | rtrimstr("\n") | gsub("(?m)[ \t]+$"; "")) as $out
-    | fold("\u001b[90m$\u001b[0m \(.item.command | script)"; if $out == "" then "" else ($out | dim) end)
+    | fold("\u001b[90m$\u001b[0m \(.item.command | script | shell_title)"; if $out == "" then "" else ($out | dim) end)
   # MCP calls fold like commands do: the title names the call and its input, the block holds the result.
   elif .type == "item.completed" and .item.type == "mcp_tool_call" then
     .item as $call
