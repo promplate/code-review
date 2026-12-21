@@ -77,10 +77,11 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
  if(args.includes('--jq')) {
   const query=args[args.indexOf('--jq')+1];
   const moved=mode==='moved'||mode==='stale-verdict'||(mode.startsWith('moved-on-retry')&&existsSync(temp+'/retried'));
-  console.log(query==='.user.login'?'author':query.includes('.state')?'open '+process.env.HEAD_SHA:moved?'new-head':process.env.HEAD_SHA);
+  const head=moved?'new-head':process.env.HEAD_SHA;
+  console.log(query==='.user.login'?'author':query.includes('.state')?(mode.startsWith('closed')?'closed ':'open ')+head:head);
   process.exit(0);
  }
- console.log(JSON.stringify({head:{sha:mode==='initial-moved'?'new-head':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:mode==='app-draft'?'reviewer[bot]':'author'},draft:mode==='app-draft'}));
+ console.log(JSON.stringify({state:mode==='closed'?'closed':'open',head:{sha:mode==='initial-moved'?'new-head':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:mode==='app-draft'?'reviewer[bot]':'author'},draft:mode==='app-draft'}));
 } else if(path?.startsWith('repos/') && path.includes('/pulls/7/reviews')) {
  if(args.includes('--input')) { const body=readFileSync(args[args.indexOf('--input')+1],'utf8'); appendFileSync(process.env.RUNNER_TEMP+'/reviews',body); if(mode==='publish-fails') process.exit(1); }
  else console.log('[]');
@@ -425,7 +426,7 @@ test("hosted review supplies concise current context after subscribing and refre
   const calls: string[][] = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
   expect(calls.filter(args => args.some(arg => arg.includes("statusCheckRollup")))).toHaveLength(1);
   const threads = calls.findIndex(args => args.some(arg => arg.includes("resolvedBy")));
-  const head = calls.findLastIndex(args => args.includes(".head.sha"));
+  const head = calls.findLastIndex(args => args.includes('.state + " " + .head.sha'));
   const published = calls.findIndex(args => args.includes("repos/owner/repo/pulls/7/reviews") && args.includes("--input"));
   expect(threads).toBeGreaterThan(0);
   expect(head).toBeGreaterThan(threads);
@@ -733,15 +734,35 @@ test("a synchronize without a matching publication checkpoint still reviews", ()
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed"});
 });
 
-test("a new comment on a published head still reviews", () => {
+test.each(["open", "closed"])("a new comment on a published head still runs when the PR is %s", state => {
   const setup=fixture();
   mkdirSync(join(setup.state,"sessions"),{recursive:true});
   writeFileSync(join(setup.state,"sessions/.github-published-head"),setup.head+"\n");
   writeFileSync(join(setup.state,"sessions/.github-deliveries.json"),'["old-delivery"]');
   writeFileSync(setup.env.GITHUB_EVENT_PATH,JSON.stringify({action:"created",sender:{login:"author",type:"User"},issue:{number:7,pull_request:{}},comment:{id:99,body:"Please check this.",updated_at:"2026-12-10T00:00:00Z"}}));
-  const result=setup.run({ACTIVITY_ID:"new-comment",EVENT_NAME:"issue_comment"});
+  const event={ACTIVITY_ID:"new-comment",EVENT_NAME:"issue_comment",TEST_MODE:state};
+  const result=setup.run(event);
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed"});
+  expect(existsSync(join(setup.temp,"reviews"))).toBe(state==="open");
+  expect(JSON.parse(readFileSync(join(setup.temp,"check.json"),"utf8")).output.summary.includes("Approved")).toBe(state==="open");
+  expect(JSON.parse(readFileSync(join(setup.state,"sessions/.github-deliveries.json"),"utf8"))).toContain("new-comment");
+  expect(setup.run(event).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8")).status).toBe("skipped");
+  if (state==="closed") {
+    writeFileSync(setup.env.GITHUB_EVENT_PATH,JSON.stringify({action:"reopened",sender:{login:"author",type:"User"},pull_request:{number:7,head:{sha:setup.head}}}));
+    expect(setup.run({ACTIVITY_ID:"reopened"}).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(setup.temp,"reviews"),"utf8")).event).toBe("APPROVE");
+  }
+}, 30_000);
+
+test("a PR closed during hosted review keeps a commit check without claiming approval", () => {
+  const setup = fixture("closed-during-review");
+  expect(setup.run().exitCode).toBe(0);
+  expect(existsSync(join(setup.temp, "reviews"))).toBe(false);
+  const check = JSON.parse(readFileSync(join(setup.temp, "check.json"), "utf8"));
+  expect(check.conclusion).toBe("success");
+  expect(check.output.summary).toBe("This commit introduced no blocking defect.");
 });
 
 test("a hosted run without SSE lets the CI waiter poll completed checks", () => {

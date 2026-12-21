@@ -229,7 +229,7 @@ test("the publisher attests to its checkout when it first submits a bodyless app
   const gh = join(setup.dir, "bin", "gh");
   writeFileSync(gh, `#!/bin/bash
 case "$2" in
-  repos/owner/repo/pulls/7) printf '%s\\n' "$HEAD_SHA";;
+  repos/owner/repo/pulls/7) printf 'open %s\\n' "$HEAD_SHA";;
   repos/owner/repo/pulls/7/reviews\?*) cat "$RUNNER_TEMP/pr-reviews.json";;
   repos/owner/repo/pulls/7/files\?*) echo '{}';;
   graphql) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}';;

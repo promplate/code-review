@@ -74,7 +74,7 @@ pr=$(retry gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" </dev/null)
 current=$(jq -r .head.sha <<< "$pr")
 if ! jq -e --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name == $repo' <<< "$pr" >/dev/null; then finish_without_review skipped; exit 0; fi
 if [ "$current" != "$HEAD_SHA" ]; then finish_without_review superseded "$current"; exit 0; fi
-export HEAD_BRANCH="$(jq -r .head.ref <<< "$pr")" BASE="$(jq -r .base.ref <<< "$pr")" PR_AUTHOR="$(jq -r .user.login <<< "$pr")"
+export HEAD_BRANCH="$(jq -r .head.ref <<< "$pr")" BASE="$(jq -r .base.ref <<< "$pr")" PR_AUTHOR="$(jq -r .user.login <<< "$pr")" PR_STATE="$(jq -r .state <<< "$pr")"
 if [ "$PR_AUTHOR" = "$BOT_LOGIN" ] && [ "$(jq -r .draft <<< "$pr")" = true ]; then finish_without_review skipped; exit 0; fi
 if [ -z "${DEFAULT_BRANCH:-}" ]; then DEFAULT_BRANCH=$(retry gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch </dev/null); fi
 export DEFAULT_BRANCH
@@ -87,8 +87,8 @@ publishedHead=$(cat "$CODEX_HOME/sessions/.github-published-head" 2>/dev/null ||
 if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -n "$publishedHead" ] && [ "$publishedHead" = "$HEAD_SHA" ] && [ "$(jq -r '.action // empty' "$GITHUB_EVENT_PATH")" = synchronize ]; then
   finish_without_review skipped; exit 0
 fi
-# A matching checkpoint only consumes a repeated delivery; new discussion still gets a fresh pass.
-if [ "$publishedHead" = "$HEAD_SHA" ] && \
+# Closed PRs have delivery receipts but no new PR verdict. Reopening still needs an actual review.
+if { [ "$publishedHead" = "$HEAD_SHA" ] || [ "$PR_STATE" = closed ]; } && \
   [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ] && jq -e --arg id "$ACTIVITY_ID" 'index($id)' "$CODEX_HOME/sessions/.github-deliveries.json" >/dev/null; then
   finish_without_review skipped; exit 0
 fi
