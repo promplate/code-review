@@ -14,19 +14,21 @@ review_workflow() {
     [[ "$workflow" =~ ^[1-9][0-9]*$ ]] || return 1
   fi
   jq -r --argjson workflow "$workflow" --argjson extra "${REVIEW_SUCCESSOR_WORKFLOW_IDS:-[]}" --arg self "${GITHUB_RUN_ID:-}" '
-    def workflow_id: type == "number" and . > 0 and floor == .;
-    if ($extra | type != "array" or any(.[]; workflow_id | not)) then error("Invalid successor workflow IDs")
+    def valid_id: type == "number" and . > 0 and floor == .;
+    if ($extra | type != "array" or any(.[]; valid_id | not)) then error("Invalid successor workflow IDs")
     else
       ($extra + [$workflow] | map(select(. != null))) as $allowed |
       (map(.workflow_runs | length) | add) as $count |
       # A cron run on the same SHA is not proof that this push triggered another review.
-      if any(.[].workflow_runs[]; .event != "schedule" and (.id | tostring) != $self
-        and (.workflow_id as $id | $allowed | index($id) != null)) then true
+      [.[].workflow_runs[] | select(.event != "schedule" and (.id | tostring) != $self
+        and (.workflow_id as $id | $allowed | any(. == $id)))] as $candidates |
+      # Without both fields we cannot rule out this run or a scheduled run.
+      if any($candidates[]; (.id | valid_id) and (.event | type == "string" and length > 0)) then true
       # GitHub caps head_sha searches at 1,000 runs, even with pagination.
       # A run inserted between pages can shift an earlier result onto the next page and hide the new run.
-      elif $count >= 1000 or any(.[]; .total_count != null and .total_count != $count)
+      elif ($candidates | length) > 0 or $count >= 1000 or any(.[]; .total_count != null and .total_count != $count)
         or ([.[].workflow_runs[].id | select(. != null)] | group_by(.) | any(length > 1))
-        or any(.[].workflow_runs[]; .workflow_id | workflow_id | not)
+        or any(.[].workflow_runs[]; .workflow_id | valid_id | not)
       then error("Incomplete workflow listing")
       else false end
     end' <<< "$pages"

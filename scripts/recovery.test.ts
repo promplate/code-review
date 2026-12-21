@@ -946,7 +946,7 @@ case "$*" in
   *'/collaborators/'*) echo write ;;
   *'/pulls/7 --jq .head.sha') echo fix ;;
   *'/actions/runs?head_sha=ci&per_page=100 --paginate') echo '{"workflow_runs":[]}' ;;
-  *'/actions/runs?head_sha=next&per_page=100 --paginate') echo '{"workflow_runs":[{"id":99,"workflow_id":42,"name":"renamed review"}]}' ;;
+  *'/actions/runs?head_sha=next&per_page=100 --paginate') echo '{"workflow_runs":[{"id":99,"workflow_id":42,"name":"renamed review","event":"pull_request_target"}]}' ;;
   *'/compare/head...next --jq .status') echo ahead ;;
   *'/actions/runs?head_sha=fix&per_page=100 --paginate')
     [ "$GH_TOKEN" = token ] || exit 1
@@ -954,6 +954,9 @@ case "$*" in
       list) exit 1 ;;
       empty) exit 0 ;;
       malformed) echo '{"workflow_runs":[{}]}'; exit 0 ;;
+      missing-id) echo '{"workflow_runs":[{"workflow_id":42,"event":"pull_request_target"}]}'; exit 0 ;;
+      missing-event) echo '{"workflow_runs":[{"id":99,"workflow_id":42}]}'; exit 0 ;;
+      invalid-workflow) echo '{"workflow_runs":[{"id":99,"workflow_id":[42],"event":"pull_request_target"}]}'; exit 0 ;;
       truncated) echo '{"total_count":2,"workflow_runs":[{"id":91,"workflow_id":101,"name":"build"}]}'; exit 0 ;;
       overlap|changed|stable)
         # A new run can shift the last run on one page onto the next, hiding the new run.
@@ -968,10 +971,10 @@ case "$*" in
     case "$LOOKUP" in
       partial) exit 1 ;;
       absent) echo '{"workflow_runs":[]}' ;;
-      same-name|split) echo '{"workflow_runs":[{"id":98,"workflow_id":72,"name":"review"}]}' ;;
-      self) echo '{"workflow_runs":[{"id":12,"workflow_id":42,"name":"review"}]}' ;;
+      same-name|split) echo '{"workflow_runs":[{"id":98,"workflow_id":72,"name":"review","event":"pull_request_target"}]}' ;;
+      self) echo '{"workflow_runs":[{"id":12,"workflow_id":42,"name":"review","event":"pull_request_target"}]}' ;;
       scheduled) echo '{"workflow_runs":[{"id":98,"workflow_id":42,"name":"review","event":"schedule"}]}' ;;
-      *) echo '{"workflow_runs":[{"id":99,"workflow_id":42,"name":"renamed review"}]}' ;;
+      *) echo '{"workflow_runs":[{"id":99,"workflow_id":42,"name":"renamed review","event":"pull_request_target"}]}' ;;
     esac ;;
   *'/compare/head...fix --jq .status')
     [ "$GH_TOKEN" = app ] || exit 1
@@ -1001,7 +1004,7 @@ esac
   return { setup, path, publish };
 }
 
-test.each(["list", "partial", "empty", "malformed", "truncated", "capped", "compare", "invalid", "identity-error", "identity-missing"])("an inconclusive successor lookup retains the check and leaves the delivery retryable (%s)", lookup => {
+test.each(["list", "partial", "empty", "malformed", "missing-id", "missing-event", "invalid-workflow", "truncated", "capped", "compare", "invalid", "identity-error", "identity-missing"])("an inconclusive successor lookup retains the check and leaves the delivery retryable (%s)", lookup => {
   const { setup, path, publish } = advancedHead();
   expect(publish("Publish check run", lookup)).toBe(0);
   expect(publish("Publish other commit verdicts", lookup)).toBe(1);
@@ -1083,7 +1086,7 @@ case "$*" in
   *'/actions/runs?head_sha=newer&per_page=100 --paginate')
     [ "$GH_TOKEN" = token ] || exit 1
     echo '{"workflow_runs":[{"id":91,"workflow_id":101,"name":"build"}]}'
-    echo '{"workflow_runs":${hasRun ? '[{"id":99,"workflow_id":42,"name":"renamed review"}]' : "[]"}}' ;;
+    echo '{"workflow_runs":${hasRun ? '[{"id":99,"workflow_id":42,"name":"renamed review","event":"pull_request_target"}]' : "[]"}}' ;;
   *'/compare/head...newer'*) [ -z "$GH_TOKEN" ] && printf 'ahead\\n' ;;
   *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/published.json" ;;
   *) exit 1 ;;
@@ -1242,7 +1245,7 @@ case "$*" in
   *'actions/runs?head_sha=child'*)
     [ '${expected}' != error ] || exit 1
     echo '{"workflow_runs":[{"id":91,"workflow_id":101,"name":"build"}]}'
-    case "$*" in *' --paginate'*) echo '{"workflow_runs":${newerWorkflow ? '[{"id":99,"workflow_id":42,"name":"renamed review"}]' : "[]"}}' ;; esac ;;
+    case "$*" in *' --paginate'*) echo '{"workflow_runs":${newerWorkflow ? '[{"id":99,"workflow_id":42,"name":"renamed review","event":"pull_request_target"}]' : "[]"}}' ;; esac ;;
   *'/check-runs/41 -X PATCH --input'*) cat > "$RUNNER_TEMP/patch.json" ;;
   *'/check-runs --input'*) cat > "$RUNNER_TEMP/create.json" ;;
   *) exit 1 ;;
