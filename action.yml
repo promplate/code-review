@@ -18,7 +18,7 @@ inputs:
     default: ""
   bun-version:
     description: Bun version to reuse or install for the Codex launcher and hooks.
-    default: 1.4.4
+    default: 1.5.0
   broker:
     description: Service that exchanges the job's OIDC token for an installation token of the App and relays webhooks.
     default: https://api.promplate.dev
