@@ -33,6 +33,9 @@ inputs:
   session-retention-days:
     description: Positive whole days to keep a session snapshot. An empty or invalid value uses 1 day.
     default: "1"
+  successor-workflow-ids:
+    description: JSON array of other workflow IDs in this repository trusted to take over publication for the same review session. This workflow is always included.
+    default: "[]"
   session-key:
     description: Codex session this review continues; one per PR, or per branch for pushes, by default.
   session-data-storage:
@@ -733,6 +736,7 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (env.AGENT != 'true' && env.SKIP != 'true')
       shell: bash
       env:
+        REVIEW_SUCCESSOR_WORKFLOW_IDS: ${{ inputs.successor-workflow-ids }}
         REVIEW_ACTIONS_TOKEN: ${{ github.token }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/publish-check.sh"
@@ -741,6 +745,7 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (env.AGENT != 'true' && env.SKIP != 'true')
       shell: bash
       env:
+        REVIEW_SUCCESSOR_WORKFLOW_IDS: ${{ inputs.successor-workflow-ids }}
         REVIEW_ACTIONS_TOKEN: ${{ github.token }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/publish-commits.sh"
@@ -749,6 +754,7 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SUPERSEDED != 'true' && env.PR_NUMBER && env.SKIP != 'true')
       shell: bash
       env:
+        REVIEW_SUCCESSOR_WORKFLOW_IDS: ${{ inputs.successor-workflow-ids }}
         REVIEW_ACTIONS_TOKEN: ${{ github.token }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/publish-pr.sh"
