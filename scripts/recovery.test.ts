@@ -671,7 +671,7 @@ for (const failed of ["Publish check run", "Publish other commit verdicts", "Pub
     executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
     executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
     executable(setup.dir, "gh", `#!/bin/sh
-case "$*" in *'pulls/7 --jq .head.sha'*) printf 'head\\n'; exit 0 ;; *) if [ "$FAIL_STAGE" = "$STAGE" ] && [ -n "$STAGE" ]; then exit 1; fi ;; esac
+case "$*" in *'pulls/7 --jq .head.sha'*) printf 'head\\n'; exit 0 ;; *'pulls/7 --jq .state'*) printf 'open head\\n'; exit 0 ;; *) if [ "$FAIL_STAGE" = "$STAGE" ] && [ -n "$STAGE" ]; then exit 1; fi ;; esac
 case "$*" in
   *collaborators*) printf 'write\\n' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
@@ -703,7 +703,7 @@ test("both publishers accept one large verdict and reject a second verdict in th
   executable(setup.dir, "git", "#!/bin/sh\necho head\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha') echo head ;;
+  *'/pulls/7 --jq .head.sha') echo head ;; *'/pulls/7 --jq .state'*) echo open head ;;
   *'/check-runs/10 -X PATCH --input -'*) cat > "$RUNNER_TEMP/check.json" ;;
   *'/reviews?'*|*'/files?'*) echo '[]' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
@@ -759,7 +759,7 @@ test("success reviews keep useful text and omit empty comments", () => {
     executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
+  *'/pulls/7 --jq .state'*) printf 'open head\\n' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
   *'/reviews?'*'--paginate'*) printf '%s\\n' '${JSON.stringify(firstPage)}' '${JSON.stringify(reviews)}' ;;
   *'/reviews?'*) printf '%s\\n' '${JSON.stringify(firstPage)}' ;;
@@ -802,7 +802,7 @@ test("a failure review does not reopen a thread an unresolved review already cov
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *'/actions/runs?head_sha='*) echo '{"workflow_runs":[]}' ;;
-  *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
+  *'/pulls/7 --jq .state'*) printf 'open head\\n' ;;
   *'/reviews?'*) printf '%s\\n' '${JSON.stringify([{ user: { login: "reviewer[bot]" }, state: last, body: previousBody, commit_id: commit }])}' ;;
   *'/files?'*) printf '%s\\n' '{"a.py":[[10,14]]}' ;;
   *'api graphql'*) printf '%s\\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"isResolved":${resolved},"path":"a.py","line":${line},"comments":{"nodes":[{"author":{"login":"${login}"},"body":"Boom"}]}}]}}}}}' ;;
@@ -838,7 +838,7 @@ test.each([
   const thread = { id: "known", isResolved, path: "old.py", line: 5, comments: { nodes: [{ author: { login: "another-reviewer" }, body: "Original wording" }] } };
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha'*) echo head ;;
+  *'/pulls/7 --jq .state'*) echo open head ;;
   *'/reviews?'*) echo '[{"user":{"login":"reviewer[bot]"},"state":"CHANGES_REQUESTED","commit_id":"head"}]' ;;
   *'/files?'*) echo '{"a.py":[[10,14]]}' ;;
   *'api graphql'*) echo '${JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [thread] } } } } })}' ;;
@@ -944,7 +944,7 @@ case "$*" in
     case "$LOOKUP" in identity-error) exit 1 ;; identity-missing) exit 0 ;; esac
     echo 42 ;;
   *'/collaborators/'*) echo write ;;
-  *'/pulls/7 --jq .head.sha') echo fix ;;
+  *'/pulls/7 --jq .head.sha') echo fix ;; *'/pulls/7 --jq .state'*) echo open fix ;;
   *'/actions/runs?head_sha=ci&per_page=100 --paginate') echo '{"workflow_runs":[]}' ;;
   *'/actions/runs?head_sha=next&per_page=100 --paginate') echo '{"workflow_runs":[{"id":99,"workflow_id":42,"name":"renamed review","event":"pull_request_target"}]}' ;;
   *'/compare/head...next --jq .status') echo ahead ;;
@@ -1311,7 +1311,7 @@ test("a PR review publishes only onto the tree it judged", () => {
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'tree\\n'\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha'*) printf 'newer\\n' ;;
+  *'/pulls/7 --jq .state'*) printf 'open newer\\n' ;;
   *'/reviews --input'*) cat > "$RUNNER_TEMP/posted.json" ;;
   *) cat > /dev/null; printf '{}\\n' ;;
 esac
@@ -1328,7 +1328,7 @@ test("a review pins to the PR head its verdict covers, not the run's original he
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *'/actions/runs?head_sha='*) echo '{"workflow_runs":[]}' ;;
-  *'/pulls/7 --jq .head.sha'*) printf 'fix\\n' ;;
+  *'/pulls/7 --jq .state'*) printf 'open fix\\n' ;;
   *'/reviews?'*|*'/files?'*) printf '[]\\n' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
   *'/reviews --input'*) while [ $# -gt 1 ]; do shift; done; cp "$1" "$RUNNER_TEMP/posted.json" ;;
@@ -1345,7 +1345,7 @@ test("a review does not publish a later checkout's verdict onto an earlier head"
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'fix\\n'\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha'*) printf 'old\\n' ;;
+  *'/pulls/7 --jq .state'*) printf 'open old\\n' ;;
   *'/reviews --input'*) cat > "$RUNNER_TEMP/posted.json" ;;
   *) cat > /dev/null; printf '{}\\n' ;;
 esac
@@ -1361,7 +1361,7 @@ test.each([false, true])("a push while loading reviews supersedes publication (s
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha'*) if [ -f "$RUNNER_TEMP/pushed" ]; then echo newer; else echo head; fi ;;
+  *'/pulls/7 --jq .state'*) if [ -f "$RUNNER_TEMP/pushed" ]; then echo open newer; else echo open head; fi ;;
   *'/reviews?'*) touch "$RUNNER_TEMP/pushed"; echo '${JSON.stringify(approved ? [{ user: { login: "reviewer[bot]" }, state: "APPROVED" }] : [])}' ;;
   *'/files?'*) echo '[]' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
@@ -1374,6 +1374,43 @@ esac
   expect(existsSync(join(setup.dir, "posted"))).toBe(false);
   expect(existsSync(join(setup.dir, "published-head"))).toBe(false);
   expect(readFileSync(join(setup.dir, "superseded"), "utf8")).toBe("newer\n");
+});
+
+test.each([
+  ["closed", "writer", "success"],
+  ["open", "writer", "failure"],
+  ["open", "reviewer[bot]", "success"],
+])("a closed PR records the discussion without publishing a review (initially %s, %s, %s)", (initial, author, conclusion) => {
+  const setup = fixture(), path = (file: string) => join(setup.dir, file);
+  executable(setup.dir, "git", "#!/bin/sh\necho head\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .state'*) if [ -f "$RUNNER_TEMP/prepared" ]; then echo closed head; else echo ${initial} head; fi ;;
+  *'/reviews?'*) touch "$RUNNER_TEMP/prepared"; echo '[{"user":{"login":"reviewer[bot]"},"state":"APPROVED","commit_id":"head","body":"<!-- code-review:reviewed-head=head -->"}]' ;;
+  *'/files?'*) echo '[]' ;;
+  *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
+  *'/reviews --input'*) cp "$4" "$RUNNER_TEMP/posted" ;;
+  *'/issues/comments/1/reactions/9 -X DELETE') touch "$RUNNER_TEMP/cleaned" ;;
+  *'/collaborators/'*) echo write ;;
+  *) exit 1 ;;
+esac`);
+  writeFileSync(path("review.json"), JSON.stringify({ conclusion, summary: "Opened a follow-up PR.", annotations: [], commits: [{ sha: "head", conclusion }], reactions: ["+1"] }));
+  writeFileSync(path("injected-deliveries.log"), "");
+  expect(run("Publish PR review", setup, { PR_AUTHOR: author, ACTIVITY_ID: delivery }).exitCode).toBe(0);
+  expect(existsSync(path("prepared"))).toBe(initial === "open");
+  expect(existsSync(path("posted"))).toBe(false);
+  expect(existsSync(path("published-head"))).toBe(false);
+  expect(run("Finish PR reactions", setup, { EYES_REACTION_ID: "9", EYES_REACTION_PATH: "issues/comments/1/reactions/9" }).exitCode).toBe(0);
+  expect(existsSync(path("cleaned"))).toBe(true);
+  expect(run("Write review summary", setup, { GITHUB_STEP_SUMMARY: path("summary") }).exitCode).toBe(0);
+  expect(readFileSync(path("summary"), "utf8")).toContain("No review submitted");
+  expect(run("Checkpoint published review", setup).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(path("sessions/.github-deliveries.json"), "utf8"))).toEqual([delivery]);
+  expect(existsSync(path("sessions/.github-published-head"))).toBe(false);
+  expect(gate(setup, { PR_STATE: "closed" })).toContain("SKIP=true");
+  expect(gate(setup, { PR_STATE: "open" })).not.toContain("SKIP=true");
+  writeFileSync(path("event.json"), JSON.stringify({ ...comment, comment: { id: 2 } }));
+  expect(gate(setup, { PR_STATE: "closed" })).not.toContain("SKIP=true");
 });
 
 test("a failed PR head read stays retryable instead of superseding", () => {
@@ -1420,7 +1457,7 @@ test("a hosted review lets the scheduler keep a head it did not select", () => {
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'fix\\n'\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha'*) printf 'fix\\n' ;;
+  *'/pulls/7 --jq .state'*) printf 'open fix\\n' ;;
   *) cat > /dev/null; printf '{}\\n' ;;
 esac
 `);
@@ -1641,11 +1678,11 @@ esac
 
 test("a new review cannot reuse a previous job's verdict or supersession marker", () => {
   const setup = fixture();
-  for (const file of ["review.json", "superseded", "published-head", "last-message.md"]) writeFileSync(join(setup.dir, file), "previous run");
+  for (const file of ["review.json", "superseded", "pr-closed", "published-head", "last-message.md"]) writeFileSync(join(setup.dir, file), "previous run");
   writeFileSync(join(setup.dir, "sessions", ".github-published-head"), "recorded head");
   executable(setup.dir, "bun", "#!/bin/sh\nexit 0\n");
   executable(setup.dir, "codex", `#!/bin/sh
-for file in review.json superseded published-head last-message.md; do
+for file in review.json superseded pr-closed published-head last-message.md; do
   [ ! -e "$RUNNER_TEMP/$file" ] || exit 19
 done
 touch "$RUNNER_TEMP/clean-at-start"

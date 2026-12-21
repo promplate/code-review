@@ -1,8 +1,25 @@
 #!/usr/bin/env bash
 set -eo pipefail
-head_sha() { bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha </dev/null; }
+refresh_pr() {
+  local pr
+  pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha' </dev/null) || return 1
+  read -r state latest <<< "$pr"
+  [[ ( "$state" = open || "$state" = closed ) && -n "$latest" ]]
+}
+# A comment can start a run long after merge. Consume the discussion without authorizing a verdict or merge.
+skip_closed_pr() {
+  [ "$state" = closed ] || return 0
+  bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
+  # The trigger was in the prompt, so the live hook never records it. Same-second edits can share an ID.
+  if [ "$GITHUB_EVENT_NAME" = issue_comment ] && [ -n "$ACTIVITY_ID" ] && [ "$(jq -r .action "$GITHUB_EVENT_PATH")" = created ]; then
+    printf '%s\n' "$ACTIVITY_ID" >> "$RUNNER_TEMP/injected-deliveries.log"
+  fi
+  : > "$RUNNER_TEMP/pr-closed"
+  exit 0
+}
 # A review publishes only onto the checkout it judged: the PR may have moved since, and a failed read must stay retryable.
-current=$(head_sha) || { echo "::error::Could not refresh PR #$PR_NUMBER before publication."; exit 1; }
+refresh_pr || { echo "::error::Could not refresh PR #$PR_NUMBER before publication."; exit 1; }
+current=$latest
 tree=$(git rev-parse HEAD)
 # A hosted attempt publishes only the head its scheduler selected; an inline run publishes the checkout it judged.
 if { [ "$REVIEW_HOSTED" = true ] && [ "$current" != "$HEAD_SHA" ]; } || [ "$current" != "$tree" ] \
@@ -10,6 +27,7 @@ if { [ "$REVIEW_HOSTED" = true ] && [ "$current" != "$HEAD_SHA" ]; } || [ "$curr
   bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$current"
   exit 0
 fi
+skip_closed_pr
 # The review state carries the verdict; its body is optional for approvals. GitHub rejects APPROVE and REQUEST_CHANGES on the App's own PRs.
 REVIEWS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" --paginate </dev/null | jq -cs 'add // []')
 # On the App's own PRs use the last COMMENT review, otherwise use the last formal verdict, including dismissals.
@@ -68,8 +86,9 @@ if [ "$REVIEW_HOSTED" != true ] && [ "$current" != "$HEAD_SHA" ]; then
   if [ -n "$newer" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$newer"; exit 0; fi
 fi
 # Reactions and the checkpoint also depend on this head when the review itself is a duplicate.
-latest=$(head_sha) || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
+refresh_pr || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
 if [ "$latest" != "$current" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$latest"; exit 0; fi
+skip_closed_pr
 bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
 if [ -s "$RUNNER_TEMP/pr-review.json" ]; then
   bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews --input "$RUNNER_TEMP/pr-review.json" </dev/null

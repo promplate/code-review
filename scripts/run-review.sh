@@ -10,7 +10,7 @@ if [ -n "${REVIEW_TRACE_RELAY_URL:-}" ]; then
 fi
 # Self-hosted runners can retain temp files from an earlier job. Neither its verdict
 # nor its supersession marker can authorize publishing (or skipping) this review.
-rm -f -- "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/published-head" "$RUNNER_TEMP/last-message.md" "$RUNNER_TEMP/codex-reauth"
+rm -f -- "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/pr-closed" "$RUNNER_TEMP/published-head" "$RUNNER_TEMP/last-message.md" "$RUNNER_TEMP/codex-reauth"
 # Prices come from https://github.com/pydantic/genai-prices; installing it while Codex reviews keeps it off the critical path.
 # Start it in this step so the shell that reports usage can wait for its own child.
 (mkdir -p "$RUNNER_TEMP/prices" && cd "$RUNNER_TEMP/prices" && bun add --silent @pydantic/genai-prices > install.log 2>&1) &
@@ -32,7 +32,7 @@ elif [ "$AGENT" = true ]; then
   SUBJECT="issue #$ISSUE_NUMBER" MENTION="#$ISSUE_NUMBER" COMMENT="gh issue comment $ISSUE_NUMBER --body-file -"
 elif [ -n "$PR_NUMBER" ]; then
   SUBJECT="PR #$PR_NUMBER" MENTION="#$PR_NUMBER" COMMENT="gh pr comment $PR_NUMBER --body-file -"
-  MODE_INSTRUCTIONS="If the PR is merged or closed before your review ends, nothing waits for your verdict anymore: point out must-fix issues in a PR comment, editing your latest comment if nothing follows it, and fix certain ones in a separate PR as above rather than on this PR's branch. \
+  MODE_INSTRUCTIONS="On a merged or closed PR, even if it closed during review, set merge to null. Answer the discussion and flag must-fix issues in comments. Never push to its branch. Open a separate PR for certain fixes as above and link it in your reply. If you have more to add to the same answer and no newer message follows it, edit your reply with gh api -X PATCH. Leave a successful summary empty when the reply covers the outcome. \
     In the PR title and description, fix only slips you are 100% sure are accidental, such as obvious typos, links or SHAs broken while pasting, stray spaces and unclosed backticks, and never change wording or meaning, except retitle a PR whose title clearly misdescribes the change, such as after commits changed its scope, the way merged PRs here are titled. \
     Edit them via gh api -X PATCH repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER -f title='<title>' or -F body=@-, and reply about it only when useful."
   # A ready PR that no longer merges cleanly still needs someone to merge its base in.

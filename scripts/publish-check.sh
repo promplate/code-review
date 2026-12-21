@@ -49,7 +49,7 @@ conclusion: $commit.conclusion,
 output: {
   title: commit_title($commit.conclusion),
   # Annotations and the PR summary describe the tree the review actually reached, which a CI autofix can move past this head.
-  summary: (if $here then ($review | summary_line($commit.conclusion)) else commit_summary($commit.conclusion) end),
+  summary: (if $here and (env.PR_STATE != "closed" or ($review.summary | test("\\S"))) then ($review | summary_line($commit.conclusion)) else commit_summary($commit.conclusion) end),
   annotations: (if $here then [$review.annotations[:50][] | {path, start_line: .line, end_line: .line, annotation_level: .level, message}] else [] end)
 }}')
 bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
