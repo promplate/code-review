@@ -939,10 +939,14 @@ function advancedHead() {
   executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
+  *'/actions/runs/12 --jq '*)
+    [ "$GH_TOKEN" = token ] || exit 1
+    case "$LOOKUP" in identity-error) exit 1 ;; identity-missing) exit 0 ;; esac
+    echo 42 ;;
   *'/collaborators/'*) echo write ;;
   *'/pulls/7 --jq .head.sha') echo fix ;;
   *'/actions/runs?head_sha=ci&per_page=100 --paginate') echo '{"workflow_runs":[]}' ;;
-  *'/actions/runs?head_sha=next&per_page=100 --paginate') echo '{"workflow_runs":[{"name":"review"}]}' ;;
+  *'/actions/runs?head_sha=next&per_page=100 --paginate') echo '{"workflow_runs":[{"id":99,"workflow_id":42,"name":"renamed review","event":"pull_request_target"}]}' ;;
   *'/compare/head...next --jq .status') echo ahead ;;
   *'/actions/runs?head_sha=fix&per_page=100 --paginate')
     [ "$GH_TOKEN" = token ] || exit 1
@@ -950,21 +954,27 @@ case "$*" in
       list) exit 1 ;;
       empty) exit 0 ;;
       malformed) echo '{"workflow_runs":[{}]}'; exit 0 ;;
-      truncated) echo '{"total_count":2,"workflow_runs":[{"name":"build"}]}'; exit 0 ;;
+      missing-id) echo '{"workflow_runs":[{"workflow_id":42,"event":"pull_request_target"}]}'; exit 0 ;;
+      missing-event) echo '{"workflow_runs":[{"id":99,"workflow_id":42}]}'; exit 0 ;;
+      invalid-workflow) echo '{"workflow_runs":[{"id":99,"workflow_id":[42],"event":"pull_request_target"}]}'; exit 0 ;;
+      truncated) echo '{"total_count":2,"workflow_runs":[{"id":91,"workflow_id":101,"name":"build"}]}'; exit 0 ;;
       overlap|changed|stable)
         # A new run can shift the last run on one page onto the next, hiding the new run.
         jq -n --arg lookup "$LOOKUP" '
-          def build($id): {id: $id, name: "build"};
+          def build($id): {id: $id, name: "build", workflow_id: 101};
           {total_count: (if $lookup == "changed" then 101 else 102 end), workflow_runs: [range(100) | build(.)]},
           {total_count: 102, workflow_runs: [build(if $lookup == "overlap" then 99 else 100 end), build(101)]}'
         exit ;;
-      capped) jq -n '{workflow_runs: [range(1000) | {name:"build"}]}'; exit 0 ;;
+      capped) jq -n '{workflow_runs: [range(1000) | {name:"build",workflow_id:101}]}'; exit 0 ;;
     esac
-    echo '{"workflow_runs":[{"name":"build"}]}'
+    echo '{"workflow_runs":[{"id":91,"workflow_id":101,"name":"build"}]}'
     case "$LOOKUP" in
       partial) exit 1 ;;
       absent) echo '{"workflow_runs":[]}' ;;
-      *) echo '{"workflow_runs":[{"name":"review"}]}' ;;
+      same-name|split) echo '{"workflow_runs":[{"id":98,"workflow_id":72,"name":"review","event":"pull_request_target"}]}' ;;
+      self) echo '{"workflow_runs":[{"id":12,"workflow_id":42,"name":"review","event":"pull_request_target"}]}' ;;
+      scheduled) echo '{"workflow_runs":[{"id":98,"workflow_id":42,"name":"review","event":"schedule"}]}' ;;
+      *) echo '{"workflow_runs":[{"id":99,"workflow_id":42,"name":"renamed review","event":"pull_request_target"}]}' ;;
     esac ;;
   *'/compare/head...fix --jq .status')
     [ "$GH_TOKEN" = app ] || exit 1
@@ -987,14 +997,14 @@ esac
   writeFileSync(path("review.json"), JSON.stringify({ conclusion: "success", summary: "Fixed", annotations: [],
     commits: [{ sha: "head", conclusion: "failure" }, { sha: "fix", conclusion: "success" }, { sha: "ci", conclusion: "success" }] }));
   writeFileSync(path("injected-deliveries.log"), delivery + "\n");
-  const publish = (stage: string, lookup: string, reviews: object[] = []) => {
+  const publish = (stage: string, lookup: string, reviews: object[] = [], extra = "[]") => {
     const env = Object.fromEntries(readFileSync(path("github-env"), "utf8").trim().split("\n").filter(Boolean).map(line => line.split("=")));
-    return run(stage, setup, { ...env, GH_TOKEN: "app", LOOKUP: lookup, REVIEWS: JSON.stringify(reviews) }).exitCode;
+    return run(stage, setup, { ...env, GH_TOKEN: "app", LOOKUP: lookup, REVIEWS: JSON.stringify(reviews), REVIEW_SUCCESSOR_WORKFLOW_IDS: extra }).exitCode;
   };
   return { setup, path, publish };
 }
 
-test.each(["list", "partial", "empty", "malformed", "truncated", "capped", "compare", "invalid"])("an inconclusive successor lookup retains the check and leaves the delivery retryable (%s)", lookup => {
+test.each(["list", "partial", "empty", "malformed", "missing-id", "missing-event", "invalid-workflow", "truncated", "capped", "compare", "invalid", "identity-error", "identity-missing"])("an inconclusive successor lookup retains the check and leaves the delivery retryable (%s)", lookup => {
   const { setup, path, publish } = advancedHead();
   expect(publish("Publish check run", lookup)).toBe(0);
   expect(publish("Publish other commit verdicts", lookup)).toBe(1);
@@ -1034,6 +1044,27 @@ test.each(["ahead", "behind", "absent", "stable", "overlap", "changed", "partial
   expect(gate(setup, { HEAD_SHA: "fix" }).includes("SKIP=true")).toBe(lookup !== "ahead");
 });
 
+test.each([
+  ["same-name", "[]", false],
+  ["split", "[72]", true],
+  ["self", "[]", false],
+  ["scheduled", "[]", false],
+] as const)("publication uses trusted workflow identity: %s", (lookup, extra, successor) => {
+  const { path, publish } = advancedHead();
+  expect(publish("Publish check run", "absent")).toBe(0);
+  expect(publish("Publish PR review", lookup, [], extra)).toBe(0);
+  expect(existsSync(path("superseded"))).toBe(successor);
+  expect(existsSync(path("posted"))).toBe(!successor);
+  if (!successor) expect(JSON.parse(readFileSync(path("posted"), "utf8")).commit_id).toBe("fix");
+});
+
+test("an invalid successor allowlist leaves publication retryable", () => {
+  const { path, publish } = advancedHead();
+  expect(publish("Publish PR review", "split", [], '["72"]')).toBe(1);
+  expect(existsSync(path("superseded"))).toBe(false);
+  expect(existsSync(path("posted"))).toBe(false);
+});
+
 test("a successor takes over even when an identical approval needs no POST", () => {
   const { path, publish } = advancedHead();
   const approval = { user: { login: "reviewer[bot]" }, state: "APPROVED", commit_id: "fix", body: "Fixed\n\n<!-- code-review:reviewed-head=fix -->" };
@@ -1050,11 +1081,12 @@ test("publication detects a head that moved after the last SSE frame", () => {
     executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
+  *'/actions/runs/12 --jq '*) [ "$GH_TOKEN" = token ] && echo 42 ;;
   *'/pulls/7 --jq .head.sha') printf 'newer\\n' ;;
   *'/actions/runs?head_sha=newer&per_page=100 --paginate')
     [ "$GH_TOKEN" = token ] || exit 1
-    echo '{"workflow_runs":[{"name":"build"}]}'
-    echo '{"workflow_runs":${hasRun ? '[{"name":"review"}]' : "[]"}}' ;;
+    echo '{"workflow_runs":[{"id":91,"workflow_id":101,"name":"build"}]}'
+    echo '{"workflow_runs":${hasRun ? '[{"id":99,"workflow_id":42,"name":"renamed review","event":"pull_request_target"}]' : "[]"}}' ;;
   *'/compare/head...newer'*) [ -z "$GH_TOKEN" ] && printf 'ahead\\n' ;;
   *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/published.json" ;;
   *) exit 1 ;;
@@ -1209,10 +1241,11 @@ test.each([
 case "$*" in
   *' --slurp'*) echo 'unknown flag: --slurp' >&2; exit 1 ;;
   *'check-runs?check_name=code-review'*' --paginate'*) printf '%s\\n' '${pages}' ;;
+  *'/actions/runs/12 --jq '*) [ "$GH_TOKEN" = token ] && echo 42 ;;
   *'actions/runs?head_sha=child'*)
     [ '${expected}' != error ] || exit 1
-    echo '{"workflow_runs":[{"name":"build"}]}'
-    case "$*" in *' --paginate'*) echo '{"workflow_runs":${newerWorkflow ? '[{"name":"review"}]' : "[]"}}' ;; esac ;;
+    echo '{"workflow_runs":[{"id":91,"workflow_id":101,"name":"build"}]}'
+    case "$*" in *' --paginate'*) echo '{"workflow_runs":${newerWorkflow ? '[{"id":99,"workflow_id":42,"name":"renamed review","event":"pull_request_target"}]' : "[]"}}' ;; esac ;;
   *'/check-runs/41 -X PATCH --input'*) cat > "$RUNNER_TEMP/patch.json" ;;
   *'/check-runs --input'*) cat > "$RUNNER_TEMP/create.json" ;;
   *) exit 1 ;;
