@@ -17,16 +17,9 @@ fi
 if [ "$REVIEW_HOSTED" = true ]; then
   [ -z "$current" ] || [ "$current" = "$HEAD_SHA" ] || NEWER=$current
 else
-# CI may push before this run subscribes, so whether a run exists tells them apart, not the push sender.
-for sha in $tree $PUSHED; do
-  if [ "$sha" = "$HEAD_SHA" ]; then continue; fi
-  [ "$(GH_TOKEN=$REVIEW_ACTIONS_TOKEN bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha" \
-    --jq 'any(.workflow_runs[]; .name == env.GITHUB_WORKFLOW)' </dev/null)" = true ] || continue
-  # A seeded trigger can name an older push; only a commit ahead of HEAD supersedes this review.
-  # The comparison needs Contents access, which the App token already has.
-  if [ "$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/compare/$HEAD_SHA...$sha" \
-    --jq .status </dev/null)" = ahead ]; then NEWER=$sha; fi
-done
+  . "$GITHUB_ACTION_PATH/scripts/successor.sh"
+  # Finish the commit checks before failing an inconclusive lookup. Never record it as a handoff.
+  NEWER=$(review_successor "$tree" $PUSHED) || echo "SUCCESSOR_UNCERTAIN=true" >> "$GITHUB_ENV"
 fi
 if [ -n "$NEWER" ]; then
   bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$NEWER"
