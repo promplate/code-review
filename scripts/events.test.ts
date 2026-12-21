@@ -1719,9 +1719,17 @@ test("shell command titles highlight their syntax", () => {
   );
   // A literal # inside a word or string stays part of it, and a bare word after a command is not colored.
   expect(title("cat foo#bar 'x # y' # tail")).toBe("\u001b[90m$\u001b[0m \u001b[1;36mcat\u001b[0m foo#bar \u001b[32m'x # y'\u001b[0m \u001b[90m# tail\u001b[0m");
+  for (const assignment of ["CI=1", "EMPTY=", "PATH=$HOME/bin:$PATH"]) {
+    expect(title(`${assignment} git status`)).toEndWith(" \u001b[1;36mgit\u001b[0m status");
+  }
+  expect(title("echo foo=bar baz")).toEndWith("bar baz");
+  expect(title("ls --color=always|head")).toEndWith("\u001b[33m--color=always\u001b[0m\u001b[1m|\u001b[0m\u001b[1;36mhead\u001b[0m");
   // Huge inline scripts skip highlighting instead of tokenizing for seconds.
   const long = "echo " + "x".repeat(16384);
   expect(title(long)).toBe(`\u001b[90m$\u001b[0m ${long}`);
+  const limit = "echo " + "x".repeat(16376) + "字";
+  expect(title(limit)).toContain("\u001b[1;36mecho\u001b[0m");
+  expect(title(limit + "x")).toBe(`\u001b[90m$\u001b[0m ${limit}x`);
 });
 
 test("shell command titles cannot run workflow commands", () => {
@@ -1761,7 +1769,7 @@ test("the verdict is coloured by its conclusion", () => {
 test("the log carries no trailing whitespace", () => {
   const input = [
     JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "first line  \n\n   \nsecond line\t" } }),
-    JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "bash -lc 'x  \r\n   \nnext\t'", aggregated_output: "out  \r\n\n  \n" } }),
+    JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "bash -lc 'x  \r\n   \nnext\t\n# note  \r\n'", aggregated_output: "out  \r\n\n  \n" } }),
     "raw stderr line with trailing spaces   ",
   ].join("\n") + "\n";
   const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });

@@ -16,7 +16,7 @@ def shell_language:
   + "|(?<var>\\$(?:\\{[^}\\n]*\\}|[A-Za-z_][A-Za-z0-9_]*|[0-9@#?*$!-]))"
   + "|(?<assign>[A-Za-z_][A-Za-z0-9_]*=)"
   + "|(?<keyword>(?<![\\w./-])(?:if|then|elif|else|fi|for|while|until|do|done|case|esac|in|function|select|time)(?![\\w./-]))"
-  + "|(?<flag>(?<![\\w./-])(?:--[A-Za-z0-9][\\w-]*(?:=[^\\s'\"`]*)?|-[A-Za-z0-9][\\w-]*))"
+  + "|(?<flag>(?<![\\w./-])(?:--[A-Za-z0-9][\\w-]*(?:=[^\\s'\"`$|;&<>()]*)?|-[A-Za-z0-9][\\w-]*))"
   + "|(?<operator>\\d*>&\\d+-?|\\d*>>?|\\d*<<?|\\|\\||&&|;;|[|;&<>()!{}])"
   + "|(?<word>[A-Za-z_./~][\\w./~%+@-]*)"
   + "|(?<other>.)";
@@ -36,26 +36,19 @@ def shell_highlight:
          else null end) as $tone
       | .parts += [if $tone == null then $text else "\u001b[\($tone)m\($text)\u001b[0m" end]
       | if $kind == "newline" then .expect = true | .assign = false
-        elif $kind == "space" then .
-        elif $kind == "comment" then .assign = false
-        elif $kind == "squote" or $kind == "dquote" or $kind == "var" then
-          if .assign then .assign = false else .expect = false | .assign = false end
-        elif $kind == "assign" then .expect = true | .assign = true
-        elif $kind == "keyword" then
-          .expect = ($tone != null and ($text | IN("if", "then", "elif", "else", "do", "while", "until", "time"))) | .assign = false
-        elif $kind == "flag" then
-          if .assign then .assign = false else .expect = false end
+        elif $kind == "space" or $kind == "comment" then .assign = false
         elif $kind == "operator" then
           .expect = ($text | IN("|", "||", "&&", ";", ";;", "&", "(", "{")) | .assign = false
-        elif $kind == "word" then
-          if .assign then .assign = false
-          else (if .expect then .expect = false else . end) | .assign = false
-          end
-        else .expect = false | .assign = false end
+        # An assignment can have an empty or multi-token value. Only a leading assignment precedes a command.
+        elif $kind == "assign" then .assign = true
+        elif .assign then .
+        elif $kind == "keyword" then
+          .expect = ($tone != null and ($text | IN("if", "then", "elif", "else", "do", "while", "until", "time")))
+        else .expect = false end
     )
   | .parts | join("");
 # Long titles stay plain: matching every token of a huge inline script costs more than the title is worth.
-def shell_title: gsub("(?m)[ \t]+$"; "") | if length <= 16384 then shell_highlight else . end;
+def shell_title: if utf8bytelength <= 16384 then gsub("\r"; "") | gsub("(?m)[ \t]+$"; "") | shell_highlight else . end;
 # The Actions viewer can fold bracketed group tags even after the legacy prefix is broken.
 # Replace literal markers in bulk and match modern commands per line so each match only copies its own line.
 def escape_commands: split("\r") | join("") | split("##[") | join("#\u200b#[")
