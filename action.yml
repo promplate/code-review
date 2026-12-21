@@ -347,9 +347,12 @@ runs:
         case $GITHUB_EVENT_NAME in
           issue_comment|issues|pull_request_review|pull_request_review_comment|pull_request_review_thread)
             if [ "$TASK_RUN" != true ] && [ -f "$receipts" ] && jq -e --arg id "$id" 'index($id)' "$receipts" > /dev/null; then
-              # Issue discussion survives changes to the default branch. Same-second edits can share an ID, so still run them.
-              if [[ -n "$PR_NUMBER" && ( "$PR_STATE" = closed || ( -n "$published" && "$published" = "$HEAD_SHA" ) ) ]] ||
-                { [ -n "$published" ] && [ "$AGENT" = true ] && [ "$event" = issue_comment ] && [ "$(jq -r .action "$GITHUB_EVENT_PATH")" != edited ]; }; then
+              # Two edits in the same second can share an ID. A receipt alone cannot distinguish them.
+              edited=false
+              if [ "$event" = issue_comment ] && [ "$(jq -r .action "$GITHUB_EVENT_PATH")" = edited ]; then edited=true; fi
+              if [[ -n "$PR_NUMBER" && "$PR_STATE" != closed && -n "$published" && "$published" = "$HEAD_SHA" ]] ||
+                [[ -n "$PR_NUMBER" && "$PR_STATE" = closed && "$edited" = false ]] ||
+                [[ -n "$published" && "$AGENT" = true && "$event" = issue_comment && "$edited" = false ]]; then
                 echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::A running review already took this event."
               fi
             fi

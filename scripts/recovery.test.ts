@@ -671,7 +671,7 @@ for (const failed of ["Publish check run", "Publish other commit verdicts", "Pub
     executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
     executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
     executable(setup.dir, "gh", `#!/bin/sh
-case "$*" in *'pulls/7 --jq .head.sha'*) printf 'head\\n'; exit 0 ;; *'pulls/7 --jq .state'*) printf 'open head\\n'; exit 0 ;; *) if [ "$FAIL_STAGE" = "$STAGE" ] && [ -n "$STAGE" ]; then exit 1; fi ;; esac
+case "$*" in *'pulls/7 --jq .state'*) printf 'open head\\n'; exit 0 ;; *) if [ "$FAIL_STAGE" = "$STAGE" ] && [ -n "$STAGE" ]; then exit 1; fi ;; esac
 case "$*" in
   *collaborators*) printf 'write\\n' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
@@ -703,7 +703,7 @@ test("both publishers accept one large verdict and reject a second verdict in th
   executable(setup.dir, "git", "#!/bin/sh\necho head\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha') echo head ;; *'/pulls/7 --jq .state'*) echo open head ;;
+  *'/pulls/7 --jq .state'*) echo open head ;;
   *'/check-runs/10 -X PATCH --input -'*) cat > "$RUNNER_TEMP/check.json" ;;
   *'/reviews?'*|*'/files?'*) echo '[]' ;;
   *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
@@ -944,7 +944,7 @@ case "$*" in
     case "$LOOKUP" in identity-error) exit 1 ;; identity-missing) exit 0 ;; esac
     echo 42 ;;
   *'/collaborators/'*) echo write ;;
-  *'/pulls/7 --jq .head.sha') echo fix ;; *'/pulls/7 --jq .state'*) echo open fix ;;
+  *'/pulls/7 --jq .state'*) echo open fix ;;
   *'/actions/runs?head_sha=ci&per_page=100 --paginate') echo '{"workflow_runs":[]}' ;;
   *'/actions/runs?head_sha=next&per_page=100 --paginate') echo '{"workflow_runs":[{"id":99,"workflow_id":42,"name":"renamed review","event":"pull_request_target"}]}' ;;
   *'/compare/head...next --jq .status') echo ahead ;;
@@ -1082,7 +1082,7 @@ test("publication detects a head that moved after the last SSE frame", () => {
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *'/actions/runs/12 --jq '*) [ "$GH_TOKEN" = token ] && echo 42 ;;
-  *'/pulls/7 --jq .head.sha') printf 'newer\\n' ;;
+  *'/pulls/7 --jq .state'*) printf 'open newer\\n' ;;
   *'/actions/runs?head_sha=newer&per_page=100 --paginate')
     [ "$GH_TOKEN" = token ] || exit 1
     echo '{"workflow_runs":[{"id":91,"workflow_id":101,"name":"build"}]}'
@@ -1167,7 +1167,7 @@ test("a check run that took the verdict keeps it when its reply is lost", () => 
     executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
     executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
+  *'/pulls/7 --jq .state'*) printf 'open head\\n' ;;
   *'/check-runs/10 -X PATCH'*) jq -c . >> "$RUNNER_TEMP/patches.jsonl"; printf 'Patch "https://api.github.com/repos/owner/repo/check-runs/10": EOF\\n' >&2; exit 1 ;;
   *'/check-runs/10/annotations'*) ${reply.annotations} ;;
   *'/check-runs/10'*) ${reply.check} ;;
@@ -1189,7 +1189,7 @@ test.each(["in_progress", "completed", "unreadable"])("a rejected verdict permit
   executable(setup.dir, "git", "#!/bin/sh\necho head\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha'*) echo head ;;
+  *'/pulls/7 --jq .state'*) echo open head ;;
   *'/check-runs/10 -X PATCH'*'--include'*) printf 'HTTP/2.0 422\\r\\n\\r\\n'; printf 'gh: Validation Failed (HTTP 422)\\n' >&2; exit 1 ;;
   *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/closed.json" ;;
   *'/check-runs/10') ${status === "unreadable" ? "exit 1" : `echo '{"head_sha":"head","status":"${status}","conclusion":"failure"}'`} ;;
@@ -1209,7 +1209,7 @@ test("a hosted review closes its own check without publishing a verdict", () => 
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha'*) printf 'newer\\n' ;;
+  *'/pulls/7 --jq .state'*) printf 'open newer\\n' ;;
   *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/published.json" ;;
   *) exit 1 ;;
 esac
@@ -1292,7 +1292,7 @@ test("a CI autofix past the reviewed head keeps that head's check annotation-fre
   executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha'*) printf 'head\\n' ;;
+  *'/pulls/7 --jq .state'*) printf 'open head\\n' ;;
   *'/actions/runs?head_sha=tree'*) echo '{"workflow_runs":[]}' ;;
   *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/published.json" ;;
   *) exit 1 ;;
@@ -1413,6 +1413,21 @@ esac`);
   expect(gate(setup, { PR_STATE: "closed" })).not.toContain("SKIP=true");
 });
 
+test("a receipt on a closed PR cannot suppress another edit in the same second", () => {
+  const setup = fixture(), env = { PR_STATE: "closed" };
+  executable(setup.dir, "gh", "#!/bin/sh\necho write\n");
+  const edit = (body: string) => ({ ...comment, action: "edited", comment: { id: 1, updated_at: "2026-12-10T00:00:00Z", body } });
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify(edit("first")));
+  const id = gate(setup, env).match(/ACTIVITY_ID=(.+)/)![1];
+  writeFileSync(join(setup.dir, "sse.jsonl"), "data: " + JSON.stringify({ event: "issue_comment", delivery: id, writer: true, body: JSON.stringify(edit("first")) }) + "\n\n");
+  const hook = Bun.spawnSync(["bash", join(root, "scripts/review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"Stop"}') });
+  expect(hook.stdout.toString()).toContain("first");
+  writeFileSync(join(setup.dir, "pr-closed"), "");
+  expect(run("Checkpoint published review", setup).exitCode).toBe(0);
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify(edit("second")));
+  expect(gate(setup, env)).not.toContain("SKIP=true");
+});
+
 test("a failed PR head read stays retryable instead of superseding", () => {
   const setup = fixture();
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'fix\\n'\n");
@@ -1473,7 +1488,7 @@ test("a failed final head refresh preserves the verdict and reports the missing 
   executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .head.sha') exit 1 ;;
+  *'/pulls/7 --jq .state'*) exit 1 ;;
   *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/published.json" ;;
   *) exit 1 ;;
 esac

@@ -7,10 +7,14 @@ tree=$(git rev-parse HEAD)
 # Pushes made with GITHUB_TOKEN, such as CI autofixes, start no workflow, so this review covers them instead of leaving them to a newer run.
 # The branch may move after the last Stop hook, before the SSE writer catches up.
 if [ -n "$PR_NUMBER" ]; then
-  current=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha </dev/null) || {
+  # The PR may have closed during review even when the head is unchanged.
+  if pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha' </dev/null) &&
+    read -r state current <<< "$pr" && [[ ( "$state" = open || "$state" = closed ) && -n "$current" ]]; then
+    export PR_STATE=$state
+  else
     echo "::warning::Could not refresh PR #$PR_NUMBER before publication."; current=
     [ "${REVIEW_HOSTED:-}" != true ] || exit 1
-  }
+  fi
   [ -z "$current" ] || PUSHED="$PUSHED $current"
 fi
 # Hosted scheduling owns the next head, including force pushes that have no ancestry relation.

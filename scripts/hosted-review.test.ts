@@ -77,7 +77,8 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
  if(args.includes('--jq')) {
   const query=args[args.indexOf('--jq')+1];
   const moved=mode==='moved'||mode==='stale-verdict'||(mode.startsWith('moved-on-retry')&&existsSync(temp+'/retried'));
-  console.log(query==='.user.login'?'author':query.includes('.state')?(mode==='closed'?'closed ':'open ')+process.env.HEAD_SHA:moved?'new-head':process.env.HEAD_SHA);
+  const head=moved?'new-head':process.env.HEAD_SHA;
+  console.log(query==='.user.login'?'author':query.includes('.state')?(mode.startsWith('closed')?'closed ':'open ')+head:head);
   process.exit(0);
  }
  console.log(JSON.stringify({state:mode==='closed'?'closed':'open',head:{sha:mode==='initial-moved'?'new-head':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:mode==='app-draft'?'reviewer[bot]':'author'},draft:mode==='app-draft'}));
@@ -754,6 +755,15 @@ test.each(["open", "closed"])("a new comment on a published head still runs when
     expect(JSON.parse(readFileSync(join(setup.temp,"reviews"),"utf8")).event).toBe("APPROVE");
   }
 }, 30_000);
+
+test("a PR closed during hosted review keeps a commit check without claiming approval", () => {
+  const setup = fixture("closed-during-review");
+  expect(setup.run().exitCode).toBe(0);
+  expect(existsSync(join(setup.temp, "reviews"))).toBe(false);
+  const check = JSON.parse(readFileSync(join(setup.temp, "check.json"), "utf8"));
+  expect(check.conclusion).toBe("success");
+  expect(check.output.summary).toBe("This commit introduced no blocking defect.");
+});
 
 test("a hosted run without SSE lets the CI waiter poll completed checks", () => {
   const tail=Bun.which("tail")!, setup=fixture();
