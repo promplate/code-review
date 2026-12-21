@@ -128,7 +128,8 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
         # Exec flattens the item ID into the call. Keep the parameters and agent states in the body.
         ($call | del(.id, .type, .tool, .sender_thread_id, .status) | with_entries(select(.value != null and .value != [] and .value != {}))
           | if . == {} then "{}" else pretty(0) end))
-  # Codex 0.179 reports each shell command as a `tool_call` wrapper before its `command_execution` item; printing the wrapper's `exec` tool name is redundant noise.
+  # Some tools only emit a completion. Code Mode's bare exec name says nothing about the operation.
+  elif .type == "item.completed" and .item.type == "tool_call" then (.item.tool | strings | select(. != "exec" and test("\\S")) | escape_commands)
   elif .type == "item.started" and (.item.type | IN("agent_message", "reasoning", "command_execution", "mcp_tool_call", "file_change", "web_search", "todo_list", "collab_tool_call", "tool_call") | not) then (.item.tool // .item.type | escape_commands)
   else empty end
 # The live log view paints a band behind lines that carry only whitespace, and copied logs keep it; emit no trailing spaces.

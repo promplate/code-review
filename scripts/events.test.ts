@@ -1548,15 +1548,19 @@ test("file edits and searches fold into titled blocks", () => {
   expect(log({ type: "web_search", query: "x" }, "item.started")).toBe("");
 });
 
-test("Codex tool_call wrapper events do not print a bare tool line", () => {
+test("Codex tool calls show the operation once on completion and skip bare exec", () => {
   const log = (event: string, item: object) => {
     const result = Bun.spawnSync(["jq", "-Rr", "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: event, item }) + "\n") });
     expect(result.exitCode).toBe(0);
     return result.stdout.toString();
   };
-  // 0.179 emits tool_call/exec before the command_execution item that already prints the command.
-  expect(log("item.started", { type: "tool_call", tool: "exec", status: "in_progress" })).toBe("");
-  expect(log("item.completed", { type: "tool_call", tool: "exec", status: "completed" })).toBe("");
+  const exec = { type: "tool_call", tool: "exec" };
+  expect(log("item.started", exec)).toBe("");
+  expect(log("item.completed", exec)).toBe("");
+  expect(log("item.completed", { type: "tool_call", tool: "" })).toBe("");
+  expect(log("item.started", { type: "tool_call", tool: "view_image" })).toBe("");
+  expect(log("item.completed", { type: "tool_call", tool: "view_image" })).toBe("view_image\n\n");
+  expect(log("item.completed", { type: "tool_call", tool: "tool_search" })).toBe("tool_search\n\n");
   // A genuinely unknown start still names its tool.
   expect(log("item.started", { type: "future_item", tool: "mystery" })).toContain("mystery");
 });
