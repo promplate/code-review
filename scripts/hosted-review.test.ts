@@ -810,7 +810,7 @@ test("the optional hosted step index points into the combined process log", () =
   expect(times.every(value => Number.isSafeInteger(value) && value >= started && value <= finished)).toBe(true);
   expect(times).toEqual([...times].sort((a, b) => a - b));
   const review = rows.findIndex(([step]) => step === "review");
-  expect(log.subarray(offsets[review], offsets[review + 1]).toString()).toContain("git diff");
+  expect(log.subarray(offsets[review], offsets[review + 1]).toString()).toContain("\u001b[1;36mgit\u001b[0m diff");
 });
 
 function runIndexed(setup: ReturnType<typeof fixture>, env = setup.env) {
