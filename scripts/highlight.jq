@@ -3,15 +3,14 @@
 def paint($tone; $text):
   if $tone == null or $tone == "" then $text else "\u001b[\($tone)m\($text)\u001b[0m" end;
 
-# Colour matches of a named-capture regex, leaving bytes between matches untouched.
+# Colour the named capture, leaving prefixes such as YAML indentation outside it.
 def scan($pattern; $tones):
   . as $text
-  | (reduce (match($pattern; "g")) as $token
+  | (reduce (match($pattern; "g") | .captures[] | select(.name != null and .string != null)) as $token
       ({ at: 0, parts: [] };
         . as $state
-        | ($token | [.captures[] | select(.name != null and .string != null) | .name][0]) as $kind
         | .parts += ((if $token.offset > $state.at then [$text[$state.at:$token.offset]] else [] end)
-          + [paint($tones[$kind]; $token.string)])
+          + [paint($tones[$token.name]; $token.string)])
         | .at = $token.offset + $token.length
       )) as $result
   | ($result.parts + (if $result.at < ($text | length) then [$text[$result.at:]] else [] end)) | join("");
@@ -112,10 +111,10 @@ def yaml:
     "(?m)"
     + "(?<quote>'[^'\\n]*'?)"
     + "|(?<dquote>\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"?)"
-    + "|(?<comment>(?:^[ \\t]*|[ \\t]+)\\K#[^\\n]*)"
-    + "|(?<listkey>^[ \\t]*-[ \\t]+\\K[^ \\t#:\\n][^:\\n]*?)(?=:(?:[ \\t]|$))"
-    + "|(?<key>^[ \\t]*\\K[^ \\t#:\\n][^:\\n]*?)(?=:(?:[ \\t]|$))"
-    + "|(?<dash>^[ \\t]*\\K-(?=[ \\t]))"
+    + "|(?:^[ \\t]*|[ \\t]+)(?<comment>#[^\\n]*)"
+    + "|^[ \\t]*-[ \\t]+(?<listkey>[^ \\t#:\\n][^:\\n]*?)(?=:(?:[ \\t]|$))"
+    + "|^[ \\t]*(?<key>[^ \\t#:\\n][^:\\n]*?)(?=:(?:[ \\t]|$))"
+    + "|^[ \\t]*(?<dash>-)(?=[ \\t])"
     + "|(?<doc>^(?:---|\\.\\.\\.)(?=[ \\t]|$))"
     + "|(?<anchor>[&*][A-Za-z0-9_-]+)"
     + "|(?<tag>![A-Za-z0-9_!-]+)"
