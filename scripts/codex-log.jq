@@ -1,96 +1,17 @@
 # Turns `codex exec --json` output into a readable log: shell commands folded with their output, other tool names, and Codex's messages.
 # Exec reports shell commands as `<shell> -c <script>` or `-lc`, with the script quoted as a single shell word.
+include "highlight";
 def script: sub("^\\S+ -l?c "; "") | if startswith("'") then .[1:-1] elif startswith("\"") then .[1:-1] | gsub("\\\\(?<c>[\\s\\S])"; .c) else . end;
 # Tool output is greyed, so what the reviewer said stands out from what its commands printed.
 # The viewer ignores the faint attribute, so this uses bright black; it styles each line on its own, so every line carries its own escape.
 def dim: split("\n") | map("\u001b[90m\(.)\u001b[0m") | join("\n");
-# A command keeps its shell shape in the group title: the first word of each command is bold cyan,
-# strings green, variables and assignments cyan, comments grey, flags yellow, keywords magenta and operators bold.
-# Each token closes its own escape, so a wrapped command line carries its own colour in the viewer.
-def shell_language:
-  "(?<space>[ \\t]+)"
-  + "|(?<newline>\\n)"
-  + "|(?<squote>'[^'\\n]*'?)"
-  + "|(?<dquote>\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"?)"
-  + "|(?<comment>(?:^|(?<=[ \\t\\n;|&(]))#[^\\n]*)"
-  + "|(?<var>\\$(?:\\{[^}\\n]*\\}|[A-Za-z_][A-Za-z0-9_]*|[0-9@#?*$!-]))"
-  + "|(?<assign>[A-Za-z_][A-Za-z0-9_]*=)"
-  + "|(?<keyword>(?<![\\w./-])(?:if|then|elif|else|fi|for|while|until|do|done|case|esac|in|function|select|time)(?![\\w./-]))"
-  + "|(?<flag>(?<![\\w./-])(?:--[A-Za-z0-9][\\w-]*(?:=[^\\s'\"`$|;&<>()]*)?|-[A-Za-z0-9][\\w-]*))"
-  + "|(?<operator>\\d*>&\\d+-?|\\d*>>?|\\d*<<?|\\|\\||&&|;;|[|;&<>()!{}])"
-  + "|(?<word>[A-Za-z_./~][\\w./~%+@-]*)"
-  + "|(?<other>.)";
-def shell_highlight:
-  reduce (match(shell_language; "g")) as $token
-    ({ parts: [], expect: true, assign: false };
-      ($token | [.captures[] | select(.name != null and .string != null) | .name][0]) as $kind
-      | $token.string as $text
-      | (if $kind == "comment" then "90"
-         elif $kind == "squote" or $kind == "dquote" then "32"
-         elif $kind == "var" or $kind == "assign" then "36"
-         elif $kind == "keyword" then
-           if .expect or ($text | IN("then", "elif", "else", "fi", "do", "done", "esac", "in")) then "35" else null end
-         elif $kind == "flag" then "33"
-         elif $kind == "operator" then "1"
-         elif $kind == "word" then (if .assign then null elif .expect then "1;36" else null end)
-         else null end) as $tone
-      | .parts += [if $tone == null then $text else "\u001b[\($tone)m\($text)\u001b[0m" end]
-      | if $kind == "newline" then .expect = true | .assign = false
-        elif $kind == "space" or $kind == "comment" then .assign = false
-        elif $kind == "operator" then
-          .expect = ($text | IN("|", "||", "&&", ";", ";;", "&", "(", "{")) | .assign = false
-        # An assignment can have an empty or multi-token value. Only a leading assignment precedes a command.
-        elif $kind == "assign" then .assign = true
-        elif .assign then .
-        elif $kind == "keyword" then
-          .expect = ($tone != null and ($text | IN("if", "then", "elif", "else", "do", "while", "until", "time")))
-        else .expect = false end
-    )
-  | .parts | join("");
-# Long titles stay plain: matching every token of a huge inline script costs more than the title is worth.
-def shell_title: if utf8bytelength <= 16384 then gsub("\r"; "") | gsub("(?m)[ \t]+$"; "") | shell_highlight else . end;
 # The Actions viewer can fold bracketed group tags even after the legacy prefix is broken.
 # Replace literal markers in bulk and match modern commands per line so each match only copies its own line.
 def escape_commands: split("\r") | join("") | split("##[") | join("#\u200b#[")
   | split("[group]") | join("[\u200bgroup]") | split("[endgroup]") | join("[\u200bendgroup]")
   | if test("::") then split("\n") | map(gsub("^(?<prefix>(?:\\s|\u001b\\[[0-9;]*m)*):(?=:)"; "\(.prefix):\u200b")) | join("\n") else . end;
-# JSON reads best with the colouring jq gives it in a terminal: keys, strings, numbers and literals each get a colour.
-def json: def hstr: tojson | "\u001b[32m\(.)\u001b[0m";
-  def hkey: tojson | "\u001b[36m\(.)\u001b[0m";
-  if type == "object" then "{" + (to_entries | map("\(.key | hkey):\(.value | json)") | join(",")) + "}"
-  elif type == "array" then "[" + (map(json) | join(",")) + "]"
-  elif type == "string" then hstr
-  elif type == "number" then "\u001b[33m\(tostring)\u001b[0m"
-  elif type == "boolean" then "\u001b[35m\(tostring)\u001b[0m"
-  else "\u001b[90mnull\u001b[0m" end;
-# An input preview is cut mid-string, so colour the text itself rather than a parsed value; an unterminated string stays green up to the cut.
-def jsontext: gsub(
-  "(?<key>\"(?:[^\"\\\\]|\\\\.)*\")(?=\\s*:)|(?<str>\"(?:[^\"\\\\]|\\\\.)*\")|(?<open>\"(?:[^\"\\\\]|\\\\.)*\\\\?$)|(?<bool>\\b(?:true|false)\\b)|(?<null>\\bnull\\b)|(?<num>-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)";
-  if .key then "\u001b[36m\(.key)\u001b[0m"
-  elif .str then "\u001b[32m\(.str)\u001b[0m"
-  elif .open then "\u001b[32m\(.open)\u001b[0m"
-  elif .bool then "\u001b[35m\(.bool)\u001b[0m"
-  elif .null then "\u001b[90m\(.null)\u001b[0m"
-  else "\u001b[33m\(.num)\u001b[0m" end);
-# A folded body is a record rather than a value in a line, so print it one field per line with the same colours.
-def hkey: tojson | "\u001b[36m\(.)\u001b[0m";
-def scalar: if type == "string" then tojson | "\u001b[32m\(.)\u001b[0m"
-  elif type == "number" then "\u001b[33m\(tostring)\u001b[0m"
-  elif type == "boolean" then "\u001b[35m\(tostring)\u001b[0m"
-  else "\u001b[90mnull\u001b[0m" end;
-def pretty($depth):
-  (reduce range(0; $depth) as $i (""; . + "  ")) as $pad
-  | if type == "object" then
-      if length == 0 then "{}" else
-        "{\n" + (to_entries | map($pad + "  " + (.key | hkey) + ": " + (.value | pretty($depth + 1))) | join(",\n")) + "\n" + $pad + "}"
-      end
-    elif type == "array" then
-      if length == 0 then "[]" else
-        "[\n" + (map($pad + "  " + pretty($depth + 1)) | join(",\n")) + "\n" + $pad + "]"
-      end
-    else scalar end;
 # A result that is JSON gets the same colouring; anything else stays grey.
-def body_render: (try fromjson catch null) as $j | if $j == null then dim else $j | json end;
+def body_render: (try fromjson catch null) as $j | if $j == null then (if looks_like_yaml then yaml else dim end) else $j | json end;
 # Keep each operation recognizable when the viewer strips ANSI colours.
 def edit_mark: ({add: "\u001b[32m+\u001b[0m", update: "\u001b[33m~\u001b[0m", delete: "\u001b[31m-\u001b[0m"}[. // ""] // . // "?");
 def edit_path: "\(.kind | edit_mark) \(.path)" + (if .patch.move_path then " → \(.patch.move_path)" else "" end);
@@ -119,12 +40,23 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
     (.item.aggregated_output | gsub("\r"; "") | rtrimstr("\n") | gsub("(?m)[ \t]+$"; "")) as $out
     | fold("\u001b[90m$\u001b[0m \(.item.command | script | shell_title)"; if $out == "" then "" else ($out | dim) end)
   # MCP calls fold like commands do: the title names the call and its input, the block holds the result.
+  # GraphQL calls show the query and jq filter highlighted before the result.
   elif .type == "item.completed" and .item.type == "mcp_tool_call" then
     .item as $call
     | ($call.arguments | if . == null then "" else tojson | gsub("##\\["; "#​#[") end) as $args
     | ([$call.result.content[]? | select(.type == "text") | .text] | join("\n")) as $text
     | (if $text != "" then $text elif $call.result.structured_content != null then ($call.result.structured_content | tojson) else "" end) as $body
-    | ((if $args == "" or ($args | length) <= 160 then "" else "\n" + ($call.arguments | json) end)
+    | (($call.tool // "" | test("graphql")) and ($call.arguments | type == "object")) as $graphql
+    | ((if $graphql then
+          (($call.arguments.query // "" | if type == "string" then . else "" end)) as $query
+          | (($call.arguments.jq // "" | if type == "string" then . else "" end)) as $filter
+          | ($call.arguments | del(.query, .jq)) as $rest
+          | (if $query != "" then "\n\u001b[36mquery\u001b[0m\n" + ($query | graphql) else "" end)
+            + (if $filter != "" then "\n\u001b[36mjq\u001b[0m\n" + ($filter | jq_filter) else "" end)
+            + (if ($rest | length) > 0 then "\n" + ($rest | pretty(0)) else "" end)
+        else
+          (if $args == "" or ($args | length) <= 160 then "" else "\n" + ($call.arguments | json) end)
+        end)
       + (if $body == "" then "" else "\n" + ($body | gsub("\r"; "") | gsub("(?m)[ \t]+$"; "") | body_render) end)
       + (if $call.error then "\n\u001b[31m\($call.error.message | gsub("\r"; "") | gsub("(?m)[ \t]+$"; ""))\u001b[0m" else "" end)
       | gsub("\r"; "")) as $out

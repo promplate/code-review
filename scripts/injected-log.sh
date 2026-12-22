@@ -56,8 +56,8 @@ while IFS= read -r line <&3; do
   fi
   # JSON-string framing publishes a complete record only after its final newline, even across multiple jq writes.
   if [ -n "${LOG_RENDERED:-}" ]; then
-    printf '%s\n' "$line" | jq --unbuffered -c -f "$GITHUB_ACTION_PATH/scripts/injected-log.jq" >> "$LOG_RENDERED"
+    printf '%s\n' "$line" | jq --unbuffered -c -L "$GITHUB_ACTION_PATH/scripts" -f "$GITHUB_ACTION_PATH/scripts/injected-log.jq" >> "$LOG_RENDERED"
   else
-    printf '%s\n' "$line" | jq --unbuffered -r -f "$GITHUB_ACTION_PATH/scripts/injected-log.jq"
+    printf '%s\n' "$line" | jq --unbuffered -L "$GITHUB_ACTION_PATH/scripts" -r -f "$GITHUB_ACTION_PATH/scripts/injected-log.jq"
   fi
 done
