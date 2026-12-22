@@ -10,8 +10,10 @@ def dim: split("\n") | map("\u001b[90m\(.)\u001b[0m") | join("\n");
 def escape_commands: split("\r") | join("") | split("##[") | join("#\u200b#[")
   | split("[group]") | join("[\u200bgroup]") | split("[endgroup]") | join("[\u200bendgroup]")
   | if test("::") then split("\n") | map(gsub("^(?<prefix>(?:\\s|\u001b\\[[0-9;]*m)*):(?=:)"; "\(.prefix):\u200b")) | join("\n") else . end;
-# A result that is JSON gets the same colouring; anything else stays grey.
-def body_render: (try fromjson catch null) as $j | if $j == null then (if looks_like_yaml then yaml else dim end) else $j | json end;
+# Escape before colouring, too: ANSI escapes between punctuation marks can hide group markers until the viewer strips them.
+def highlight_log($language): escape_commands | highlight($language);
+# Colour JSON and YAML results and keep plain text grey.
+def body_render: (try fromjson catch null) as $j | if $j != null then $j | json elif looks_like_yaml then highlight_log("yaml") else dim end;
 # Keep each operation recognizable when the viewer strips ANSI colours.
 def edit_mark: ({add: "\u001b[32m+\u001b[0m", update: "\u001b[33m~\u001b[0m", delete: "\u001b[31m-\u001b[0m"}[. // ""] // . // "?");
 def edit_path: "\(.kind | edit_mark) \(.path)" + (if .patch.move_path then " → \(.patch.move_path)" else "" end);
@@ -50,9 +52,9 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
     | ((if $graphql then
           (($call.arguments.query // "" | if type == "string" then . else "" end)) as $query
           | (($call.arguments.jq // "" | if type == "string" then . else "" end)) as $filter
-          | ($call.arguments | del(.query, .jq)) as $rest
-          | (if $query != "" then "\n\u001b[36mquery\u001b[0m\n" + ($query | graphql) else "" end)
-            + (if $filter != "" then "\n\u001b[36mjq\u001b[0m\n" + ($filter | jq_filter) else "" end)
+          | ($call.arguments | del((.query, .jq) | strings | select(length > 0))) as $rest
+          | (if $query != "" then "\n\u001b[36mquery\u001b[0m\n" + ($query | highlight_log("graphql")) else "" end)
+            + (if $filter != "" then "\n\u001b[36mjq\u001b[0m\n" + ($filter | highlight_log("jq")) else "" end)
             + (if ($rest | length) > 0 then "\n" + ($rest | pretty(0)) else "" end)
         else
           (if $args == "" or ($args | length) <= 160 then "" else "\n" + ($call.arguments | json) end)

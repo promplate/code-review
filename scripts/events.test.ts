@@ -1502,9 +1502,9 @@ test("MCP calls fold input and result into one block", () => {
 
 test("GraphQL MCP calls highlight their query and jq filter before the YAML result", () => {
   const log = (item: object) => {
-    const result = Bun.spawnSync(["jq", "-Rr", "-L", join(root, "scripts"), "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n") });
+    const result = Bun.spawnSync(["jq", "--unbuffered", "-c", "-L", join(root, "scripts"), "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n") });
     expect(result.exitCode).toBe(0);
-    return result.stdout.toString();
+    return JSON.parse(result.stdout.toString()) as string;
   };
   const call = { type: "mcp_tool_call", server: "github", tool: "github_graphql", status: "completed", error: null,
     arguments: { query: "query Q($id: ID!) { node(id: $id) { id } } # c", jq: ".a.b | select(.c)" },
@@ -1517,6 +1517,20 @@ test("GraphQL MCP calls highlight their query and jq filter before the YAML resu
   // Non-GraphQL MCP results still detect YAML, while plain text stays grey.
   expect(log({ ...call, tool: "fetch_file" })).toContain("\u001b[36mname\u001b[0m\u001b[1m:\u001b[0m x");
   expect(log({ ...call, tool: "fetch_file", result: { content: [{ type: "text", text: "plain result" }] } })).toContain("\u001b[90mplain result\u001b[0m");
+  // Colouring punctuation must not restore group markers when the viewer strips ANSI escapes.
+  const replay = log({ ...call, arguments: { query: "query { viewer { login } } # note  \r\n", jq: ".items[group]" },
+    result: { content: [{ type: "text", text: "name: 字🙂\nbody: |\n  ::endgroup::\n  [group]" }] } }).replace(/\u001b\[[0-9;]*m/g, "");
+  expect(replay).toContain("# note\n");
+  expect(replay).toContain(".items[\u200bgroup]");
+  expect(replay).toContain("name: 字🙂\nbody: |\n  :\u200b:endgroup::\n  [\u200bgroup]");
+  // The byte limit applies to each input and result independently.
+  const long = "字".repeat(10923);
+  const query = "query { viewer { login } } # " + long, jq = ".items # " + long, text = "name: x\nbody: " + long;
+  const large = log({ ...call, arguments: { query, jq }, result: { content: [{ type: "text", text }] } });
+  for (const value of [query, jq, text]) expect(large).toContain("\n" + value + "\n");
+  // A failed call can have a malformed argument beyond the title preview.
+  const failed = log({ ...call, arguments: { query, jq: ["invalid filter"] }, result: null, error: { message: "expected a string" } });
+  expect(failed).toContain('"invalid filter"');
 });
 
 test("collaboration calls fold their params, or an empty object", () => {

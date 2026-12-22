@@ -127,7 +127,7 @@ def yaml:
 # A YAML detection heuristic for untagged tool results: block structure, not just a colon in a diagnostic.
 def looks_like_yaml:
   if type != "string" then false else
-    ([split("\n")[] | select(test("^[ \\t]*[^# \\t]"))]) as $lines
+    ([limit(2; split("\n")[] | select(test("^[ \\t]*[^# \\t]")))]) as $lines
     | if ($lines[0] == null or $lines[1] == null) then false else
         ($lines[0] | sub("^[ \\t]+"; "")) as $first
         | ($first == "---" or ($first | test("^(?:-|(?:[\\p{L}\\d_.-]+|\"[^\"]+\"|'[^']+'):)(?:\\s|$)")))
