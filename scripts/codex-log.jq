@@ -42,13 +42,13 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
     (.item.aggregated_output | gsub("\r"; "") | rtrimstr("\n") | gsub("(?m)[ \t]+$"; "")) as $out
     | fold("\u001b[90m$\u001b[0m \(.item.command | script | shell_title)"; if $out == "" then "" else ($out | dim) end)
   # MCP calls fold like commands do: the title names the call and its input, the block holds the result.
-  # GraphQL calls show the query and jq filter highlighted before the result.
+  # Actions highlights GraphQL inputs. The hosted dashboard reads the original JSON arguments.
   elif .type == "item.completed" and .item.type == "mcp_tool_call" then
     .item as $call
     | ($call.arguments | if . == null then "" else tojson | gsub("##\\["; "#​#[") end) as $args
     | ([$call.result.content[]? | select(.type == "text") | .text] | join("\n")) as $text
     | (if $text != "" then $text elif $call.result.structured_content != null then ($call.result.structured_content | tojson) else "" end) as $body
-    | (($call.tool // "" | test("graphql")) and ($call.arguments | type == "object")) as $graphql
+    | (env.REVIEW_HOSTED != "true" and ($call.tool // "" | test("graphql")) and ($call.arguments | type == "object")) as $graphql
     | ((if $graphql then
           (($call.arguments.query // "" | if type == "string" then . else "" end)) as $query
           | (($call.arguments.jq // "" | if type == "string" then . else "" end)) as $filter

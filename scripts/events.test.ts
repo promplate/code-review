@@ -1502,7 +1502,9 @@ test("MCP calls fold input and result into one block", () => {
 
 test("GraphQL MCP calls highlight their query and jq filter before the YAML result", () => {
   const log = (item: object) => {
-    const result = Bun.spawnSync(["jq", "--unbuffered", "-c", "-L", join(root, "scripts"), "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n") });
+    const result = Bun.spawnSync(["jq", "--unbuffered", "-c", "-L", join(root, "scripts"), "-f", join(root, "scripts/codex-log.jq")], {
+      stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n"), env: { ...process.env, REVIEW_HOSTED: "" },
+    });
     expect(result.exitCode).toBe(0);
     return JSON.parse(result.stdout.toString()) as string;
   };
@@ -1531,6 +1533,21 @@ test("GraphQL MCP calls highlight their query and jq filter before the YAML resu
   // A failed call can have a malformed argument beyond the title preview.
   const failed = log({ ...call, arguments: { query, jq: ["invalid filter"] }, result: null, error: { message: "expected a string" } });
   expect(failed).toContain('"invalid filter"');
+});
+
+test.each([false, true])("GraphQL MCP calls keep hosted JSON arguments (long query: %s)", (long) => {
+  const query = "query { viewer { login } }" + (long ? "\n# " + "字".repeat(160) : "");
+  const args = { query, jq: ".data.viewer", variables: { id: 7 } };
+  const item = { type: "mcp_tool_call", server: "github", tool: "github_graphql", arguments: args,
+    result: { content: [{ type: "text", text: "viewer: demo\nid: 7" }] } };
+  const result = Bun.spawnSync(["jq", "--unbuffered", "-c", "-L", scripts, "-f", join(scripts, "codex-log.jq")], {
+    stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n"), env: { ...process.env, REVIEW_HOSTED: "true" },
+  });
+  expect(result.exitCode).toBe(0);
+  const log = (JSON.parse(result.stdout.toString()) as string).replace(/\u001b\[[0-9;]*m/g, "");
+  const json = JSON.stringify(args);
+  const title = long ? [...json].slice(0, 160).join("") + "…" : json;
+  expect(log).toBe(`::group::github.github_graphql ${title}\n${long ? json + "\n" : ""}viewer: demo\nid: 7\n::endgroup::\n`);
 });
 
 test("collaboration calls fold their params, or an empty object", () => {
