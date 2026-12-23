@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote, urlsplit
 
 COMMIT = Path(__file__).resolve().with_name("commit-fix.sh")
 ZERO = "0" * 40
@@ -59,7 +60,7 @@ def mocked_gh():
         parents = [a for p in req["parents"] for a in ("-p", p)]
         sys.stdout.buffer.write(git(remote, "commit-tree", req["tree"], *parents, "-m", req["message"]))
     elif route.startswith("git/refs/heads/"):
-        ref = route.removeprefix("git/")
+        ref = unquote(urlsplit(route).path.removeprefix("git/"))
         old = git(remote, "rev-parse", ref).decode().strip()
         git(remote, "merge-base", "--is-ancestor", old, req["sha"])
         git(remote, "update-ref", ref, req["sha"], old)
@@ -81,13 +82,13 @@ class Fixture:
         self.original = git(self.work, "rev-parse", "HEAD").decode().strip()
         git(self.work, "clone", "-q", "--bare", ".", str(self.db))
         git(self.work, "remote", "add", "origin", str(self.db))
-    def publish(self, *paths):
+    def publish(self, *paths, branch="head"):
         env = dict(ENV, GITHUB_ACTION_PATH=str(ROOT), GITHUB_REPOSITORY="offline/fixture",
-                   HEAD_BRANCH="head", MOCK_GH_DB=str(self.db), MOCK_GH_LOG=str(self.log),
+                   HEAD_BRANCH=branch, MOCK_GH_DB=str(self.db), MOCK_GH_LOG=str(self.log),
                    MOCK_GH_ROOT=str(ROOT),
                    PATH=str(ROOT / "bin") + os.pathsep + os.environ["PATH"])
         run(["bash", str(COMMIT), "fixture change", *paths], cwd=self.work, env=env)
-        assert self.rev("HEAD") == self.remote_rev("head")
+        assert self.rev("HEAD") == self.remote_rev(branch)
     def rev(self, target):
         return git(self.work, "rev-parse", target).decode().strip()
     def remote_rev(self, target):
@@ -220,6 +221,17 @@ def type_changes():
     assert [base64.b64decode(x["content"]) for x in f.requests("git/blobs")] == [b"new normal file\n"]
     f.pass_("regular file ↔ gitlink transitions despite diff.ignoreSubmodules=all")
 
+def literal_branch():
+    f = Fixture("branch", init_basic)
+    branch = "fix/topic#12%2F"
+    for name in ("fix/topic", branch):
+        git(f.db, "branch", name, f.original)
+    (f.work/"plain").write_text("changed\n")
+    f.publish("plain", branch=branch)
+    assert f.remote_rev(branch) != f.original
+    assert f.remote_rev("fix/topic") == f.original
+    f.pass_("only the requested branch changes when its name contains URL delimiters")
+
 def literal_paths():
     def init(w):
         for p in ["a[1]", "a1", "deletion", "directory/item"]:
@@ -267,5 +279,5 @@ if __name__ == "__main__":
             gh.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} '
                           f'{shlex.quote(str(Path(__file__).resolve()))} --mock-gh "$@"\n')
             gh.chmod(0o755)
-            for test in (unchanged_merge, mixed_merge, ignored_submodule_merge, indexed_blobs, type_changes, literal_paths, file_to_directory):
+            for test in (unchanged_merge, mixed_merge, ignored_submodule_merge, indexed_blobs, type_changes, literal_branch, literal_paths, file_to_directory):
                 test()

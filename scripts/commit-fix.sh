@@ -34,8 +34,10 @@ else
   done | jq -s --arg base "$(git rev-parse 'HEAD^{tree}')" '{base_tree: $base, tree: .}' | api git/trees --idempotent)
 fi
 commit=$(git rev-parse HEAD $(git rev-parse -q --verify MERGE_HEAD) | jq -R . | jq -s --arg message "$1" --arg tree "$tree" '{message: $message, tree: $tree, parents: .}' | api git/commits)
+# Encode each ref component so gh treats characters like # and % as part of the branch name.
+branch=$(jq -nr --arg branch "$HEAD_BRANCH" '$branch | split("/") | map(@uri) | join("/")')
 # Without force GitHub only fast-forwards, so a branch that moved past HEAD rejects the commit.
-jq -n --arg sha "$commit" '{sha: $sha}' | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$HEAD_BRANCH" --input - > /dev/null
+jq -n --arg sha "$commit" '{sha: $sha}' | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$branch" --input - > /dev/null
 echo "$commit"
 bash "$GITHUB_ACTION_PATH/scripts/retry.sh" git fetch -q origin "$HEAD_BRANCH" < /dev/null
 git reset -q --hard FETCH_HEAD
