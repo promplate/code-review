@@ -73,6 +73,10 @@ bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" --prepare
 pr=$(retry gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" </dev/null)
 current=$(jq -r .head.sha <<< "$pr")
 if ! jq -e --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name == $repo' <<< "$pr" >/dev/null; then finish_without_review skipped; exit 0; fi
+# The PR API can briefly report the previous head after a push; the live branch ref decides what was scheduled.
+if [ "$(jq -r .state <<< "$pr")" = open ]; then
+  current=$(bash "$GITHUB_ACTION_PATH/scripts/branch-head.sh" "$(jq -r .head.ref <<< "$pr")") || { echo "Could not read the live head of PR #$PR_NUMBER" >&2; exit 1; }
+fi
 if [ "$current" != "$HEAD_SHA" ]; then finish_without_review superseded "$current"; exit 0; fi
 export HEAD_BRANCH="$(jq -r .head.ref <<< "$pr")" BASE="$(jq -r .base.ref <<< "$pr")" PR_AUTHOR="$(jq -r .user.login <<< "$pr")" PR_STATE="$(jq -r .state <<< "$pr")"
 if [ "$PR_AUTHOR" = "$BOT_LOGIN" ] && [ "$(jq -r .draft <<< "$pr")" = true ]; then finish_without_review skipped; exit 0; fi

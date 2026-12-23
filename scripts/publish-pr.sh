@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 set -eo pipefail
 refresh_pr() {
-  local pr
-  pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha' </dev/null) || return 1
-  read -r state latest <<< "$pr"
-  [[ ( "$state" = open || "$state" = closed ) && -n "$latest" ]]
+  local pr ref
+  pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha + " " + .head.ref' </dev/null) || return 1
+  read -r state latest ref <<< "$pr"
+  [[ ( "$state" = open || "$state" = closed ) && -n "$latest" ]] || return 1
+  # A push updates the branch ref before the PR API reports the new head; only the live tip can approve the whole PR.
+  if [ "$state" = open ]; then
+    ref=${ref:-${HEAD_BRANCH:-}}
+    [ -z "$ref" ] || latest=$(bash "$GITHUB_ACTION_PATH/scripts/branch-head.sh" "$ref") || return 1
+  fi
 }
 # A comment can start a run long after merge. Consume the discussion without authorizing a verdict or merge.
 skip_closed_pr() {
@@ -86,10 +91,10 @@ if [ "$REVIEW_HOSTED" != true ] && [ "$current" != "$HEAD_SHA" ]; then
   if [ -n "$newer" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$newer"; exit 0; fi
 fi
 # Reactions and the checkpoint also depend on this head when the review itself is a duplicate.
+bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
 refresh_pr || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
 if [ "$latest" != "$current" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$latest"; exit 0; fi
 skip_closed_pr
-bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
 if [ -s "$RUNNER_TEMP/pr-review.json" ]; then
   bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews --input "$RUNNER_TEMP/pr-review.json" </dev/null
 fi

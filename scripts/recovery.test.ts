@@ -243,7 +243,12 @@ test("queued PR webhooks resolve the current head while retaining their original
   for (const kind of ["pull_request_target", "pull_request_review"]) {
     const setup = fixture({ action: "synchronize", sender: writer, pull_request: { number: 7, head: { sha: "old" } } });
     const fresh = { number: 7, head: { sha: "new", ref: "feature", repo: { full_name: "owner/repo" } }, base: { ref: "main" }, user: writer };
-    executable(setup.dir, "gh", `#!/bin/sh\n[ "$*" = "api repos/owner/repo/pulls/7" ] || exit 1\nprintf '%s' '${JSON.stringify(fresh)}'\n`);
+    executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  "api repos/owner/repo/pulls/7") printf '%s' '${JSON.stringify(fresh)}' ;;
+  "api repos/owner/repo/git/ref/heads/feature") printf '%s' '{"object":{"sha":"new"}}' ;;
+  *) exit 1 ;;
+esac`);
     const before = readFileSync(join(setup.dir, "event.json"), "utf8");
     expect(run("Resolve the review target", setup, { GITHUB_EVENT_NAME: kind, CODEX_CONFIG: 'model = "deepseek-flash"' }).exitCode).toBe(0);
     expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toContain("HEAD_SHA=new\n");
@@ -251,6 +256,18 @@ test("queued PR webhooks resolve the current head while retaining their original
     expect(readFileSync(join(setup.dir, "github-env"), "utf8")).not.toContain("SKIP=true");
     expect(readFileSync(join(setup.dir, "event.json"), "utf8")).toBe(before);
   }
+});
+
+test("target resolution follows the live branch ref while the PR API still reports the previous head", () => {
+  const setup = fixture({ action: "synchronize", sender: writer, pull_request: { number: 7, head: { sha: "old" } } });
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  "api repos/owner/repo/pulls/7") printf '%s' '{"number":7,"state":"open","head":{"sha":"old","ref":"feature","repo":{"full_name":"owner/repo"}},"base":{"ref":"main"},"user":{"login":"writer"}}' ;;
+  "api repos/owner/repo/git/ref/heads/feature") printf '%s' '{"object":{"sha":"new"}}' ;;
+  *) exit 1 ;;
+esac`);
+  expect(run("Resolve the review target", setup, { GITHUB_EVENT_NAME: "pull_request_target", CODEX_CONFIG: 'model = "deepseek-flash"' }).exitCode).toBe(0);
+  expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toContain("HEAD_SHA=new\n");
 });
 
 test("a dispatch names its target, and an issue stays in the issue session group", () => {
@@ -313,6 +330,21 @@ test("a synchronize retry requires a published checkpoint, including for older c
   expect(gate(setup, { GITHUB_EVENT_NAME: "pull_request_target" })).not.toContain("SKIP=true");
   writeFileSync(join(setup.dir, "sessions/.github-published-head"), "head\n");
   expect(gate(setup, { GITHUB_EVENT_NAME: "pull_request_target" })).toContain("SKIP=true");
+});
+
+test("a synchronize for the reviewed live head skips even while the PR API still reports the prior head", () => {
+  const setup = fixture({ action: "synchronize", sender: writer, pull_request: { number: 7, head: { sha: "old" } } });
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  "api repos/owner/repo/pulls/7") printf '%s' '{"number":7,"state":"open","head":{"sha":"old","ref":"feature","repo":{"full_name":"owner/repo"}},"base":{"ref":"main"},"user":{"login":"writer"}}' ;;
+  "api repos/owner/repo/git/ref/heads/feature") printf '%s' '{"object":{"sha":"reviewed"}}' ;;
+  *) exit 1 ;;
+esac`);
+  writeFileSync(join(setup.dir, "sessions/.github-published-head"), "reviewed\n");
+  expect(run("Resolve the review target", setup, { GITHUB_EVENT_NAME: "pull_request_target", CODEX_CONFIG: 'model = "deepseek-flash"' }).exitCode).toBe(0);
+  const resolved = /^HEAD_SHA=(.*)$/m.exec(readFileSync(join(setup.dir, "github-env"), "utf8"))![1];
+  expect(resolved).toBe("reviewed");
+  expect(gate(setup, { HEAD_SHA: resolved, GITHUB_EVENT_NAME: "pull_request_target" })).toContain("SKIP=true");
 });
 
 test("every publication precedes checkpointing and snapshot upload, while merge waits follow it", () => {
@@ -1320,6 +1352,38 @@ esac
   expect(run("Publish PR review", setup).exitCode).toBe(0);
   expect(existsSync(join(setup.dir, "superseded"))).toBe(true);
   expect(existsSync(join(setup.dir, "posted.json"))).toBe(false);
+});
+
+test("an approval publishes only while the live branch head still matches the reviewed commit", () => {
+  for (const pushed of [false, true]) {
+    const setup = fixture();
+    executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
+    executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .state'*) printf 'open head\\n' ;;
+  *'/git/ref/heads/feature'*)
+    if [ "${pushed}" = true ] && [ -f "$RUNNER_TEMP/ref-read" ]; then printf '{"object":{"sha":"newer"}}\\n'
+    else : > "$RUNNER_TEMP/ref-read"; printf '{"object":{"sha":"head"}}\\n'; fi ;;
+  *'/reviews?'*|*'/files?'*) printf '[]\\n' ;;
+  *'api graphql'*) printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}\\n' ;;
+  *'/reviews --input'*) while [ $# -gt 1 ]; do shift; done; cp "$1" "$RUNNER_TEMP/posted.json" ;;
+  *) exit 1 ;;
+esac
+`);
+    writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "success", summary: "Reviewed", annotations: [], commits: [{ sha: "head", conclusion: "success" }] }));
+    expect(run("Publish PR review", setup, { HEAD_BRANCH: "feature" }, root, 10_000).exitCode).toBe(0);
+    const posted = existsSync(join(setup.dir, "posted.json"));
+    expect(posted).toBe(!pushed);
+    expect(existsSync(join(setup.dir, "published-head"))).toBe(!pushed);
+    if (!pushed) {
+      expect(JSON.parse(readFileSync(join(setup.dir, "posted.json"), "utf8"))).toEqual({
+        event: "APPROVE", body: "Reviewed\n\n<!-- code-review:reviewed-head=head -->", commit_id: "head",
+      });
+      expect(readFileSync(join(setup.dir, "published-head"), "utf8")).toBe("head\n");
+    } else {
+      expect(readFileSync(join(setup.dir, "superseded"), "utf8")).toBe("newer\n");
+    }
+  }
 });
 
 test("a review pins to the PR head its verdict covers, not the run's original head", () => {
