@@ -19,6 +19,10 @@ if [ -n "$PR_NUMBER" ]; then
 fi
 # Hosted scheduling owns the next head, including force pushes that have no ancestry relation.
 if [ "$REVIEW_HOSTED" = true ]; then
+  # A lagging PR response must not send the scheduler back to the previous head.
+  if [ "$state" = open ]; then
+    current=$(bash "$GITHUB_ACTION_PATH/scripts/branch-head.sh" "$HEAD_BRANCH") || exit 1
+  fi
   [ -z "$current" ] || [ "$current" = "$HEAD_SHA" ] || NEWER=$current
 else
   . "$GITHUB_ACTION_PATH/scripts/successor.sh"

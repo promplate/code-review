@@ -77,11 +77,14 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
  if(args.includes('--jq')) {
   const query=args[args.indexOf('--jq')+1];
   const moved=mode==='moved'||mode==='stale-verdict'||(mode.startsWith('moved-on-retry')&&existsSync(temp+'/retried'));
-  const head=moved?'new-head':process.env.HEAD_SHA;
+  const head=moved?'new-head':mode==='pr-lag'?'previous':process.env.HEAD_SHA;
   console.log(query==='.user.login'?'author':query.includes('.state')?(mode.startsWith('closed')?'closed ':'open ')+head:head);
   process.exit(0);
  }
- console.log(JSON.stringify({state:mode==='closed'?'closed':'open',head:{sha:mode==='initial-moved'?'new-head':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:mode==='app-draft'?'reviewer[bot]':'author'},draft:mode==='app-draft'}));
+ console.log(JSON.stringify({state:mode==='closed'?'closed':'open',head:{sha:mode==='initial-moved'?'new-head':mode==='pr-lag'?'previous':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:mode==='app-draft'?'reviewer[bot]':'author'},draft:mode==='app-draft'}));
+} else if(path==='repos/owner/repo/git/ref/heads/feature') {
+ const moved=mode==='initial-moved'||mode==='branch-moved'||((mode==='moved'||mode==='stale-verdict')&&existsSync(temp+'/prompt.txt'))||(mode.startsWith('moved-on-retry')&&existsSync(temp+'/retried'));
+ console.log(JSON.stringify({object:{sha:moved?'new-head':process.env.HEAD_SHA}}));
 } else if(path?.startsWith('repos/') && path.includes('/pulls/7/reviews')) {
  if(args.includes('--input')) { const body=readFileSync(args[args.indexOf('--input')+1],'utf8'); appendFileSync(process.env.RUNNER_TEMP+'/reviews',body); if(mode==='publish-fails') process.exit(1); }
  else console.log('[]');
@@ -405,6 +408,20 @@ test("a head that moves during hosted review is superseded without publishing a 
   expect(Bun.file(join(setup.temp,"reviews")).size).toBe(0);
 });
 
+test("a hosted review follows the live branch ref while the pull request API still reports the prior head", () => {
+  const setup=fixture("branch-moved"), result=setup.run();
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"superseded",currentHead:"new-head",published:false});
+  expect(existsSync(join(setup.temp,"reviews"))).toBe(false);
+});
+
+test("a hosted review publishes the scheduled live tip even if the PR API still reports its parent", () => {
+  const setup = fixture("pr-lag"), result = setup.run();
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8"))).toMatchObject({status:"completed",published:true});
+  expect(JSON.parse(readFileSync(join(setup.temp, "reviews"), "utf8")).commit_id).toBe(setup.head);
+});
+
 test("hosted review supplies concise current context after subscribing and refreshes threads and head before publishing", () => {
   const setup = fixture("prefetched-context");
   // The checkout's developer-local Git settings must not alter the reviewer's diff.
@@ -426,7 +443,7 @@ test("hosted review supplies concise current context after subscribing and refre
   const calls: string[][] = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
   expect(calls.filter(args => args.some(arg => arg.includes("statusCheckRollup")))).toHaveLength(1);
   const threads = calls.findIndex(args => args.some(arg => arg.includes("resolvedBy")));
-  const head = calls.findLastIndex(args => args.includes('.state + " " + .head.sha'));
+  const head = calls.findLastIndex(args => args.some(arg => arg.includes('.state') && arg.includes('.head.sha')));
   const published = calls.findIndex(args => args.includes("repos/owner/repo/pulls/7/reviews") && args.includes("--input"));
   expect(threads).toBeGreaterThan(0);
   expect(head).toBeGreaterThan(threads);
@@ -672,9 +689,10 @@ test("a consumed delivery preserves the existing published check", () => {
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"skipped",checkId:"42"});
   const calls=readFileSync(join(setup.temp,"calls"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
-  expect(calls).toHaveLength(2);
+  expect(calls).toHaveLength(3);
   expect(calls[0]).toEqual(["api","repos/owner/repo/pulls/7"]);
-  expect(calls[1]).toEqual(["api","repos/owner/repo/check-runs/42","--jq",".status"]);
+  expect(calls[1]).toEqual(["api","repos/owner/repo/git/ref/heads/feature"]);
+  expect(calls[2]).toEqual(["api","repos/owner/repo/check-runs/42","--jq",".status"]);
 });
 
 test("a connection reset while starting a supplied check lets the hosted review continue", () => {
@@ -697,7 +715,7 @@ test.each(["queued", "in_progress", "completed"])("early supersession finalizes 
     expect(patches[0]).toContain("status=completed");
     expect(patches[0]).toContain("conclusion=neutral");
   }
-  expect(calls).toHaveLength(status==="completed"?2:3);
+  expect(calls).toHaveLength(status==="completed"?3:4);
 });
 
 test.each(["opened", "reopened"])("a published %s delivery is skipped when replayed", action => {
