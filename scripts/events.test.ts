@@ -2306,6 +2306,7 @@ test("hosted usage omits exact counts for incomplete or unsafe totals", () => {
     [[complete], true],
     [[{ input_tokens: 1200, output_tokens: 20 }], false],
     [[complete, { input_tokens: 1200, output_tokens: 20 }], false],
+    [[complete, { ...complete, cached_input_tokens: "0" }], false],
     [[{ ...complete, cached_input_tokens: 0.5 }], false],
     [[{ ...complete, input_tokens: Number.MAX_SAFE_INTEGER }, complete], false],
     [[{ ...complete, cached_input_tokens: 1201 }, complete], false],

@@ -143,7 +143,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'test-thread'}));
 console.log(JSON.stringify({type:'item.completed',item:{type:'command_execution',command:'git diff',aggregated_output:'test diff'}}));
 console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(verdict)}}));
 if(mode==='stderr-after-verdict') {
-  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:17,output_tokens:3}}));
+  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:17,cached_input_tokens:0,output_tokens:3,reasoning_output_tokens:0}}));
   console.error('42');
   process.exitCode=1;
 }

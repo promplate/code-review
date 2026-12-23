@@ -303,13 +303,15 @@ fi
   def count: type == "number" and . >= 0 and . <= 9007199254740991 and floor == .;
   def complete: all(.input_tokens, .cached_input_tokens, .output_tokens, .reasoning_output_tokens; count)
     and .cached_input_tokens <= .input_tokens and .reasoning_output_tokens <= .output_tokens;
-  def h: if . >= 1000000 then "\(. / 100000 | round / 10)M" elif . >= 1000 then "\(. / 100 | round / 10)k" else "\(.)" end;
+  # Sum only numeric counts for display. Validation and pricing still read the original records.
+  def total(field): map(field | numbers) | add // 0;
+  def h: (numbers // 0) | if . >= 1000000 then "\(. / 100000 | round / 10)M" elif . >= 1000 then "\(. / 100 | round / 10)k" else "\(.)" end;
   $stats[0] as $stats
   | ($stats.requests // [split("\n")[] | fromjson? | objects | select(.type == "turn.completed") | .usage]) as $turns
-  | ($turns | map(.input_tokens) | add // 0) as $input
-  | ($turns | map(.cached_input_tokens) | add // 0) as $cached
-  | ($turns | map(.output_tokens) | add // 0) as $output
-  | ($turns | map(.reasoning_output_tokens) | add // 0) as $reasoning
+  | ($turns | total(.input_tokens)) as $input
+  | ($turns | total(.cached_input_tokens)) as $cached
+  | ($turns | total(.output_tokens)) as $output
+  | ($turns | total(.reasoning_output_tokens)) as $reasoning
   | (if $stats == null then "\($turns | length) turns" else
       "\($stats.calls) \(if $stats.calls == 1 then "call" else "calls" end) · context \($stats.start | h)→\($stats.end | h)"
       + (if $stats.window then " of \($stats.window | h)" else "" end)
