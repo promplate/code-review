@@ -2,6 +2,7 @@
 # Colours follow meaning, not event names: green passed, red failed, yellow finished without a verdict (skipped,
 # neutral, cancelled), cyan is something a person wrote, blue is the branch or pull request moving, and magenta is
 # an interrupted subscription requesting reconciliation.
+include "highlight";
 def verdict: if .event == "check_run" then .check_run.conclusion elif .event == "workflow_run" then .workflow_run.conclusion elif .event == "status" then .state elif .event == "deployment_status" then .deployment_status.state else null end;
 def ci_color: (verdict // "")
   | if . == "success" then 92
@@ -35,23 +36,7 @@ def event_line: "\u001b[\(event_color)m\(.event)\(if .action then "/" + .action 
   + (event_subject | if . == "" then "" else " " + . end)
   + (verdict | if . then ":" + . else "" end)
   + (target_url | if . then " " + . else "" end);
-# The folded body is the record the model received, so colour it the way jq colours a terminal: keys, strings, numbers and literals each get a colour.
-def hkey: tojson | "\u001b[36m\(.)\u001b[0m";
-def scalar: if type == "string" then tojson | "\u001b[32m\(.)\u001b[0m"
-  elif type == "number" then "\u001b[33m\(tostring)\u001b[0m"
-  elif type == "boolean" then "\u001b[35m\(tostring)\u001b[0m"
-  else "\u001b[90mnull\u001b[0m" end;
-def pretty($depth):
-  (reduce range(0; $depth) as $i (""; . + "  ")) as $pad
-  | if type == "object" then
-      if length == 0 then "{}" else
-        "{\n" + (to_entries | map($pad + "  " + (.key | hkey) + ": " + (.value | pretty($depth + 1))) | join(",\n")) + "\n" + $pad + "}"
-      end
-    elif type == "array" then
-      if length == 0 then "[]" else
-        "[\n" + (map($pad + "  " + pretty($depth + 1)) | join(",\n")) + "\n" + $pad + "]"
-      end
-    else scalar end;
+# The folded body is the record the model received, so colour it the way jq colours a terminal.
 # Event text comes from GitHub payloads, and the runner parses a workflow command in any line of stdout: `::` after leading whitespace, and legacy `##[` anywhere.
 # The Actions viewer can fold bracketed group tags even after the legacy prefix is broken.
 def escape_commands: gsub("\r"; "") | gsub("##\\["; "#\u200b#[") | gsub(":(?=:)"; ":\u200b")

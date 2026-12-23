@@ -23,7 +23,7 @@ function fixture() {
 }
 
 function formatter(name: "codex" | "injected", framed = true) {
-  return ["jq", "--unbuffered", framed ? "-c" : "-r", "-f", join(scripts, `${name}-log.jq`)];
+  return ["jq", "--unbuffered", "-L", scripts, framed ? "-c" : "-r", "-f", join(scripts, `${name}-log.jq`)];
 }
 
 function render(name: "codex" | "injected", records: object[], framed = false, hosted = "") {
