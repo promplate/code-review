@@ -95,6 +95,8 @@ bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
 refresh_pr || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
 if [ "$latest" != "$current" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$latest"; exit 0; fi
 skip_closed_pr
+# Either lookup can retry long enough for the subscription to reconnect after the last Stop scan.
+bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
 if [ -s "$RUNNER_TEMP/pr-review.json" ]; then
   bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews --input "$RUNNER_TEMP/pr-review.json" </dev/null
 fi
