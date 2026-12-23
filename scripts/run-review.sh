@@ -300,6 +300,9 @@ if [ -n "$thread" ] && [ "${#rollouts[@]}" -eq 1 ] && [ -f "${rollouts[0]}" ]; t
   fi
 fi
 { read -r usage; read -r turns; read -r metrics; } < <(jq -Rrs --slurpfile stats <(printf '%s\n' "${stats:-null}") '
+  def count: type == "number" and . >= 0 and . <= 9007199254740991 and floor == .;
+  def complete: all(.input_tokens, .cached_input_tokens, .output_tokens, .reasoning_output_tokens; count)
+    and .cached_input_tokens <= .input_tokens and .reasoning_output_tokens <= .output_tokens;
   def h: if . >= 1000000 then "\(. / 100000 | round / 10)M" elif . >= 1000 then "\(. / 100 | round / 10)k" else "\(.)" end;
   $stats[0] as $stats
   | ($stats.requests // [split("\n")[] | fromjson? | objects | select(.type == "turn.completed") | .usage]) as $turns
@@ -316,7 +319,9 @@ fi
      ($turns | map({input_tokens, cache_read_tokens: .cached_input_tokens, output_tokens}) | tojson),
      ({inputTokens: $input, cachedInputTokens: $cached, outputTokens: $output, reasoningOutputTokens: $reasoning}
        + (if $stats then ($stats | {calls, start, "end", window, compactions}) else {turns: ($turns | length)} end)
-       | if all(.[]; . == null or type == "number") then tojson else "" end))' < "$RUNNER_TEMP/codex.jsonl")
+       | if ($turns | length > 0 and all(.[]; complete))
+         and all(to_entries[]; if .key == "window" and .value == null then true else .value | count end)
+       then tojson else "" end))' < "$RUNNER_TEMP/codex.jsonl")
 # Price each response separately so an agent loop's total cannot trigger a larger context-size tier.
 # The provider is whatever the config points at, and a model the table does not know has no price at all.
 wait "$PRICE_PID" || true
