@@ -1390,13 +1390,13 @@ esac
   }
 });
 
-test.each([false, true])("a rejected review POST is retried only by a fresh publication (head moved: %s)", moved => {
+test.each(["unchanged", "push", "closed", "reconnect"])("a rate-limited review POST needs fresh publication (%s)", change => {
   const setup = fixture(), path = (file: string) => join(setup.dir, file);
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
-  executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+  executable(setup.dir, "sleep", '#!/bin/sh\ntouch "$RUNNER_TEMP/backoff"\n');
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .state'*) printf 'open head feature\\n' ;;
+  *'/pulls/7 --jq .state'*) if [ -f "$RUNNER_TEMP/closed" ]; then echo closed head feature; else echo open head feature; fi ;;
   *'/git/ref/heads/feature'*)
     echo read >> "$RUNNER_TEMP/ref-reads"
     if [ -f "$RUNNER_TEMP/pushed" ]; then printf '{"object":{"sha":"newer"}}\\n'; else printf '{"object":{"sha":"head"}}\\n'; fi ;;
@@ -1414,24 +1414,32 @@ case "$*" in
 esac
 `);
   writeFileSync(path("review.json"), JSON.stringify({ conclusion: "success", summary: "Reviewed", annotations: [], commits: [{ sha: "head", conclusion: "success" }] }));
+  writeFileSync(path("sse-replay.cursor"), "r1:abc:1\n");
+  for (const name of ["ready", "scanned"]) writeFileSync(path(`sse-replay.${name}`), "r1:abc:1 1\n");
   expect(run("Publish PR review", setup).exitCode).toBe(1);
   expect(readFileSync(path("posts"), "utf8")).toBe("post\n");
+  expect(existsSync(path("backoff"))).toBe(false);
   const approval = { event: "APPROVE", commit_id: "head" };
   expect(JSON.parse(readFileSync(path("rejected.json"), "utf8"))).toMatchObject(approval);
   expect(existsSync(path("published-head"))).toBe(false);
   expect(existsSync(path("posted.json"))).toBe(false);
   expect(readFileSync(path("ref-reads"), "utf8")).toBe("read\nread\n");
-  if (moved) writeFileSync(path("pushed"), "");
-  expect(run("Publish PR review", setup).exitCode).toBe(0);
-  if (moved) {
-    expect(readFileSync(path("posts"), "utf8")).toBe("post\n");
-    expect(readFileSync(path("superseded"), "utf8")).toBe("newer\n");
-    expect(existsSync(path("published-head"))).toBe(false);
-  } else {
+  if (change === "push") writeFileSync(path("pushed"), "");
+  if (change === "closed") writeFileSync(path("closed"), "");
+  if (change === "reconnect") writeFileSync(path("sse-replay.ready"), "r1:abc:1 2\n");
+  const fresh = run("Publish PR review", setup);
+  expect(fresh.exitCode).toBe(change === "reconnect" ? 1 : 0);
+  if (change === "unchanged") {
     expect(readFileSync(path("posts"), "utf8")).toBe("post\npost\n");
     expect(JSON.parse(readFileSync(path("posted.json"), "utf8"))).toMatchObject(approval);
     expect(readFileSync(path("published-head"), "utf8")).toBe("head\n");
+    return;
   }
+  expect(readFileSync(path("posts"), "utf8")).toBe("post\n");
+  expect(existsSync(path("published-head"))).toBe(false);
+  if (change === "push") expect(readFileSync(path("superseded"), "utf8")).toBe("newer\n");
+  if (change === "closed") expect(existsSync(path("pr-closed"))).toBe(true);
+  if (change === "reconnect") expect(fresh.stdout.toString()).toContain("quiet Stop scan");
 });
 
 test("a lost review response is not retried and a fresh run reads the accepted verdict", () => {
