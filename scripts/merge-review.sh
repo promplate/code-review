@@ -14,13 +14,12 @@ read -r state head < <(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos
 [ "$head" = "$target" ] || { echo "::notice::Not merging: the branch moved past $target to $head."; exit 0; }
 # The policy comes from a trusted default-branch commit, not the worktree under review.
 gate_file=${MERGE_GATE_FILE:-}
+merge_command=(gh pr merge)
 if [ -n "$gate_file" ]; then
   gate_ready() {
     [[ "$gate_file" =~ ^\.github/scripts/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.sh$ ]] || return 1
-    local branch base current script
-    branch=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch </dev/null) || return 1
-    [ -n "$branch" ] || return 1
-    base=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha </dev/null) || return 1
+    local script
+    base=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh") || return 1
     [[ "$base" =~ ^[0-9a-f]{40}$ ]] || return 1
     script=$(mktemp) || return 1
     if ! gh api -X GET "repos/$GITHUB_REPOSITORY/contents/$gate_file" -f ref="$base" -H "Accept: application/vnd.github.raw+json" </dev/null > "$script" ||
@@ -29,19 +28,26 @@ if [ -n "$gate_file" ]; then
       return 1
     fi
     rm -f "$script"
-    current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha </dev/null) || return 1
-    [ "$base" = "$current" ]
   }
   if ! gate_ready; then
     echo "::notice::Not merging: configured repository merge gate has not passed."
     exit 0
   fi
+  # Backoff can outlast the policy commit. Check it before each attempt, including retries.
+  merge_command=(bash -c '
+    if ! current=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh") || [ "$current" != "$1" ]; then
+      echo "::notice::Not merging: configured repository merge gate has not passed."
+      exit 0
+    fi
+    shift
+    exec gh pr merge "$@"
+  ' _ "$base")
 fi
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 # Keep stdout on fd 3 so tee forwards each retry's stderr even if the job is cancelled during backoff.
 {
-  bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh pr merge "$PR_NUMBER" --$(jq -r .method <<< "$merge") --subject "$(jq -r .subject <<< "$merge")" --body "$(jq -r .body <<< "$merge")" --match-head-commit "$target" </dev/null 2>&1 >&3 | tee "$log" >&2
+  bash "$GITHUB_ACTION_PATH/scripts/retry.sh" "${merge_command[@]}" "$PR_NUMBER" --$(jq -r .method <<< "$merge") --subject "$(jq -r .subject <<< "$merge")" --body "$(jq -r .body <<< "$merge")" --match-head-commit "$target" </dev/null 2>&1 >&3 | tee "$log" >&2
 } 3>&1 && exit 0
 status=${PIPESTATUS[0]}
 if [ "$status" -ne 0 ] && grep -Eq '^GraphQL: refusing to allow a GitHub App to create or update workflow( .+)? without (workflows|`workflows`) permission [(]mergePullRequest[)]$' "$log"; then

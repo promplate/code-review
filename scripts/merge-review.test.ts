@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 const root = resolve(import.meta.dir, "..");
 const denied = "GraphQL: refusing to allow a GitHub App to create or update workflow .github/workflows/llm-gateway-rs-deploy.yml without workflows permission (mergePullRequest)";
 
-function run(error: string, { published = true, head = "reviewed", gate = "", gateScript = "exit 0", gateFetchFails = false, moved = false } = {}) {
+function run(error: string, { published = true, head = "reviewed", gate = "", gateScript = "exit 0", gateFetchFails = false, moveAfter = "" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "review-merge-"));
   try {
     const summary = join(dir, "summary");
@@ -18,21 +18,27 @@ printf '%s\\n' "$*" >> "$RUNNER_TEMP/calls"
 if [ "$1" = api ]; then
   case "$*" in
     *"/pulls/"*) printf 'open %s\\n' "$PR_HEAD";;
-    *"/git/ref/heads/"*)
-      if [ "$BASE_MOVED" = true ] && [ -e "$RUNNER_TEMP/base-read" ]; then printf '%040d\\n' 2; else printf '%040d\\n' 1; fi
+    *"defaultBranchRef"*)
+      if [ -f "$RUNNER_TEMP/$MOVE_AFTER" ]; then printf '%040d\\n' 2; else printf '%040d\\n' 1; fi
       touch "$RUNNER_TEMP/base-read";;
     *"/contents/"*)
       [ "$GATE_FETCH_FAILS" = false ] || exit 1
       printf '%s' "$GATE_SCRIPT";;
-    *) printf 'main\\n';;
+    *) exit 1;;
   esac
   exit 0
 fi
-if [ -n "$MERGE_ERROR" ]; then printf '%s\\n' "$MERGE_ERROR" >&2; exit 1; fi
+if [ -n "$MERGE_ERROR" ] && [ ! -e "$RUNNER_TEMP/attempted" ]; then
+  touch "$RUNNER_TEMP/attempted"
+  printf '%s\\n' "$MERGE_ERROR" >&2
+  exit 1
+fi
 `, { mode: 0o755 });
+    writeFileSync(join(dir, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     writeFileSync(join(dir, "calls"), "");
     const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_ACTION_PATH: root,
-      GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "2245", GITHUB_STEP_SUMMARY: summary, PR_HEAD: head, MERGE_ERROR: error, MERGE_GATE_FILE: gate, GATE_SCRIPT: gateScript, GATE_FETCH_FAILS: String(gateFetchFails), BASE_MOVED: String(moved) };
+      GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "2245", GITHUB_STEP_SUMMARY: summary, PR_HEAD: head, MERGE_ERROR: error,
+      MERGE_GATE_FILE: gate, GATE_SCRIPT: gateScript, GATE_FETCH_FAILS: String(gateFetchFails), MOVE_AFTER: moveAfter };
     const result = Bun.spawnSync(["bash", join(root, "scripts/merge-review.sh")], { env, timeout: 3000 });
     return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString(),
       summary: readFileSync(summary, "utf8"), calls: readFileSync(join(dir, "calls"), "utf8") };
@@ -82,8 +88,23 @@ test("still requires a published verdict on the current head", () => {
 test("runs the opted-in gate from the default branch's exact SHA", () => {
   const result = run("", { gate: ".github/scripts/ui-gate.sh", gateScript: 'test "$1" = 2245 && test "$2" = reviewed && test "$3" = 0000000000000000000000000000000000000001' });
   expect(result.code).toBe(0);
+  expect(result.calls.match(/^api graphql /gm)).toHaveLength(2);
   expect(result.calls).toContain("contents/.github/scripts/ui-gate.sh -f ref=0000000000000000000000000000000000000001");
   expect(result.calls).toContain("pr merge 2245");
+});
+
+test("a default branch change during backoff stops a gated merge retry", () => {
+  const error = "Bad Gateway (HTTP 502)";
+  const gate = ".github/scripts/ui-gate.sh";
+  const gated = run(error, { gate, moveAfter: "attempted" });
+  expect(gated.code).toBe(0);
+  expect(gated.calls.match(/^pr merge/gm)).toHaveLength(1);
+  expect(gated.out).toContain("configured repository merge gate has not passed");
+  for (const options of [{ gate }, {}]) {
+    const result = run(error, options);
+    expect(result.code).toBe(0);
+    expect(result.calls.match(/^pr merge/gm)).toHaveLength(2);
+  }
 });
 
 test("defers merge for an unavailable, failing, invalid or stale policy", () => {
@@ -91,7 +112,7 @@ test("defers merge for an unavailable, failing, invalid or stale policy", () => 
     { gateScript: "exit 1" },
     { gateScript: "" },
     { gateFetchFails: true },
-    { moved: true },
+    { moveAfter: "base-read" },
     { gate: "../untrusted.sh" },
     { gate: ".github/scripts/../../untrusted.sh" },
   ]) {
