@@ -1460,6 +1460,54 @@ esac
   expect(readFileSync(path("published-head"), "utf8")).toBe("head\n");
 });
 
+test.each([["REQUEST_CHANGES", "CHANGES_REQUESTED", "writer"], ["COMMENT", "COMMENTED", "reviewer[bot]"]])(
+  "a lost inline %s review response preserves one unresolved finding across fresh publication",
+  (event, state, author) => {
+    const first = fixture(), second = fixture(), remote = first.dir;
+    const finding = { path: "a.py", line: 12, level: "failure", message: "Missing validation" };
+    for (const setup of [first, second]) {
+      executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
+      executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+      executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .state'*) printf 'open head feature\\n' ;;
+  *'/git/ref/heads/feature'*) printf '{"object":{"sha":"head"}}\\n' ;;
+  *'/reviews?'*)
+    if [ -f "$FIXTURE_REMOTE/accepted.json" ]; then
+      jq -c --arg state '${state}' '[{user:{login:"reviewer[bot]"},state:$state,commit_id,body}]' "$FIXTURE_REMOTE/accepted.json"
+    else echo '[]'; fi ;;
+  *'/files?'*) echo '{"a.py":[[10,14]]}' ;;
+  *'api graphql'*)
+    if [ -f "$FIXTURE_REMOTE/accepted.json" ]; then
+      jq -c '{data:{repository:{pullRequest:{reviewThreads:{nodes:[.comments[] | {id:"thread-1",isResolved:false,path,line,comments:{nodes:[{author:{login:"reviewer"},body}]} }]}}}}}' "$FIXTURE_REMOTE/accepted.json"
+    else echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'; fi ;;
+  *'/reviews --input'*)
+    echo post >> "$FIXTURE_REMOTE/posts"
+    while [ $# -gt 1 ]; do shift; done
+    cp "$1" "$FIXTURE_REMOTE/accepted.json"
+    echo 'gh: HTTP 502' >&2; exit 1 ;;
+  *) exit 1 ;;
+esac
+`);
+      writeFileSync(join(setup.dir, "review.json"), JSON.stringify({ conclusion: "failure", summary: "", annotations: [finding], commits: [{ sha: "head", conclusion: "failure" }] }));
+    }
+    const env = { PR_AUTHOR: author, GITHUB_EVENT_NAME: "pull_request_target", FIXTURE_REMOTE: remote };
+    expect(run("Publish PR review", first, env).exitCode).toBe(1);
+    expect(readFileSync(join(remote, "posts"), "utf8")).toBe("post\n");
+    expect(existsSync(join(first.dir, "published-head"))).toBe(false);
+    const accepted = JSON.parse(readFileSync(join(remote, "accepted.json"), "utf8"));
+    expect(accepted).toEqual({
+      event, body: event === "COMMENT" ? "" : "<!-- code-review:reviewed-head=head -->",
+      commit_id: "head", comments: [{ path: finding.path, line: finding.line, side: "RIGHT", body: finding.message }],
+    });
+    const recovered = run("Publish PR review", second, env);
+    expect(readFileSync(join(remote, "posts"), "utf8")).toBe("post\n");
+    expect(recovered.exitCode).toBe(0);
+    expect(existsSync(join(second.dir, "published-head"))).toBe(true);
+    expect(readFileSync(join(second.dir, "published-head"), "utf8")).toBe("head\n");
+  },
+);
+
 test("a review pins to the PR head its verdict covers, not the run's original head", () => {
   const setup = fixture();
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'fix\\n'\n");
