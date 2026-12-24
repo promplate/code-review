@@ -1404,21 +1404,24 @@ case "$*" in
   *'api graphql'*) printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}\\n' ;;
   *'/reviews --input'*)
     echo post >> "$RUNNER_TEMP/posts"
-    if [ ! -f "$RUNNER_TEMP/rejected" ]; then
-      touch "$RUNNER_TEMP/rejected"
-      ${moved ? 'touch "$RUNNER_TEMP/pushed"' : ':'}
+    while [ $# -gt 1 ]; do shift; done
+    if [ ! -f "$RUNNER_TEMP/rejected.json" ]; then
+      cp "$1" "$RUNNER_TEMP/rejected.json"
       echo 'gh: HTTP 429' >&2; exit 1
     fi
-    while [ $# -gt 1 ]; do shift; done; cp "$1" "$RUNNER_TEMP/posted.json" ;;
+    cp "$1" "$RUNNER_TEMP/posted.json" ;;
   *) exit 1 ;;
 esac
 `);
   writeFileSync(path("review.json"), JSON.stringify({ conclusion: "success", summary: "Reviewed", annotations: [], commits: [{ sha: "head", conclusion: "success" }] }));
   expect(run("Publish PR review", setup).exitCode).toBe(1);
   expect(readFileSync(path("posts"), "utf8")).toBe("post\n");
+  const approval = { event: "APPROVE", commit_id: "head" };
+  expect(JSON.parse(readFileSync(path("rejected.json"), "utf8"))).toMatchObject(approval);
   expect(existsSync(path("published-head"))).toBe(false);
   expect(existsSync(path("posted.json"))).toBe(false);
   expect(readFileSync(path("ref-reads"), "utf8")).toBe("read\nread\n");
+  if (moved) writeFileSync(path("pushed"), "");
   expect(run("Publish PR review", setup).exitCode).toBe(0);
   if (moved) {
     expect(readFileSync(path("posts"), "utf8")).toBe("post\n");
@@ -1426,7 +1429,7 @@ esac
     expect(existsSync(path("published-head"))).toBe(false);
   } else {
     expect(readFileSync(path("posts"), "utf8")).toBe("post\npost\n");
-    expect(JSON.parse(readFileSync(path("posted.json"), "utf8")).commit_id).toBe("head");
+    expect(JSON.parse(readFileSync(path("posted.json"), "utf8"))).toMatchObject(approval);
     expect(readFileSync(path("published-head"), "utf8")).toBe("head\n");
   }
 });
