@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 const root = resolve(import.meta.dir, "..");
 const denied = "GraphQL: refusing to allow a GitHub App to create or update workflow .github/workflows/llm-gateway-rs-deploy.yml without workflows permission (mergePullRequest)";
 
-function run(error: string, { published = true, head = "reviewed", gate = "", gateScript = "exit 0", gateFetchFails = false, moveAfter = "" } = {}) {
+function run(error: string, { published = true, head = "reviewed", gate = "", gateScript = "exit 0", gateFetchFails = false, moveAfter = "", closedAfter = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "review-merge-"));
   try {
     const summary = join(dir, "summary");
@@ -17,7 +17,7 @@ function run(error: string, { published = true, head = "reviewed", gate = "", ga
 printf '%s\\n' "$*" >> "$RUNNER_TEMP/calls"
 if [ "$1" = api ]; then
   case "$*" in
-    *"/pulls/"*) printf 'open %s\\n' "$PR_HEAD";;
+    *"/pulls/"*) if [ "$CLOSED_AFTER" = true ] && [ -e "$RUNNER_TEMP/attempted" ]; then printf 'closed %s\\n' "$PR_HEAD"; else printf 'open %s\\n' "$PR_HEAD"; fi;;
     *"defaultBranchRef"*)
       if [ -f "$RUNNER_TEMP/$MOVE_AFTER" ]; then printf '%040d\\n' 2; else printf '%040d\\n' 1; fi
       touch "$RUNNER_TEMP/base-read";;
@@ -38,7 +38,7 @@ fi
     writeFileSync(join(dir, "calls"), "");
     const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_ACTION_PATH: root,
       GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "2245", GITHUB_STEP_SUMMARY: summary, PR_HEAD: head, MERGE_ERROR: error,
-      MERGE_GATE_FILE: gate, GATE_SCRIPT: gateScript, GATE_FETCH_FAILS: String(gateFetchFails), MOVE_AFTER: moveAfter };
+      MERGE_GATE_FILE: gate, GATE_SCRIPT: gateScript, GATE_FETCH_FAILS: String(gateFetchFails), MOVE_AFTER: moveAfter, CLOSED_AFTER: String(closedAfter) };
     const result = Bun.spawnSync(["bash", join(root, "scripts/merge-review.sh")], { env, timeout: 3000 });
     return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString(),
       summary: readFileSync(summary, "utf8"), calls: readFileSync(join(dir, "calls"), "utf8") };
@@ -121,4 +121,21 @@ test("defers merge for an unavailable, failing, invalid or stale policy", () => 
     expect(result.calls).not.toContain("pr merge");
     expect(result.out).toContain("configured repository merge gate has not passed");
   }
+});
+
+test("a requirement becoming unready during backoff stops a gated merge retry", () => {
+  const result = run("Bad Gateway (HTTP 502)", {
+    gate: ".github/scripts/ui-gate.sh",
+    gateScript: 'test ! -e "$RUNNER_TEMP/attempted"',
+  });
+  expect(result.code).toBe(0);
+  expect(result.calls.match(/^pr merge/gm)).toHaveLength(1);
+  expect(result.out).toContain("configured repository merge gate has not passed");
+});
+
+test("an uncertain merge response followed by a closed PR cannot attempt a second merge", () => {
+  const result = run("Bad Gateway (HTTP 502)", { gate: ".github/scripts/ui-gate.sh", closedAfter: true });
+  expect(result.code).toBe(0);
+  expect(result.calls.match(/^pr merge/gm)).toHaveLength(1);
+  expect(result.out).toContain("configured repository merge gate has not passed");
 });

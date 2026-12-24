@@ -18,33 +18,33 @@ merge_command=(gh pr merge)
 if [ -n "$gate_file" ]; then
   gate_ready() {
     [[ "$gate_file" =~ ^\.github/scripts/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.sh$ ]] || return 1
-    local script
     base=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh") || return 1
     [[ "$base" =~ ^[0-9a-f]{40}$ ]] || return 1
     script=$(mktemp) || return 1
-    if ! gh api -X GET "repos/$GITHUB_REPOSITORY/contents/$gate_file" -f ref="$base" -H "Accept: application/vnd.github.raw+json" </dev/null > "$script" ||
-       [ ! -s "$script" ] || ! bash "$script" "$PR_NUMBER" "$target" "$base" </dev/null; then
-      rm -f "$script"
-      return 1
-    fi
-    rm -f "$script"
+    gh api -X GET "repos/$GITHUB_REPOSITORY/contents/$gate_file" -f ref="$base" -H "Accept: application/vnd.github.raw+json" </dev/null > "$script" &&
+      [ -s "$script" ]
   }
   if ! gate_ready; then
+    [ -z "${script:-}" ] || rm -f "$script"
     echo "::notice::Not merging: configured repository merge gate has not passed."
     exit 0
   fi
-  # Backoff can outlast the policy commit. Check it before each attempt, including retries.
+  # Backoff can outlast both the policy commit and its requirements. Revalidate
+  # the published head, the exact trusted policy and readiness before every attempt.
   merge_command=(bash -c '
-    if ! current=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh") || [ "$current" != "$1" ]; then
+    if ! live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq ".state + \" \" + .head.sha" </dev/null) ||
+       [ "$live" != "open $3" ] ||
+       ! bash "$2" "$PR_NUMBER" "$3" "$1" </dev/null ||
+       ! current=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh") || [ "$current" != "$1" ]; then
       echo "::notice::Not merging: configured repository merge gate has not passed."
       exit 0
     fi
-    shift
+    shift 3
     exec gh pr merge "$@"
-  ' _ "$base")
+  ' _ "$base" "$script" "$target")
 fi
 log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+trap 'rm -f "$log"; [ -z "${script:-}" ] || rm -f "$script"' EXIT
 # Keep stdout on fd 3 so tee forwards each retry's stderr even if the job is cancelled during backoff.
 {
   bash "$GITHUB_ACTION_PATH/scripts/retry.sh" "${merge_command[@]}" "$PR_NUMBER" --$(jq -r .method <<< "$merge") --subject "$(jq -r .subject <<< "$merge")" --body "$(jq -r .body <<< "$merge")" --match-head-commit "$target" </dev/null 2>&1 >&3 | tee "$log" >&2
