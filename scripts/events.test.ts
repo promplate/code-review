@@ -24,7 +24,7 @@ function fixture() {
   writeFileSync(join(dir, "event.json"), "{}");
   const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, CODEX_HOME: dir, GITHUB_ACTION_PATH: root, GITHUB_ENV: join(dir, "github-env"),
     GITHUB_REPOSITORY: "owner/repo", EVENT_NAME: "", PR_NUMBER: "7", HEAD_SHA: "head", HEAD_BRANCH: "feature", GITHUB_REF: "refs/heads/main", BOT_LOGIN: "reviewer[bot]",
-    CHECK_ID: "10", JOB_CHECK_RUN_ID: "11", REVIEW_HOSTED: "", GITHUB_RUN_ID: "12", GITHUB_WORKFLOW_REF: "owner/repo/.github/workflows/agent.yml@refs/heads/main",
+    CHECK_ID: "10", JOB_CHECK_RUN_ID: "11", REVIEW_HOSTED: "", SERVICE_TIER: "", GITHUB_RUN_ID: "12", GITHUB_WORKFLOW_REF: "owner/repo/.github/workflows/agent.yml@refs/heads/main",
     GITHUB_STEP_SUMMARY: join(dir, "summary.md"), DEFAULT_BRANCH: "main" };
   Object.assign(env, { GITHUB_EVENT_PATH: join(dir, "event.json") });
   return { dir, env };
@@ -2427,6 +2427,25 @@ const stubPrices = (dir: string, calcPrice: string) => {
 // One token_usage_record per model response.
 const usageRecord = (response: string, input_tokens: number, cached_input_tokens = 0, output_tokens = 1, reasoning_output_tokens = 0) => JSON.stringify({ type: "token_usage_record",
   payload: { response_id: response, usage: { input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens } } }) + "\n";
+
+test("usage prices legacy turns without cached token counts", () => {
+  const { dir, env } = fixture();
+  writeFileSync(join(dir, "codex.jsonl"), JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100000, output_tokens: 20000, reasoning_output_tokens: 0 } }));
+  stubPrices(dir, `export function calcPrice(usage) {
+    if (usage.cache_read_tokens !== 0) throw new Error("expected zero cache");
+    return { total_price: 0.027, model_price: { input_mtok: 0.15, output_mtok: 0.6 } };
+  }`);
+  const report = step("Run codex review").run.match(/\{ read -r usage[\s\S]*?>> "\$GITHUB_STEP_SUMMARY"/)![0];
+  const result = Bun.spawnSync(["bash", "-ec", `true & PRICE_PID=$!\n${report}`], {
+    env: { ...env, MODEL_NAME: "test-model", REVIEW_HOSTED: "true" },
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr.toString()).toBe("");
+  expect(result.stdout.toString()).toContain(" · $0.027");
+  expect(result.stdout.toString()).not.toContain("::warning::");
+  expect(result.stdout.toString()).not.toContain("::review-usage-v1::");
+  expect(readFileSync(join(dir, "summary.md"), "utf8")).toContain(" · $0.027");
+});
 
 test("usage reports model calls, context and compactions from this run's rollout", () => {
   const { dir, env } = fixture();
