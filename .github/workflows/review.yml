@@ -86,6 +86,9 @@ on:
       codex-auth:
         required: false
 
+env:
+  FORCE_COLOR: "1"
+
 jobs:
   authorize:
     # Reads only repository metadata, which every job token may read.

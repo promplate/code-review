@@ -726,6 +726,8 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
       shell: bash
       env:
+        # Codex exchanges JSONL and captures child-tool output; preserve non-interactive output.
+        FORCE_COLOR: "0"
         BEFORE: ${{ github.event.before }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         # Only the optional CI-name lookup uses this token; the reviewer keeps the App identity.

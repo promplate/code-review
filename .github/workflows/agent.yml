@@ -23,6 +23,9 @@ permissions:
   actions: read
   id-token: write
 
+env:
+  FORCE_COLOR: "1"
+
 jobs:
   authorize:
     # The review group holds 100 pending runs and cancels the next one, so a stream of comments the action would

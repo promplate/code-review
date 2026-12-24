@@ -13,6 +13,9 @@ on:
         description: Whether the triggering activity came from someone with write access.
         value: ${{ jobs.authorize.outputs.writer }}
 
+env:
+  FORCE_COLOR: "1"
+
 jobs:
   authorize:
     # A called workflow shows its jobs under the calling job, and both are named `authorize` without this.
