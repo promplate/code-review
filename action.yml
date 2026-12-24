@@ -226,6 +226,8 @@ runs:
 
     - uses: oven-sh/setup-bun@v2
       if: steps.app-token.outputs.skip != 'true' && (steps.bun.outputs.ready != 'true' && env.SKIP != 'true')
+      env:
+        FORCE_COLOR: ${{ env.REVIEW_SETUP_FORCE_COLOR || env.FORCE_COLOR || '0' }}
       with:
         bun-version: ${{ inputs.bun-version }}
 
@@ -642,6 +644,7 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (inputs.setup != '' && env.SKIP != 'true')
       shell: bash
       env:
+        FORCE_COLOR: ${{ env.REVIEW_SETUP_FORCE_COLOR || env.FORCE_COLOR || '0' }}
         SETUP: ${{ inputs.setup }}
       run: bash -e -c "$SETUP"
 
@@ -649,6 +652,7 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
       shell: bash
       env:
+        FORCE_COLOR: ${{ env.REVIEW_SETUP_FORCE_COLOR || env.FORCE_COLOR || '0' }}
         SHARED_UV_CACHE: ${{ inputs.shared-uv-cache }}
       run: |
         # Everything uv downloads or builds stays under the job's temp directory, unless the runner's owner opts in: a
@@ -726,8 +730,6 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
       shell: bash
       env:
-        # Codex exchanges JSONL and captures child-tool output; preserve non-interactive output.
-        FORCE_COLOR: "0"
         BEFORE: ${{ github.event.before }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         # Only the optional CI-name lookup uses this token; the reviewer keeps the App identity.

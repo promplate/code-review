@@ -49,6 +49,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: $/
+        env:
+          # Protocol steps parse stdout and stderr; color only the human-facing steps.
+          FORCE_COLOR: "0"
+          REVIEW_SETUP_FORCE_COLOR: ${{ env.FORCE_COLOR }}
         with:
           codex-config: ${{ secrets.CODEX_CONFIG }}
           codex-auth: ${{ secrets.CODEX_AUTH }}
