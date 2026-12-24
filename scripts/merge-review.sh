@@ -2,7 +2,7 @@
 set -eo pipefail
 merge=$(jq -c 'select(.conclusion == "success") | .merge // empty' "$RUNNER_TEMP/review.json")
 [ -n "$merge" ] || exit 0
-# The verdict already weighed CI and ran what it judged necessary, so a check still running or flaky is not a gate here.
+# Unless a repository opts into a merge gate, the verdict already weighed running or flaky checks.
 # A push (such as a formatter) or a person can move the branch or close the PR while the review runs; merging then would land code no review saw, or fail on a closed PR.
 # Only the publication from this attempt authorizes a merge, including any CI fix past HEAD_SHA.
 if ! target=$(cat "$RUNNER_TEMP/published-head" 2>/dev/null) || [ -z "$target" ]; then
@@ -12,6 +12,31 @@ fi
 read -r state head < <(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha' </dev/null)
 [ "$state" = open ] || { echo "::notice::Not merging: the pull request is $state."; exit 0; }
 [ "$head" = "$target" ] || { echo "::notice::Not merging: the branch moved past $target to $head."; exit 0; }
+# The policy comes from a trusted default-branch commit, not the worktree under review.
+gate_file=${MERGE_GATE_FILE:-}
+if [ -n "$gate_file" ]; then
+  gate_ready() {
+    [[ "$gate_file" =~ ^\.github/scripts/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.sh$ ]] || return 1
+    local branch base current script
+    branch=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch </dev/null) || return 1
+    [ -n "$branch" ] || return 1
+    base=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha </dev/null) || return 1
+    [[ "$base" =~ ^[0-9a-f]{40}$ ]] || return 1
+    script=$(mktemp) || return 1
+    if ! gh api -X GET "repos/$GITHUB_REPOSITORY/contents/$gate_file" -f ref="$base" -H "Accept: application/vnd.github.raw+json" </dev/null > "$script" ||
+       [ ! -s "$script" ] || ! bash "$script" "$PR_NUMBER" "$target" "$base" </dev/null; then
+      rm -f "$script"
+      return 1
+    fi
+    rm -f "$script"
+    current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha </dev/null) || return 1
+    [ "$base" = "$current" ]
+  }
+  if ! gate_ready; then
+    echo "::notice::Not merging: configured repository merge gate has not passed."
+    exit 0
+  fi
+fi
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 # Keep stdout on fd 3 so tee forwards each retry's stderr even if the job is cancelled during backoff.
