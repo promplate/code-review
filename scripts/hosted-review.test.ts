@@ -174,7 +174,7 @@ if(mode==='auth-after-verdict') {
   process.exit(1);
 }
 if(mode==='stderr-after-verdict') {
-  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:17,output_tokens:3}}));
+  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:17,cached_input_tokens:0,output_tokens:3,reasoning_output_tokens:0}}));
   console.error('42');
   process.exitCode=1;
 }
@@ -586,6 +586,9 @@ test("a non-object stderr line leaves the recovered verdict, thread and usage in
   expect(JSON.parse(readFileSync(join(setup.temp, "review.json"), "utf8")).conclusion).toBe("success");
   expect(readFileSync(join(setup.state, "last-thread-id"), "utf8").trim()).toBe("test-thread");
   expect(result.stdout.toString()).toContain("17 input, 0% cached · 3 output");
+  expect(JSON.parse(result.stdout.toString().split("::review-usage-v1::")[1].split("\n")[0])).toEqual({
+    turns: 1, inputTokens: 17, cachedInputTokens: 0, outputTokens: 3, reasoningOutputTokens: 0,
+  });
   expect(existsSync(join(setup.temp, "retried"))).toBe(false);
 });
 

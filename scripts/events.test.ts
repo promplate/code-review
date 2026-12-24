@@ -2408,6 +2408,7 @@ test("each run reports the tokens every turn spent", () => {
   // The model is named because the config decides the provider; cached and reasoning refine the counts they follow.
   expect(result.stdout.toString()).toContain("deepseek-flash usage: 2 turns · 15 input, 53.3% cached · 5 output, 20% reasoning");
   expect(readFileSync(join(dir, "summary.md"), "utf8")).toContain("**deepseek-flash usage** — 2 turns · 15 input, 53.3% cached · 5 output, 20% reasoning");
+  expect(result.stdout.toString()).not.toContain("::review-usage-v1::");
   expect(result.stdout.toString()).not.toContain(" · $");
 });
 
@@ -2490,10 +2491,39 @@ test("resumed usage and prices count this run's responses instead of cumulative 
   ].map(record => JSON.stringify(record)).join("\n"));
   const report = step("Run codex review").run.match(/^thread=\$\(cat "\$CODEX_HOME\/last-thread-id"\)\nrollouts=[\s\S]*?>> "\$GITHUB_STEP_SUMMARY"/m)![0];
   const result = Bun.spawnSync(["bash", "-e", "-o", "pipefail", "-c", `true & PRICE_PID=$!\n${report}`], {
-    env: { ...env, baseline: cursor.stdout.toString(), MODEL_NAME: "test-model" },
+    env: { ...env, baseline: cursor.stdout.toString(), MODEL_NAME: "test-model", REVIEW_HOSTED: "true" },
   });
   expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout.toString().split("::review-usage-v1::")[1])).toEqual({
+    calls: 2, start: 100, end: 200, window: null, compactions: 0, inputTokens: 300, cachedInputTokens: 180, outputTokens: 30, reasoningOutputTokens: 7,
+  });
   expect(readFileSync(join(dir, "summary.md"), "utf8")).toContain("2 calls · context 100→200 · 300 input, 60% cached · 30 output, 23.3% reasoning · ~$2.00");
+});
+
+test("hosted usage omits exact counts for incomplete or unsafe totals", () => {
+  const { dir, env } = fixture();
+  const complete = { input_tokens: 1200, cached_input_tokens: 0, output_tokens: 20, reasoning_output_tokens: 0 };
+  const report = step("Run codex review").run.match(/\{ read -r usage[\s\S]*?>> "\$GITHUB_STEP_SUMMARY"/m)![0];
+  for (const [records, exact] of [
+    [[complete], true],
+    [[{ input_tokens: 1200, output_tokens: 20 }], false],
+    [[complete, { input_tokens: 1200, output_tokens: 20 }], false],
+    [[complete, { ...complete, cached_input_tokens: "0" }], false],
+    [[{ ...complete, cached_input_tokens: 0.5 }], false],
+    [[{ ...complete, input_tokens: Number.MAX_SAFE_INTEGER }, complete], false],
+    [[{ ...complete, cached_input_tokens: 1201 }, complete], false],
+    [[], false],
+  ] as const) {
+    writeFileSync(join(dir, "codex.jsonl"), records.map(usage => JSON.stringify({ type: "turn.completed", usage })).join("\n"));
+    const result = Bun.spawnSync(["bash", "-ec", report], { env: { ...env, MODEL_NAME: "test-model", REVIEW_HOSTED: "true" } });
+    expect(result.exitCode).toBe(0);
+    const output = result.stdout.toString();
+    expect(output).toContain("test-model usage:");
+    expect(output.includes("::review-usage-v1::")).toBe(exact);
+    if (exact) expect(JSON.parse(output.split("::review-usage-v1::")[1])).toEqual({
+      turns: 1, inputTokens: 1200, cachedInputTokens: 0, outputTokens: 20, reasoningOutputTokens: 0,
+    });
+  }
 });
 
 test("usage waits for the price table installed by its own step", () => {
