@@ -86,7 +86,12 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
  const moved=mode==='initial-moved'||mode==='branch-moved'||((mode==='moved'||mode==='stale-verdict')&&existsSync(temp+'/prompt.txt'))||(mode.startsWith('moved-on-retry')&&existsSync(temp+'/retried'));
  console.log(JSON.stringify({object:{sha:moved?'new-head':process.env.HEAD_SHA}}));
 } else if(path?.startsWith('repos/') && path.includes('/pulls/7/reviews')) {
- if(args.includes('--input')) { const body=readFileSync(args[args.indexOf('--input')+1],'utf8'); appendFileSync(process.env.RUNNER_TEMP+'/reviews',body); if(mode==='publish-fails') process.exit(1); }
+ if(args.includes('--input')) {
+  if(mode==='review-rate-limited') { console.error('gh: HTTP 429'); process.exit(1); }
+  const body=readFileSync(args[args.indexOf('--input')+1],'utf8');
+  appendFileSync(temp+'/reviews',body);
+  if(mode==='publish-fails') process.exit(1);
+ }
  else console.log('[]');
 } else if(path?.includes('/files?')) console.log('{}');
 else if(path==='graphql') console.log(JSON.stringify({data:{repository:{pullRequest:{reviewThreads:{nodes:[]}}}}}));
@@ -644,13 +649,20 @@ test("hosted Codex setup failures identify the failed installation without publi
   expect(calls + result.stderr.toString()).not.toContain("private-input");
 });
 
-test.each(["codex-fails", "publish-fails", "ambiguous-check"])("hosted %s leaves the publication checkpoint uncommitted", mode => {
+test.each(["codex-fails", "publish-fails", "review-rate-limited", "ambiguous-check"])("hosted %s leaves the publication checkpoint uncommitted", mode => {
   const setup=fixture(mode), result=setup.run();
   expect(result.exitCode).not.toBe(0);
   if (mode === "codex-fails") expect(readFileSync(join(setup.state,"last-thread-id"),"utf8")).toBe("");
   const calls = readFileSync(join(setup.temp, "calls"), "utf8");
   expect(calls.includes("output[title]=Review failed")).toBe(mode === "codex-fails");
   if (mode === "ambiguous-check") expect(JSON.parse(readFileSync(join(setup.temp, "check.json"), "utf8")).conclusion).toBe("success");
+  if (mode === "review-rate-limited") {
+    const posts = calls.trim().split("\n").map(line => JSON.parse(line))
+      .filter(args => args[1] === "repos/owner/repo/pulls/7/reviews" && args.includes("--input"));
+    expect(posts).toHaveLength(1);
+    expect(existsSync(join(setup.temp, "published-head"))).toBe(false);
+    expect(existsSync(join(setup.state, "sessions/.github-deliveries.json"))).toBe(false);
+  }
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"failed",published:false});
   expect(Bun.file(join(setup.state,"sessions/.github-published-head")).size).toBe(0);
 });
