@@ -1612,6 +1612,11 @@ test("Codex tool calls show the operation once on completion and skip bare exec"
   expect(log("item.started", { type: "tool_call", tool: "view_image" })).toBe("");
   expect(log("item.completed", { type: "tool_call", tool: "view_image" })).toBe("view_image\n\n");
   expect(log("item.completed", { type: "tool_call", tool: "tool_search" })).toBe("tool_search\n\n");
+  expect(log("item.completed", { type: "tool_call", tool: "collaborationlist_agents" })).toBe("\u001b[95mcollaboration\u001b[0m list_agents\n\n");
+  expect(log("item.started", { type: "sub_agent_activity", kind: "completed" })).toBe("\u001b[95msub-agent\u001b[0m completed\n\n");
+  expect(log("item.started", { type: "sub_agent_activity" })).toBe("\u001b[95msub-agent\u001b[0m\n\n");
+  // The completion repeats the same kind, so it stays quiet instead of printing the activity twice.
+  expect(log("item.completed", { type: "sub_agent_activity", kind: "completed" })).toBe("");
   // A genuinely unknown start still names its tool.
   expect(log("item.started", { type: "future_item", tool: "mystery" })).toContain("mystery");
 });

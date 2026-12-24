@@ -108,8 +108,14 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
         ($call | del(.id, .type, .tool, .sender_thread_id, .status) | with_entries(select(.value != null and .value != [] and .value != {}))
           | if . == {} then "{}" else pretty(0) end))
   # Some tools only emit a completion. Code Mode's bare exec name says nothing about the operation.
-  elif .type == "item.completed" and .item.type == "tool_call" then (.item.tool | strings | select(. != "exec" and test("\\S")) | escape_commands)
-  elif .type == "item.started" and (.item.type | IN("agent_message", "reasoning", "command_execution", "mcp_tool_call", "file_change", "web_search", "todo_list", "collab_tool_call", "tool_call") | not) then (.item.tool // .item.type | escape_commands)
+  # Collaboration tools outside the typed collab item keep the namespace prefix glued to their name.
+  elif .type == "item.completed" and .item.type == "tool_call" then
+    (.item.tool | strings | select(. != "exec" and test("\\S"))
+      | if test("^collaboration\\S") then "\u001b[95mcollaboration\u001b[0m \(ltrimstr("collaboration"))" else . end | escape_commands)
+  # A sub-agent reports its activity as a started item whose completion repeats the same kind.
+  elif .type == "item.started" and .item.type == "sub_agent_activity" then
+    ("\u001b[95msub-agent\u001b[0m" + (if (.item.kind // "") != "" then " \(.item.kind)" else "" end) | escape_commands)
+  elif .type == "item.started" and (.item.type | IN("agent_message", "reasoning", "command_execution", "mcp_tool_call", "file_change", "web_search", "todo_list", "collab_tool_call", "tool_call", "sub_agent_activity") | not) then (.item.tool // .item.type | escape_commands)
   else empty end
 # The live log view paints a band behind lines that carry only whitespace, and copied logs keep it; emit no trailing spaces.
 | gsub("\r"; "") | gsub("(?m)[ \t]+$"; "") | rtrimstr("\n") + "\n"
