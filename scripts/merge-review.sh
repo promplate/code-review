@@ -14,6 +14,7 @@ read -r state head < <(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos
 [ "$head" = "$target" ] || { echo "::notice::Not merging: the branch moved past $target to $head."; exit 0; }
 # The policy comes from a trusted default-branch commit, not the worktree under review.
 gate_file=${MERGE_GATE_FILE:-}
+script=
 merge_command=(gh pr merge)
 if [ -n "$gate_file" ]; then
   gate_ready() {
@@ -25,7 +26,7 @@ if [ -n "$gate_file" ]; then
       [ -s "$script" ]
   }
   if ! gate_ready; then
-    [ -z "${script:-}" ] || rm -f "$script"
+    [ -z "$script" ] || rm -f "$script"
     echo "::notice::Not merging: configured repository merge gate has not passed."
     exit 0
   fi
@@ -38,17 +39,18 @@ if [ -n "$gate_file" ]; then
        ! current=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh") || [ "$current" != "$1" ]; then
       echo "::notice::Not merging: configured repository merge gate has not passed."
       exit 0
-    fi
+    fi 2>&4
     shift 3
     exec gh pr merge "$@"
   ' _ "$base" "$script" "$target")
 fi
 log=$(mktemp)
-trap 'rm -f "$log"; [ -z "${script:-}" ] || rm -f "$script"' EXIT
+trap 'rm -f "$log"; [ -z "$script" ] || rm -f "$script"' EXIT
 # Keep stdout on fd 3 so tee forwards each retry's stderr even if the job is cancelled during backoff.
+# Send gate diagnostics directly to stderr on fd 4 so retry.sh only classifies merge errors.
 {
   bash "$GITHUB_ACTION_PATH/scripts/retry.sh" "${merge_command[@]}" "$PR_NUMBER" --$(jq -r .method <<< "$merge") --subject "$(jq -r .subject <<< "$merge")" --body "$(jq -r .body <<< "$merge")" --match-head-commit "$target" </dev/null 2>&1 >&3 | tee "$log" >&2
-} 3>&1 && exit 0
+} 3>&1 4>&2 && exit 0
 status=${PIPESTATUS[0]}
 if [ "$status" -ne 0 ] && grep -Eq '^GraphQL: refusing to allow a GitHub App to create or update workflow( .+)? without (workflows|`workflows`) permission [(]mergePullRequest[)]$' "$log"; then
   message="Review published, but PR #$PR_NUMBER was not merged: the GitHub App lacks Workflows write permission. Ask a maintainer with permission to merge the reviewed commit."

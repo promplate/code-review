@@ -37,6 +37,8 @@ fi
     writeFileSync(join(dir, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     writeFileSync(join(dir, "calls"), "");
     const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_ACTION_PATH: root,
+      // Cleanup must leave this caller-owned file intact even when no gate script was created.
+      script: summary,
       GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "2245", GITHUB_STEP_SUMMARY: summary, PR_HEAD: head, MERGE_ERROR: error,
       MERGE_GATE_FILE: gate, GATE_SCRIPT: gateScript, GATE_FETCH_FAILS: String(gateFetchFails), MOVE_AFTER: moveAfter, CLOSED_AFTER: String(closedAfter) };
     const result = Bun.spawnSync(["bash", join(root, "scripts/merge-review.sh")], { env, timeout: 3000 });
@@ -131,6 +133,18 @@ test("a requirement becoming unready during backoff stops a gated merge retry", 
   expect(result.code).toBe(0);
   expect(result.calls.match(/^pr merge/gm)).toHaveLength(1);
   expect(result.out).toContain("configured repository merge gate has not passed");
+});
+
+test("policy diagnostics do not determine whether a merge error is retried", () => {
+  const gate = ".github/scripts/ui-gate.sh";
+  const transient = run("Bad Gateway (HTTP 502)", { gate, gateScript: 'echo "Optional check missing (HTTP 404)" >&2' });
+  expect(transient.err).toContain("Optional check missing");
+  expect(transient.code).toBe(0);
+  expect(transient.calls.match(/^pr merge/gm)).toHaveLength(2);
+  const permanent = run(denied, { gate, gateScript: 'echo "Recovered from HTTP 502" >&2' });
+  expect(permanent.code).toBe(1);
+  expect(permanent.calls.match(/^pr merge/gm)).toHaveLength(1);
+  expect(permanent.summary).toContain("GitHub App lacks Workflows write permission");
 });
 
 test("an uncertain merge response followed by a closed PR cannot attempt a second merge", () => {
