@@ -1390,6 +1390,76 @@ esac
   }
 });
 
+test.each([false, true])("a rejected review POST is retried only by a fresh publication (head moved: %s)", moved => {
+  const setup = fixture(), path = (file: string) => join(setup.dir, file);
+  executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
+  executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .state'*) printf 'open head feature\\n' ;;
+  *'/git/ref/heads/feature'*)
+    echo read >> "$RUNNER_TEMP/ref-reads"
+    if [ -f "$RUNNER_TEMP/pushed" ]; then printf '{"object":{"sha":"newer"}}\\n'; else printf '{"object":{"sha":"head"}}\\n'; fi ;;
+  *'/reviews?'*|*'/files?'*) printf '[]\\n' ;;
+  *'api graphql'*) printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}\\n' ;;
+  *'/reviews --input'*)
+    echo post >> "$RUNNER_TEMP/posts"
+    if [ ! -f "$RUNNER_TEMP/rejected" ]; then
+      touch "$RUNNER_TEMP/rejected"
+      ${moved ? 'touch "$RUNNER_TEMP/pushed"' : ':'}
+      echo 'gh: HTTP 429' >&2; exit 1
+    fi
+    while [ $# -gt 1 ]; do shift; done; cp "$1" "$RUNNER_TEMP/posted.json" ;;
+  *) exit 1 ;;
+esac
+`);
+  writeFileSync(path("review.json"), JSON.stringify({ conclusion: "success", summary: "Reviewed", annotations: [], commits: [{ sha: "head", conclusion: "success" }] }));
+  expect(run("Publish PR review", setup).exitCode).toBe(1);
+  expect(readFileSync(path("posts"), "utf8")).toBe("post\n");
+  expect(existsSync(path("published-head"))).toBe(false);
+  expect(existsSync(path("posted.json"))).toBe(false);
+  expect(readFileSync(path("ref-reads"), "utf8")).toBe("read\nread\n");
+  expect(run("Publish PR review", setup).exitCode).toBe(0);
+  if (moved) {
+    expect(readFileSync(path("posts"), "utf8")).toBe("post\n");
+    expect(readFileSync(path("superseded"), "utf8")).toBe("newer\n");
+    expect(existsSync(path("published-head"))).toBe(false);
+  } else {
+    expect(readFileSync(path("posts"), "utf8")).toBe("post\npost\n");
+    expect(JSON.parse(readFileSync(path("posted.json"), "utf8")).commit_id).toBe("head");
+    expect(readFileSync(path("published-head"), "utf8")).toBe("head\n");
+  }
+});
+
+test("a lost review response is not retried and a fresh run reads the accepted verdict", () => {
+  const setup = fixture(), path = (file: string) => join(setup.dir, file);
+  executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
+  executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+case "$*" in
+  *'/pulls/7 --jq .state'*) printf 'open head feature\\n' ;;
+  *'/git/ref/heads/feature'*) printf '{"object":{"sha":"head"}}\\n' ;;
+  *'/reviews?'*)
+    if [ -f "$RUNNER_TEMP/accepted" ]; then
+      printf '%s\\n' '${JSON.stringify([{ user: { login: "reviewer[bot]" }, state: "APPROVED", commit_id: "head", body: "Reviewed\n\n<!-- code-review:reviewed-head=head -->" }])}'
+    else echo '[]'; fi ;;
+  *'/files?'*) printf '[]\\n' ;;
+  *'api graphql'*) printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}\\n' ;;
+  *'/reviews --input'*)
+    echo post >> "$RUNNER_TEMP/posts"
+    if [ ! -f "$RUNNER_TEMP/accepted" ]; then touch "$RUNNER_TEMP/accepted"; echo 'gh: HTTP 502' >&2; exit 1; fi ;;
+  *) exit 1 ;;
+esac
+`);
+  writeFileSync(path("review.json"), JSON.stringify({ conclusion: "success", summary: "Reviewed", annotations: [], commits: [{ sha: "head", conclusion: "success" }] }));
+  expect(run("Publish PR review", setup).exitCode).toBe(1);
+  expect(readFileSync(path("posts"), "utf8")).toBe("post\n");
+  expect(existsSync(path("published-head"))).toBe(false);
+  expect(run("Publish PR review", setup).exitCode).toBe(0);
+  expect(readFileSync(path("posts"), "utf8")).toBe("post\n");
+  expect(readFileSync(path("published-head"), "utf8")).toBe("head\n");
+});
+
 test("a review pins to the PR head its verdict covers, not the run's original head", () => {
   const setup = fixture();
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'fix\\n'\n");

@@ -98,6 +98,11 @@ skip_closed_pr
 # Either lookup can retry long enough for the subscription to reconnect after the last Stop scan.
 bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
 if [ -s "$RUNNER_TEMP/pr-review.json" ]; then
-  bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews --input "$RUNNER_TEMP/pr-review.json" </dev/null
+  # A retry can outlive the head and replay checks above. A fresh publication must
+  # re-read them and existing reviews before another POST, including after a 429.
+  if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" --input "$RUNNER_TEMP/pr-review.json" </dev/null; then
+    echo "::error::PR review publication failed. Rerun to revalidate the head and replay state before another submission."
+    exit 1
+  fi
 fi
 printf '%s\n' "$current" > "$RUNNER_TEMP/published-head"
