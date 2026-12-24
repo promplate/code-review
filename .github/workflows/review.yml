@@ -19,6 +19,10 @@ on:
         description: Times to ask Codex again for a review object it returned unusably.
         type: string
         default: "4"
+      merge-gate-file:
+        description: Optional trusted default-branch merge policy file under .github/scripts.
+        type: string
+        default: ""
       successor-workflow-ids:
         description: JSON array of other workflow IDs in this repository trusted to take over publication for the same review session.
         type: string
@@ -115,6 +119,7 @@ jobs:
           codex-auth: ${{ secrets.codex-auth }}
           service-tier: ${{ inputs.service-tier }}
           verdict-retries: ${{ inputs.verdict-retries }}
+          merge-gate-file: ${{ inputs.merge-gate-file }}
           successor-workflow-ids: ${{ inputs.successor-workflow-ids }}
           session-key: ${{ inputs.session-key }}
           session-data-storage: ${{ inputs.session-data-storage }}

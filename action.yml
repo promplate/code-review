@@ -33,6 +33,9 @@ inputs:
   session-retention-days:
     description: Positive whole days to keep a session snapshot. An empty or invalid value uses 1 day.
     default: "1"
+  merge-gate-file:
+    description: Optional .github/scripts/*.sh policy read from the current default branch. Receives PR number, reviewed head and policy SHA; only exit 0 permits merging.
+    default: ""
   successor-workflow-ids:
     description: JSON array of other workflow IDs in this repository trusted to take over publication for the same review session. This workflow is always included.
     default: "[]"
@@ -986,6 +989,7 @@ runs:
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
+        MERGE_GATE_FILE: ${{ inputs.merge-gate-file }}
       run: bash "$GITHUB_ACTION_PATH/scripts/merge-review.sh"
 
     - name: Archive Codex events
