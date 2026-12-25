@@ -188,11 +188,36 @@ if(mode==='stderr-after-verdict') {
   writeFileSync(event, JSON.stringify({ action: "opened", sender: {login:"author",type:"User"}, pull_request: {number:7,head:{sha:head}} }));
   writeFileSync(config, 'model = "test-model"\n'); writeFileSync(auth, '{"tokens":{"refresh_token":"initial"}}');
   const env={...process.env, PATH:`${bin}:${process.env.PATH}`, TEST_MODE:mode, GITHUB_ACTION_PATH:root,GITHUB_REPOSITORY:"owner/repo",PR_NUMBER:"7", HEAD_SHA:head, CODEX_HOME:state,
+    // Tests can run inside an actual review's Actions step. Never write to its command files.
+    GITHUB_ENV:join(temp,"github-env"), GITHUB_OUTPUT:join(temp,"github-output"), GITHUB_PATH:join(temp,"github-path"),
+    GITHUB_STATE:join(temp,"github-state"), GITHUB_STEP_SUMMARY:join(temp,"github-summary"),
     RUNNER_TEMP:temp, GH_CONFIG_DIR:join(dir,"gh"),BOT_LOGIN:"reviewer[bot]", GITHUB_EVENT_PATH:event,ACTIVITY_ID:"delivery",DETAILS_URL:"https://platform.example/reviews/run",DEFAULT_BRANCH:"main",
     CODEX_CONFIG_FILE:config,CODEX_AUTH_FILE:auth,REVIEW_RUN_ID:"job-id",EVENT_NAME:"pull_request",CHECK_ID:"",EYES_REACTION_ID:"",EYES_REACTION_PATH:"",
     REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:"",EVENTS_URL:""};
   return {base,head,priorHead,state,temp,env,bin,checkout, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
 }
+
+test("hosted fixtures cannot write to the calling Actions command files", () => {
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), "hosted-parent-"))); dirs.push(parent);
+  const names = ["GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY"] as const;
+  const previous = names.map(name => process.env[name]);
+  try {
+    for (const name of names) {
+      process.env[name] = join(parent, name);
+      writeFileSync(process.env[name]!, "parent sentinel\n");
+    }
+    const f = fixture("moved");
+    expect(f.run().exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(f.temp, "result.json"), "utf8")).status).toBe("superseded");
+    for (const name of names) expect(readFileSync(join(parent, name), "utf8")).toBe("parent sentinel\n");
+    expect(readFileSync(f.env.GITHUB_ENV, "utf8")).toBe("SUPERSEDED=true\n");
+  } finally {
+    for (const [i, name] of names.entries()) {
+      if (previous[i] === undefined) delete process.env[name];
+      else process.env[name] = previous[i];
+    }
+  }
+});
 
 test("hosted relay disables installed content tracing and installs metadata hooks without storing its token in the session", () => {
   const f = fixture(), now = Date.now();
