@@ -63,6 +63,20 @@ command = "bash $GITHUB_ACTION_PATH/scripts/review-hook.sh"
 type = "command"
 command = "bash $GITHUB_ACTION_PATH/scripts/review-hook.sh"
 EOF
+# PR verdicts are published by the action after the review turn. Block common
+# direct merging tool calls during that turn; custom operator/issue tasks retain
+# their existing behavior. This is an accidental-action guard, not a sandbox.
+if [ -n "${PR_NUMBER:-}" ] && [ "${AGENT:-}" != true ]; then
+  cat >> "$CODEX_HOME/config.toml" <<'EOF'
+[[hooks.PreToolUse]]
+matcher = "Bash|mcp__gh__github_graphql"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = 'bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/guard-review-merge.mjs"'
+timeout = 5
+onFailure = "block"
+EOF
+fi
 # gh-mcp shells out to gh, so it needs the config dir whose hosts.yml the token loop keeps fresh.
 # A codex-config that already names this server keeps its own definition; one that writes mcp_servers as an inline value cannot be extended by a table.
 "$GITHUB_ACTION_PATH/scripts/review-bun.sh" --no-env-file -e '

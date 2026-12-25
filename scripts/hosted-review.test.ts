@@ -310,7 +310,10 @@ test("hosted entry runs shared review, publishes at the exact head and returns r
   expect(result.exitCode).toBe(0);
   const config = Bun.TOML.parse(readFileSync(join(setup.state, "config.toml"), "utf8")) as any;
   expect(config.model_catalog_json).toBeUndefined();
-  expect(config.hooks.PreToolUse).toBeUndefined();
+  expect(config.hooks.PreToolUse).toEqual([{
+    matcher: "Bash|mcp__gh__github_graphql",
+    hooks: [{ type: "command", command: expect.stringContaining("guard-review-merge.mjs"), timeout: 5, onFailure: "block" }],
+  }]);
   const checkWrites = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[])
     .filter(args => args[1] === "repos/owner/repo/check-runs/10" && args.includes("PATCH"));
   expect(checkWrites).toHaveLength(2);
