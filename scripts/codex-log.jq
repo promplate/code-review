@@ -28,7 +28,7 @@ def group: escape_commands | "::group::" + (if env.REVIEW_HOSTED == "true" then 
 def fold($title; $body):
   ($body | escape_commands) as $out | ($title | group) + (if $out == "" then "" else "\n" + $out end) + "\n::endgroup::";
 # Agent prose is the one thing a reviewer has to read closely, so bold blue lifts it out of the grey tool output around it.
-def prose: gsub("\r"; "") | gsub("(?m)[ \t]+$"; "")
+def prose: gsub("\r"; "") | trim_lines
   | if . == "" then "" else split("\n") | map(if . == "" then . else "\u001b[1;34m\(.)\u001b[0m" end) | join("\n") end;
 # The settled verdict is one JSON record, marked by its conclusion so it does not read as more prose.
 def verdict: (. | fromjson? // null) as $v | if ($v | type) == "object" and $v.conclusion then "\u001b[1;\(if $v.conclusion == "failure" then 31 else 32 end)m\(if $v.conclusion == "failure" then "✗" else "✓" end)\u001b[0m \($v | json)" else prose end;
@@ -39,34 +39,30 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
   elif .type == "item.completed" and .item.type == "error" then (.item.text // .item.message | escape_commands)
   # Parallel commands overlap, so each is printed once it finishes, titled by its first line.
   elif .type == "item.completed" and .item.type == "command_execution" then
-    (.item.aggregated_output | gsub("\r"; "") | rtrimstr("\n") | gsub("(?m)[ \t]+$"; "")) as $out
+    (.item.aggregated_output | gsub("\r"; "") | rtrimstr("\n") | trim_lines) as $out
     | fold("\u001b[90m$\u001b[0m \(.item.command | script | shell_title)"; if $out == "" then "" else ($out | dim) end)
   # MCP calls fold like commands do: the title names the call and its input, the block holds the result.
   # Actions highlights GraphQL inputs. The hosted dashboard reads the original JSON arguments.
   elif .type == "item.completed" and .item.type == "mcp_tool_call" then
     .item as $call
-    | ($call.arguments | if . == null then "" else tojson | gsub("##\\["; "#​#[") end) as $args
     | ([$call.result.content[]? | select(.type == "text") | .text] | join("\n")) as $text
-    | (if $text != "" then $text elif $call.result.structured_content != null then ($call.result.structured_content | tojson) else "" end) as $body
-    | (env.REVIEW_HOSTED != "true" and ($call.tool // "" | test("graphql")) and ($call.arguments | type == "object")) as $graphql
-    | ((if $graphql then
-          (($call.arguments.query // "" | if type == "string" then . else "" end)) as $query
-          | (($call.arguments.jq // "" | if type == "string" then . else "" end)) as $filter
-          | ($call.arguments | del((.query, .jq) | strings | select(length > 0))) as $rest
-          | (if $query != "" then "\n\u001b[36mquery\u001b[0m\n" + ($query | highlight_log("graphql")) else "" end)
-            + (if $filter != "" then "\n\u001b[36mjq\u001b[0m\n" + ($filter | highlight_log("jq")) else "" end)
-            + (if ($rest | length) > 0 then "\n" + ($rest | pretty(0)) else "" end)
+    | (if $text != "" then $text elif $call.result.structured_content != null then ($call.result.structured_content | tojson) else "" end | gsub("\r"; "") | trim_lines) as $body
+    | ($call.arguments | if env.REVIEW_HOSTED != "true" and ($call.tool // "" | test("graphql")) and type == "object" then
+          ((.query | strings // "") | escape_commands | graphql_document(true)) as $doc
+          | {title: (if $doc.title then " " + paint("1;36"; $doc.title[:160]) else "" end),
+             input: ([($doc.code | select(length > 0)),
+                      (del((.query, .jq) | strings | select(length > 0)) | select(length > 0) | pretty(0)),
+                      (.jq | strings | gsub("\\A\\s+|(?<!\\s)\\s+\\z"; "") | select(length > 0)
+                       | paint("90"; "|") + " " + paint("1;36"; "jq") + " " + highlight_log("jq"))] | join("\n")),
+             separator: "\n\n", result: ($body | rtrimstr("\n"))}
         else
-          (if $args == "" or ($args | length) <= 160 then "" else "\n" + ($call.arguments | json) end)
-        end)
-      + (if $body == "" then "" else "\n" + ($body | gsub("\r"; "") | gsub("(?m)[ \t]+$"; "") | body_render) end)
-      + (if $call.error then "\n\u001b[31m\($call.error.message | gsub("\r"; "") | gsub("(?m)[ \t]+$"; ""))\u001b[0m" else "" end)
-      | gsub("\r"; "")) as $out
-    | (("\($call.server).\($call.tool)"
-      + (if $args == "" then "" else " " + ($args | if length > 160 then .[0:160] else . end | jsontext) + (if ($args | length) > 160 then "\u001b[90m…\u001b[0m" else "" end) end)
-      | group)
-      + ($out | escape_commands)
-      + "\n::endgroup::")
+          (if . == null then "" else tojson | gsub("##\\["; "#​#[") end) as $args
+          | (($args | length) > 160) as $long
+          | {title: (if $args == "" then "" else " " + ($args[:160] | jsontext) + (if $long then paint("90"; "…") else "" end) end),
+             input: (if $long then json else "" end), separator: "\n", result: $body}
+        end) as $log
+    | ([($log.result | select(length > 0) | body_render), ($call.error | select(.) | .message | gsub("\r"; "") | trim_lines | paint("31"; .))] | join("\n")) as $out
+    | fold("\($call.server).\($call.tool)\($log.title)"; [$log.input, $out] | map(select(length > 0)) | join($log.separator))
   # The transcript supplies patch contents for successful edits when they can be paired with the exec stream.
   elif .type == "item.completed" and .item.type == "file_change" then
     (.item.changes // []) as $changes
@@ -118,4 +114,4 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
   elif .type == "item.started" and (.item.type | IN("agent_message", "reasoning", "command_execution", "mcp_tool_call", "file_change", "web_search", "todo_list", "collab_tool_call", "tool_call", "sub_agent_activity") | not) then (.item.tool // .item.type | escape_commands)
   else empty end
 # The live log view paints a band behind lines that carry only whitespace, and copied logs keep it; emit no trailing spaces.
-| gsub("\r"; "") | gsub("(?m)[ \t]+$"; "") | rtrimstr("\n") + "\n"
+| gsub("\r"; "") | trim_lines | rtrimstr("\n") + "\n"
