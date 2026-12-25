@@ -7,17 +7,19 @@ endpoint="repos/$GITHUB_REPOSITORY/actions/artifacts"
 key=$(printf '%s\0%s' "$MODEL_NAME" "$1" | sha256sum | cut -d ' ' -f1)
 prefix=${SESSION_ARTIFACT_PREFIX:-agent-session}
 name=${prefix}-${key}
-lookup() {
-  local artifacts
-  artifacts=$(
-    for slot in "$1" "$1-next"; do
-      retry "$endpoint" --paginate --method GET -f "name=$slot" -f per_page=100 || exit 1
-    done
-  ) || return 1
+list() { retry "$endpoint" --paginate --method GET -f "name=$1" -f per_page=100; }
+lookup() (
+  # Keep paginated responses separate and wait for both listings before selecting or pruning a snapshot.
+  next=$(mktemp) || exit 1
+  trap 'rm -f "$next"' EXIT
+  list "$1-next" > "$next" &
+  pid=$!
+  artifacts=$(list "$1") || { wait "$pid"; exit 1; }
+  wait "$pid" || exit 1
   jq -cs '[
     .[].artifacts[] | select(.expired == false and (.workflow_run.head_repository_id | tostring) == env.GITHUB_REPOSITORY_ID)
-  ] | sort_by(.created_at, .id)' <<< "$artifacts"
-}
+  ] | sort_by(.created_at, .id)' - "$next" <<< "$artifacts"
+)
 # A listing failure must fail the step: every later step reads the snapshot this one reports.
 snapshots=$(lookup "$name") || exit 1
 # Sessions saved before the rename still hold running conversations; the next save moves them to the new name.

@@ -478,6 +478,13 @@ if (command !== "api" || process.env.GH_TOKEN !== "token" || !endpoint.startsWit
 if (args.includes("GET")) {
   const name = args.find(arg => arg.startsWith("name=")).slice(5);
   if (process.env.FAIL_LIST === name) process.exit(1);
+  if (process.env.SYNC_SLOTS) {
+    const peer = name.endsWith("-next") ? name.slice(0, -5) : name + "-next";
+    await Bun.write(path + name, "");
+    const started = Bun.file(path + peer);
+    for (let i = 0; i < 100 && !await started.exists(); i++) await Bun.sleep(10);
+    if (!await started.exists()) process.exit(1);
+  }
   console.log(JSON.stringify({ artifacts: artifacts.filter(artifact => artifact.name === name) }));
 } else {
   const id = Number(endpoint.split("/").at(-1)), found = artifacts.find(artifact => artifact.id === id);
@@ -549,6 +556,16 @@ test("main → merge ref → main restores the latest complete snapshot before d
   writeFileSync(join(setup.dir, "sessions/.github-published-head"), "head\n");
   writeFileSync(join(setup.dir, "sessions/.github-deliveries.json"), JSON.stringify([delivery]));
   expect(gate(setup, main)).toContain("SKIP=true");
+});
+
+test("both slots start together, with legacy names queried only on a miss", () => {
+  const { lookup, artifact, write } = sessionSnapshots();
+  const primary = lookup("10").name, legacy = primary.replace(/^agent-session-/, "code-review-session-");
+  const previous = artifact(11, legacy + "-next", 9, 11);
+  write([previous]);
+  expect(lookup("10", { SYNC_SLOTS: "1" }).id).toBe("11");
+  write([previous, artifact(12, primary, 10, 10)]);
+  expect(lookup("11", { FAIL_LIST: legacy }).id).toBe("12");
 });
 
 test("attempts 2 and 3 alternate slots and keep the last snapshot until its replacement is visible", () => {
