@@ -377,6 +377,32 @@ test("a transient session ref lookup failure is retried instead of ending the re
   expect(readFileSync(found, "utf8")).toContain(`ref=${f.ref}`);
 });
 
+test("the action restores the selected commit without a second lookup and still checks the live ref on save", () => {
+  const f = fixture(), calls = join(f.root, "lookups"), dir = join(f.root, "restored");
+  const steps = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../action.yml"), "utf8")).runs.steps;
+  const wrapped = instrumentGit(f, `case " $* " in *" --get-url "*) ;; *" ls-remote "*) echo lookup >> "$LOOKUPS";; esac`);
+  const env = { ...f.env, ...wrapped, LOOKUPS: calls };
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  expect(run(["find", "session-1"], { ...env, GITHUB_OUTPUT: join(f.root, "lookup") }).status).toBe(0);
+  const selected = commitIn(f, "lookup");
+  const invalid = run(["restore", "session-1", dir, f.ref], env);
+  expect(invalid.status).toBe(1);
+  expect(invalid.stderr).toContain("Invalid session snapshot commit");
+  writeFileSync(join(f.home, "last-thread-id"), "another review\n");
+  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: selected }).status).toBe(0);
+  for (const [id, source] of [["restore-session-ref", "ref-snapshot"], ["restore-fork-ref", "fork-ref-snapshot"]]) {
+    const step = steps.find((step: { id: string }) => step.id === id);
+    expect(step.env.SESSION_REF_COMMIT).toBe("${{ steps." + source + ".outputs.commit }}");
+    const restore = spawnSync("bash", ["-ec", step.run], { env: { ...env, GITHUB_ACTION_PATH: join(import.meta.dir, ".."), CODEX_HOME: dir, SESSION_KEY: "session-1", FORK_KEY: "session-1", SESSION_REF_COMMIT: selected } });
+    expect(restore.status).toBe(0);
+    expect(readFileSync(join(dir, id === "restore-fork-ref" ? "fork" : "", "last-thread-id"), "utf8")).toBe("thread-1\n");
+  }
+  expect(readFileSync(calls, "utf8")).toBe("lookup\n");
+  expect(run(["save", "session-1"], { ...env, CODEX_HOME: dir, SESSION_REF_BASE: selected, GITHUB_OUTPUT: join(f.root, "stale") }).status).toBe(0);
+  expect(readFileSync(join(f.root, "stale"), "utf8")).toContain("saved=false");
+  expect(readFileSync(calls, "utf8")).toBe("lookup\nlookup\n");
+});
+
 test("restore and save reuse complete cached objects without downloading the snapshot again", () => {
   const f = fixture(); expect(run(["save", "session-1"], f.env).status).toBe(0);
   const first = commitIn(f), calls = join(f.root, "fetches"), cache = join(f.root, "cache");
