@@ -37,7 +37,7 @@ inputs:
     description: Optional .github/scripts/*.sh policy read from the current default branch. Receives PR number, reviewed head and policy SHA; only exit 0 permits merging.
     default: ""
   require-green-ci:
-    description: Require a complete exact-head check/status inventory and a successful check published by this review before attempting automatic merge. Grant checks/read, statuses/read and pull-requests/read to the calling job.
+    description: Require a complete exact-head check/status inventory and a successful check published by this review before attempting automatic merge. Grant checks/read and statuses/read to the calling job.
     default: "false"
   merge-ci-required-checks:
     description: JSON array of required exact check identities (name, app_id and optional .github/workflows/*.yml workflow path); missing or skipped required checks defer merge. Repository path-filter policy must separately require all applicable workflows.

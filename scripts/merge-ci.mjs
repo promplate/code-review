@@ -104,18 +104,20 @@ function main() {
   const reviewURL = detailsURL + "?pr=" + env.PR_NUMBER + "&attempt=" + env.GITHUB_RUN_ATTEMPT;
   // Use the workflow's separately scoped read token for inventory (the App
   // may not have commit-status permission). Never print either credential.
-  function api(path, paginated = false) {
+  function api(path, paginated = false, app = false) {
     const args = ["api", "repos/" + repository + "/" + path];
     if (paginated) args.push("--paginate");
     const options = { encoding: "utf8", timeout: 20_000, maxBuffer: 32 * 1024 * 1024 };
     const response = execFileSync("gh", args, {
       ...options, stdio: ["ignore", "pipe", "pipe"],
-      env: { ...env, GH_TOKEN: env.REVIEW_ACTIONS_TOKEN },
+      env: app ? env : { ...env, GH_TOKEN: env.REVIEW_ACTIONS_TOKEN },
     });
     // Older runner versions of gh support --paginate without --slurp.
     return JSON.parse(paginated ? execFileSync("jq", ["-cs", "."], { ...options, input: response, stdio: "pipe" }) : response);
   }
-  const pull = api("pulls/" + env.PR_NUMBER);
+  // PR reads use the existing App credential, which already has PR access.
+  // The workflow token is restricted to inventory endpoints.
+  const pull = api("pulls/" + env.PR_NUMBER, false, true);
   const identity = (p) => [p.id, p.number, p.state, p.draft, p.head?.sha, p.head?.ref,
     p.head?.repo?.id, p.base?.sha, p.base?.ref, p.base?.repo?.id];
   require(positive(pull.id) && String(pull.number) === env.PR_NUMBER && pull.state === "open" &&
@@ -132,7 +134,7 @@ function main() {
     required: JSON.parse(env.MERGE_CI_REQUIRED_CHECKS || "[]"),
   }, api);
   if (result.state === "ready") {
-    require(JSON.stringify(identity(api("pulls/" + env.PR_NUMBER))) === JSON.stringify(identity(pull)), "Current PR moved during CI inventory");
+    require(JSON.stringify(identity(api("pulls/" + env.PR_NUMBER, false, true))) === JSON.stringify(identity(pull)), "Current PR moved during CI inventory");
     return;
   }
   console.error("Exact-head CI merge deferred:", result.reason);

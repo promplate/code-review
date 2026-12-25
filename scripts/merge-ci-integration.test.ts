@@ -5,15 +5,16 @@ import { tmpdir } from "node:os";
 
 const root = resolve(import.meta.dir, "..");
 const head = "24eb6528ef147f36da1f862e52c6d1b001861b29";
+const originalHead = "a".repeat(40);
 const fake = `#!/usr/bin/env bun
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 const env=process.env,args=process.argv.slice(2),path=args.find((arg)=>arg.startsWith("repos/promplate/platform/"))?.split("repos/promplate/platform/")[1];
 const dir=env.RUNNER_TEMP, attempted=existsSync(dir+"/attempted");
 appendFileSync(dir+"/calls",JSON.stringify(args)+"\\n");
 const h=env.TEST_HEAD, base="b".repeat(40), repository={id:12,full_name:"promplate/platform"};
 const pull={id:100,number:3184,state:"open",draft:false,head:{sha:h,ref:"fix",repo:repository},base:{sha:base,ref:"main",repo:repository}};
 const root="https://github.com/promplate/platform/actions/runs/", own=root+"51773582102/job/160056555322";
-const review={id:160056680148,name:"code-review",head_sha:h,app:{id:5504457,slug:"muspi-merol-review"},status:"completed",conclusion:"success",details_url:own+"?pr=3184&attempt=1"};
+const review={id:160056680148,name:"code-review",head_sha:env.TEST_CASE?.startsWith("autofix")?env.HEAD_SHA:h,app:{id:5504457,slug:"muspi-merol-review"},status:"completed",conclusion:"success",details_url:own+"?pr=3184&attempt=1"};
 const ownJob={id:160056555322,name:"agent / agent",head_sha:h,app:{id:15368,slug:"github-actions"},status:"in_progress",conclusion:null,details_url:own};
 const pending=env.TEST_CASE==="pending" || (env.TEST_CASE==="retry"&&attempted);
 const ci={...ownJob,id:160059128197,name:"check",details_url:root+"51773582115/job/160059128197",status:pending?"in_progress":"completed",conclusion:pending?null:"success"};
@@ -22,16 +23,21 @@ if(args[0]==="api"){
  if(args.includes("--slurp"))process.exit(1);
  if(path==="pulls/3184"){
   if(args.includes("--jq")){console.log("open "+h);process.exit(0)}
-  if(env.GH_TOKEN!=="read-only-test")process.exit(90);
+  if(env.GH_TOKEN==="read-only-test")process.exit(90);
   const count=existsSync(dir+"/read-pr");writeFileSync(dir+"/read-pr","");
   value=env.TEST_CASE==="move-base"&&count?{...pull,base:{...pull.base,sha:"c".repeat(40)}}:pull;
- }else if(args[1]==="graphql"){console.log("d".repeat(40));process.exit(0)}
+ }else if(path?.includes("/check-runs?check_name=code-review")){value={check_runs:[]}}
+ else if(path==="check-runs"&&args.includes("--input")){writeFileSync(dir+"/autofix-check",await Bun.stdin.text());value={id:160056680149}}
+ else if(args[1]==="graphql"){console.log("d".repeat(40));process.exit(0)}
  else if(path?.startsWith("contents/")){console.log("exit 0");process.exit(0)}
  else{
   if(env.GH_TOKEN!=="read-only-test")process.exit(90);
   if(path==="check-runs/160056680148")value=review;
   else if(path?.startsWith("commits/"+h+"/check-suites?"))value={total_count:3};
-  else if(path?.startsWith("commits/"+h+"/check-runs?"))value={total_count:3,check_runs:[review,ownJob,ci]};
+  else if(path?.startsWith("commits/"+h+"/check-runs?")){
+   const exactReview=env.TEST_CASE?.startsWith("autofix")?{...JSON.parse(readFileSync(dir+"/autofix-check","utf8")),id:160056680149,app:review.app}:review;
+   value={total_count:3,check_runs:[exactReview,ownJob,ci]};
+  }
   else if(path?.startsWith("commits/"+h+"/status?")){
    if(env.TEST_CASE==="unknown")process.exit(1);
    value={sha:h,total_count:0,statuses:[],state:"pending"};
@@ -65,8 +71,29 @@ function run(scenario: string, strict = true, policy = true) {
       GITHUB_RUN_ATTEMPT: "1", JOB_CHECK_RUN_ID: "160056555322", PR_NUMBER: "3184", CHECK_ID: "160056680148",
       BOT_LOGIN: "muspi-merol-review[bot]", REVIEW_ACTIONS_TOKEN: "read-only-test", REQUIRE_GREEN_CI: String(strict),
       MERGE_CI_REQUIRED_CHECKS: "[]", MERGE_GATE_FILE: policy ? ".github/scripts/ui-merge-gate.sh" : "",
-      TEST_HEAD: head, TEST_CASE: scenario, GH_TOKEN: "",
+      TEST_HEAD: head, TEST_CASE: scenario, GH_TOKEN: "", HEAD_SHA: scenario.startsWith("autofix") ? originalHead : head,
+      CODEX_HOME: dir, SUPERSEDED: "false", SUCCESSOR_UNCERTAIN: "false",
     };
+    if (scenario.startsWith("autofix")) {
+      writeFileSync(join(dir, "check-runs.jsonl"), "");
+      writeFileSync(join(dir, "review.json"), JSON.stringify({ conclusion: "success", merge: { method: "squash", subject: "fix race", body: "" }, commits: [
+        { sha: originalHead, conclusion: "failure" }, { sha: head, conclusion: "success" },
+      ] }));
+      const steps = Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")).runs.steps;
+      const publisher = steps.find((step) => step.name === "Publish other commit verdicts");
+      const opener = steps.find((step) => step.id === "check");
+      // GitHub Actions receives the exact URL as this trusted opener's step output.
+      expect(opener.run).toContain('echo "details-url=$DETAILS_URL" >> "$GITHUB_OUTPUT"');
+      expect(publisher.env.DETAILS_URL).toBe("${{ inputs.require-green-ci == 'true' && steps.check.outputs.details-url || env.DETAILS_URL }}");
+      const details = strict && scenario !== "autofix-run-only"
+        ? "https://github.com/promplate/platform/actions/runs/51773582102/job/160056555322?pr=3184&attempt=" + (scenario === "autofix-old-attempt" ? 2 : 1)
+        : "";
+      const published = Bun.spawnSync(["bash", join(root, "scripts/publish-commits.sh")], { env: { ...env, DETAILS_URL: details }, timeout: 15000 });
+      expect(published.exitCode).toBe(0);
+      const payload = JSON.parse(readFileSync(join(dir, "autofix-check"), "utf8"));
+      expect(payload.head_sha).toBe(head);
+      expect(payload.details_url).toBe(details || "https://github.com/promplate/platform/actions/runs/51773582102");
+    }
     const result = Bun.spawnSync(["bash", join(root, "scripts/merge-review.sh")], { env, timeout: 15000 });
     const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
     return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
@@ -116,4 +143,35 @@ test("existing consumers without opt-in retain prior behavior", () => {
     expect(result.merges).toHaveLength(1);
     expect(result.inventories).toHaveLength(0);
   }
+});
+
+test("private repository PR metadata uses existing App authorization, not the inventory-only token", () => {
+  const result = run("private-repo", true, true);
+  expect(result.code).toBe(0);
+  expect(result.merges).toHaveLength(1);
+  expect(result.inventories).toHaveLength(1);
+});
+test("current invocation's actual published autofixed head check is recognized, not the original check ID", () => {
+  const result = run("autofix", true, true);
+  expect(result.code).toBe(0);
+  expect(result.merges).toHaveLength(1);
+});
+test("run-only or historical attempt autofix checks cannot authorize merge", () => {
+  for (const scenario of ["autofix-run-only", "autofix-old-attempt"]) {
+    expect(run(scenario, true, true).merges).toHaveLength(0);
+  }
+  // Default-off consumers continue to publish intermediate checks with the old run-only URL.
+  expect(run("autofix", false, true).merges).toHaveLength(1);
+});
+test("reusable workflow forwards the default-off CI inputs", () => {
+  const action = Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8"));
+  const workflow = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/review.yml"), "utf8"));
+  expect(action.inputs["require-green-ci"].default).toBe("false");
+  expect(action.inputs["merge-ci-required-checks"].default).toBe("[]");
+  const inputs = workflow.on.workflow_call.inputs;
+  expect(inputs["require-green-ci"]).toMatchObject({ type: "boolean", default: false });
+  expect(inputs["merge-ci-required-checks"]).toMatchObject({ type: "string", default: "[]" });
+  const call = Object.values(workflow.jobs).flatMap((job) => job.steps || []).find((step) => step.with?.["merge-gate-file"]);
+  expect(call.with["require-green-ci"]).toBe("${{ inputs.require-green-ci }}");
+  expect(call.with["merge-ci-required-checks"]).toBe("${{ inputs.merge-ci-required-checks }}");
 });
