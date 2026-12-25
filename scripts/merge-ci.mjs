@@ -27,27 +27,81 @@ export function evaluateCI({ head, review, ownJob, required = [], repository, se
     typeof review.detailsURL === "string" && review.detailsURL.startsWith(server + "/" + repository + "/actions/runs/"), "Invalid reviewed CI identity");
   require(Array.isArray(required) && required.every((r) => positive(r.app_id) && typeof r.name === "string" && r.name &&
     (r.workflow === undefined || /^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(r.workflow)) &&
-    (r.event === undefined || (r.workflow && ["pull_request", "push"].includes(r.event)))), "Invalid configured required checks");
+    (r.event === undefined || (r.workflow && ["pull_request", "push"].includes(r.event))) &&
+    (r.workflow_id === undefined || (r.workflow && positive(r.workflow_id)))), "Invalid configured required checks");
   const checks = pageRows(api("commits/" + head + "/check-runs?filter=latest&per_page=100", true), "check_runs");
-  // GitHub searches only the latest 1,000 suites. A suite can have no runs.
-  const suites = api("commits/" + head + "/check-suites?per_page=1");
-  require(positive(suites.total_count) && suites.total_count < 1000, "Unknown or capped check suite inventory");
+  // Rerequesting a run resets its suite to queued but does not update the
+  // existing check run. Inspect complete suite state, not just its count.
+  const suites = pageRows(api("commits/" + head + "/check-suites?per_page=100", true), "check_suites");
+  require(suites.length > 0, "Unknown check suite inventory");
   const statusPages = api("commits/" + head + "/status?per_page=100", true);
   const statuses = pageRows(statusPages, "statuses");
   // The combined endpoint reports pending even when there are zero contexts.
   require(statusPages.every((p) => p.sha === head), "Status inventory belongs to another commit");
   require(new Set(statuses.map((s) => s.context)).size === statuses.length, "Ambiguous latest status context");
-  require(checks.every((c) => c.head_sha === head && positive(c.app?.id) && typeof c.name === "string" &&
+  require(checks.every((c) => c.head_sha === head && positive(c.app?.id) && typeof c.app.slug === "string" && positive(c.check_suite?.id) && typeof c.name === "string" &&
     (completed(c) || waiting.has(c.status)) && (completed(c) ? typeof c.conclusion === "string" : c.conclusion === null)), "Malformed or wrong-head check");
   const reviewed = checks.filter((c) => c.name === "code-review" && c.app.id === review.appId &&
     c.app.slug === review.slug && c.details_url === review.detailsURL);
   if (reviewed.length !== 1 || !completed(reviewed[0]) || reviewed[0].conclusion !== "success") return { state: "blocked", reason: "Missing exact published review check" };
   const failures = [], pending = [];
+  const suiteById = new Map(suites.map((s) => [s.id, s]));
+  const checksBySuite = new Map();
+  for (const c of checks) {
+    const suite = suiteById.get(c.check_suite.id);
+    require(suite?.app?.id === c.app.id && suite.app.slug === c.app.slug, "Check belongs to an unknown or different suite");
+    if (!checksBySuite.has(suite.id)) checksBySuite.set(suite.id, []);
+    checksBySuite.get(suite.id).push(c);
+  }
+  for (const suite of suites) require(suite.head_sha === head && positive(suite.app?.id) &&
+    typeof suite.app.slug === "string" && Number.isSafeInteger(suite.latest_check_runs_count) &&
+    suite.latest_check_runs_count === (checksBySuite.get(suite.id)?.length || 0) &&
+    (completed(suite) || waiting.has(suite.status)) &&
+    (completed(suite) ? typeof suite.conclusion === "string" : suite.conclusion === null), "Incomplete or malformed check suite");
+
+  const ownCheck = ownJob && checks.find((c) => c.id === ownJob.id && c.app.id === 15368 &&
+    c.app.slug === "github-actions" && c.details_url === ownJob.detailsURL && c.status === "in_progress");
+  const ownSuite = ownCheck && suiteById.get(ownCheck.check_suite.id);
+  const ownMatch = ownCheck && /^([1-9]\d*)\/job\/([1-9]\d*)$/.exec(ownCheck.details_url.slice((server + "/" + repository + "/actions/runs/").length));
+  function ownOnly(run, jobs) {
+    if (!ownMatch || !ownCheck || ownSuite.status !== "in_progress" ||
+      !positive(ownJob.runAttempt) || ownMatch[2] !== String(ownCheck.id) ||
+      !ownCheck.details_url.startsWith(server + "/" + repository + "/actions/runs/") ||
+      String(run.id) !== ownMatch[1] || run.run_attempt !== ownJob.runAttempt ||
+      run.check_suite_id !== ownSuite.id || run.head_sha !== head ||
+      run.repository?.full_name !== repository || run.head_repository?.full_name !== repository ||
+      run.status !== "in_progress" || run.conclusion !== null) return false;
+    const observed = checksBySuite.get(ownSuite.id);
+    // The exact GH Actions suite and latest jobs must describe the same
+    // inventory. A pending/missing/failed sibling defeats this exception.
+    require(jobs.length === observed.length && jobs.every((job) =>
+      job.head_sha === head && job.run_id === run.id &&
+      positive(job.run_attempt) && job.run_attempt <= run.run_attempt &&
+      observed.some((c) => c.id === job.id && c.name === job.name &&
+        c.status === job.status && c.conclusion === job.conclusion)), "Uncertain current review workflow jobs");
+    return jobs.some((job) => job.id === ownCheck.id && job.run_attempt === run.run_attempt &&
+      job.status === "in_progress" && job.conclusion === null) &&
+      jobs.filter((job) => job.id !== ownCheck.id).every((job) => completed(job) && allowed.has(job.conclusion));
+  }
+  let ownProven = false;
+  if (ownMatch && ownSuite.status === "in_progress" && positive(ownJob.runAttempt)) {
+    const run = api("actions/runs/" + ownMatch[1]);
+    const jobs = pageRows(api("actions/runs/" + ownMatch[1] + "/jobs?filter=latest&per_page=100", true), "jobs");
+    ownProven = ownOnly(run, jobs);
+  }
+  for (const suite of suites) {
+    // Installed Apps can have a default queued suite with zero check runs.
+    // This isn't evidence of rerunning an existing check. Required workflow
+    // policy still blocks an expected check that has not appeared.
+    if (suite.status === "queued" && suite.latest_check_runs_count === 0) continue;
+    if (suite.status === "in_progress" && ownProven && suite.id === ownSuite.id) continue;
+    if (!completed(suite)) pending.push("check suite " + suite.app.slug);
+    else if (!allowed.has(suite.conclusion)) failures.push("check suite " + suite.app.slug + " (" + suite.conclusion + ")");
+  }
   for (const c of checks) {
     // Only this exact runner job is necessarily still in progress while it
     // executes merge-review.sh. Do not ignore another agent or an old attempt.
-    if (ownJob && c.id === ownJob.id && c.app.id === 15368 && c.app.slug === "github-actions" &&
-      c.details_url === ownJob.detailsURL && c.status === "in_progress") continue;
+    if (ownProven && c.id === ownCheck.id) continue;
     if (!completed(c)) pending.push(c.name);
     else if (!allowed.has(c.conclusion)) failures.push(c.name + " (" + c.conclusion + ")");
   }
@@ -68,17 +122,19 @@ export function evaluateCI({ head, review, ownJob, required = [], repository, se
         run.head_sha === head, "Uncertain required workflow association");
       if (run.path !== r.workflow || run.event !== (r.event || "pull_request")) return false;
       const workflow = api("actions/workflows/" + r.workflow.split("/").at(-1));
-      require(positive(workflow.id) && workflow.id === run.workflow_id && workflow.path === r.workflow, "Uncertain required workflow identity");
+      require(positive(workflow.id) && workflow.id === run.workflow_id && workflow.path === r.workflow &&
+        (r.workflow_id === undefined || r.workflow_id === workflow.id), "Uncertain required workflow identity");
       if (pull && run.event === "pull_request") require(run.pull_requests?.some((entry) =>
         entry.id === pull.id && entry.number === pull.number && entry.head?.sha === head &&
         entry.head.ref === pull.head.ref && entry.head.repo?.id === pull.head.repo.id &&
         entry.base?.sha === pull.base.sha && entry.base.ref === pull.base.ref &&
         entry.base.repo?.id === pull.base.repo.id), "Uncertain required workflow PR association");
-      if (run.status !== "completed") pending.push(r.workflow);
-      else if (run.conclusion !== "success") failures.push(r.workflow + " (" + run.conclusion + ")");
       const jobs = pageRows(api("actions/runs/" + run.id + "/jobs?filter=latest&per_page=100", true), "jobs");
       require(jobs.some((j) => j.id === c.id && j.head_sha === head && j.run_id === run.id && j.name === c.name &&
         j.status === c.status && j.conclusion === c.conclusion), "Uncertain required workflow job");
+      if (run.status !== "completed") {
+        if (!ownProven || !ownOnly(run, jobs)) pending.push(r.workflow);
+      } else if (run.conclusion !== "success") failures.push(r.workflow + " (" + run.conclusion + ")");
       return true;
     });
     if (matching.length > 1) failures.push("Ambiguous required check " + r.name);
@@ -130,7 +186,7 @@ function main() {
     check.details_url === reviewURL && positive(check.app.id), "Uncertain current review check identity");
   const result = evaluateCI({
     head, repository, server, pull, review: { appId: check.app.id, slug, detailsURL: reviewURL },
-    ownJob: { id: Number(env.JOB_CHECK_RUN_ID), detailsURL },
+    ownJob: { id: Number(env.JOB_CHECK_RUN_ID), detailsURL, runAttempt: Number(env.GITHUB_RUN_ATTEMPT) },
     required: JSON.parse(env.MERGE_CI_REQUIRED_CHECKS || "[]"),
   }, api);
   if (result.state === "ready") {

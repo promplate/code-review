@@ -14,10 +14,11 @@ appendFileSync(dir+"/calls",JSON.stringify(args)+"\\n");
 const h=env.TEST_HEAD, base="b".repeat(40), repository={id:12,full_name:"promplate/platform"};
 const pull={id:100,number:3184,state:"open",draft:false,head:{sha:h,ref:"fix",repo:repository},base:{sha:base,ref:"main",repo:repository}};
 const root="https://github.com/promplate/platform/actions/runs/", own=root+"51773582102/job/160056555322";
-const review={id:160056680148,name:"code-review",head_sha:env.TEST_CASE?.startsWith("autofix")?env.HEAD_SHA:h,app:{id:5504457,slug:"muspi-merol-review"},status:"completed",conclusion:"success",details_url:own+"?pr=3184&attempt=1"};
-const ownJob={id:160056555322,name:"agent / agent",head_sha:h,app:{id:15368,slug:"github-actions"},status:"in_progress",conclusion:null,details_url:own};
+const review={id:160056680148,name:"code-review",head_sha:env.TEST_CASE?.startsWith("autofix")?env.HEAD_SHA:h,app:{id:5504457,slug:"muspi-merol-review"},status:"completed",conclusion:"success",details_url:own+"?pr=3184&attempt=1",check_suite:{id:139928224134}};
+const ownJob={id:160056555322,name:"agent / agent",head_sha:h,app:{id:15368,slug:"github-actions"},status:"in_progress",conclusion:null,details_url:own,check_suite:{id:139928635968}};
+const sibling={...ownJob,id:160056518598,name:"agent / authorize / Check write access",status:"completed",conclusion:"success",details_url:root+"51773582102/job/160056518598"};
 const pending=env.TEST_CASE==="pending" || (env.TEST_CASE==="retry"&&attempted);
-const ci={...ownJob,id:160059128197,name:"check",details_url:root+"51773582115/job/160059128197",status:pending?"in_progress":"completed",conclusion:pending?null:"success"};
+const ci={...ownJob,id:160059128197,name:"check",check_suite:{id:139928636023},details_url:root+"51773582115/job/160059128197",status:pending?"in_progress":"completed",conclusion:pending?null:"success"};
 let value;
 if(args[0]==="api"){
  if(args.includes("--slurp"))process.exit(1);
@@ -33,11 +34,24 @@ if(args[0]==="api"){
  else{
   if(env.GH_TOKEN!=="read-only-test")process.exit(90);
   if(path==="check-runs/160056680148")value=review;
-  else if(path?.startsWith("commits/"+h+"/check-suites?"))value={total_count:3};
-  else if(path?.startsWith("commits/"+h+"/check-runs?")){
-   const exactReview=env.TEST_CASE?.startsWith("autofix")?{...JSON.parse(readFileSync(dir+"/autofix-check","utf8")),id:160056680149,app:review.app}:review;
-   value={total_count:3,check_runs:[exactReview,ownJob,ci]};
+  else if(path?.startsWith("commits/"+h+"/check-suites?")||path?.startsWith("commits/"+h+"/check-runs?")){
+   const autofix=env.TEST_CASE?.startsWith("autofix");
+   const exactReview=autofix?{...JSON.parse(readFileSync(dir+"/autofix-check","utf8")),id:160056680149,app:review.app,check_suite:review.check_suite}:review;
+   const checks=autofix?[exactReview,ci]:[exactReview,ownJob,sibling,ci];
+   if(path.includes("/check-runs?"))value={total_count:checks.length,check_runs:checks};
+   else{
+    const suites=[
+      {id:review.check_suite.id,head_sha:h,app:review.app,latest_check_runs_count:1,status:"completed",conclusion:"success"},
+      {id:ci.check_suite.id,head_sha:h,app:ci.app,latest_check_runs_count:1,status:env.TEST_CASE==="suite-rerequest"?"queued":ci.status,conclusion:env.TEST_CASE==="suite-rerequest"?null:ci.conclusion},
+      {id:139928218327,head_sha:h,app:{id:8329,slug:"vercel"},latest_check_runs_count:0,status:"queued",conclusion:null}
+    ];
+    if(!autofix)suites.push({id:ownJob.check_suite.id,head_sha:h,app:ownJob.app,latest_check_runs_count:2,status:"in_progress",conclusion:null});
+    value={total_count:suites.length,check_suites:suites};
+   }
   }
+  else if(path==="actions/runs/51773582102")value={id:51773582102,run_attempt:1,check_suite_id:ownJob.check_suite.id,head_sha:h,repository,head_repository:repository,status:"in_progress",conclusion:null,event:"pull_request",path:".github/workflows/agent.yml",workflow_id:447,pull_requests:[pull]};
+  else if(path==="actions/workflows/agent.yml")value={id:447,path:".github/workflows/agent.yml"};
+  else if(path==="actions/runs/51773582102/jobs?filter=latest&per_page=100")value={total_count:2,jobs:[ownJob,sibling].map(c=>({...c,run_id:51773582102,run_attempt:1}))};
   else if(path?.startsWith("commits/"+h+"/status?")){
    if(env.TEST_CASE==="unknown")process.exit(1);
    value={sha:h,total_count:0,statuses:[],state:"pending"};
@@ -70,7 +84,7 @@ function run(scenario: string, strict = true, policy = true) {
       GITHUB_REPOSITORY: "promplate/platform", GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "51773582102",
       GITHUB_RUN_ATTEMPT: "1", JOB_CHECK_RUN_ID: "160056555322", PR_NUMBER: "3184", CHECK_ID: "160056680148",
       BOT_LOGIN: "muspi-merol-review[bot]", REVIEW_ACTIONS_TOKEN: "read-only-test", REQUIRE_GREEN_CI: String(strict),
-      MERGE_CI_REQUIRED_CHECKS: "[]", MERGE_GATE_FILE: policy ? ".github/scripts/ui-merge-gate.sh" : "",
+      MERGE_CI_REQUIRED_CHECKS: scenario === "same-workflow" ? JSON.stringify([{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }]) : "[]", MERGE_GATE_FILE: policy ? ".github/scripts/ui-merge-gate.sh" : "",
       TEST_HEAD: head, TEST_CASE: scenario, GH_TOKEN: "", HEAD_SHA: scenario.startsWith("autofix") ? originalHead : head,
       CODEX_HOME: dir, SUPERSEDED: "false", SUCCESSOR_UNCERTAIN: "false",
     };
@@ -174,4 +188,16 @@ test("reusable workflow forwards the default-off CI inputs", () => {
   const call = Object.values(workflow.jobs).flatMap((job) => job.steps || []).find((step) => step.with?.["merge-gate-file"]);
   expect(call.with["require-green-ci"]).toBe("${{ inputs.require-green-ci }}");
   expect(call.with["merge-ci-required-checks"]).toBe("${{ inputs.merge-ci-required-checks }}");
+});
+
+test("actual merge wrapper defers a queued rerequest with successful old check", () => {
+  const result = run("suite-rerequest", true, true);
+  expect(result.code).toBe(0);
+  expect(result.merges).toHaveLength(0);
+  expect(result.stderr).toContain("check suite github-actions");
+});
+test("actual merge wrapper accepts successful sibling when exact own job is the sole active job", () => {
+  const result = run("same-workflow", true, true);
+  expect(result.code).toBe(0);
+  expect(result.merges).toHaveLength(1);
 });
