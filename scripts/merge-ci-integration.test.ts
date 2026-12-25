@@ -69,7 +69,7 @@ if(args[0]==="api"){
   }
   else if(path==="actions/runs/51773582102")value={id:51773582102,run_attempt:1,check_suite_id:ownJob.check_suite.id,head_sha:h,repository,head_repository:repository,status:"in_progress",conclusion:null,event:"pull_request",path:".github/workflows/agent.yml",workflow_id:447,pull_requests:[pull]};
   else if(path==="actions/workflows/agent.yml")value={id:447,path:".github/workflows/agent.yml"};
-  else if(path==="actions/runs/51773582102/jobs?filter=latest&per_page=100")value={total_count:2,jobs:[ownJob,sibling].map(c=>({...c,run_id:51773582102,run_attempt:1}))};
+  else if(path==="actions/runs/51773582102/jobs?filter=all&per_page=100")value={total_count:2,jobs:[ownJob,sibling].map(c=>({...c,run_id:51773582102,run_attempt:1}))};
   else if(path?.startsWith("commits/"+h+"/status?")){
    if(env.TEST_CASE==="unknown")process.exit(1);
    value={sha:h,total_count:0,statuses:[],state:"pending"};
@@ -263,4 +263,16 @@ test("trusted repository policy receives the same frozen identity and rejects in
   // callers without the opt-in receive the empty contract instead.
   expect(run("policy-env-normal", true, true).merges).toHaveLength(1);
   expect(run("policy-env-off", false, true).merges).toHaveLength(1);
+});
+
+test("generic-only opt-in cannot retarget between a rejected merge and retry", () => {
+  const result = run("retarget-after-retry", true, false);
+  expect(result.code).toBe(0);
+  expect(result.merges).toHaveLength(1);
+  expect(result.inventories).toHaveLength(1);
+  expect(run("green", true, false).merges).toHaveLength(1);
+  for (const scenario of ["generic-aba", "generic-final-aba", "final-identity-unavailable"]) {
+    expect(run(scenario, true, false).merges).toHaveLength(0);
+  }
+  expect(run("retarget-after-retry", false, false).merges).toHaveLength(2);
 });

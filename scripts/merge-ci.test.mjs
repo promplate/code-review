@@ -19,8 +19,10 @@ const actual = [
   check(160056518598, "agent / authorize / Check write access", "completed", "success", 51773582102),
   { ...check(160056680148, "code-review"), app: { id: review.appId, slug: review.slug }, details_url: review.detailsURL, check_suite: { id: 139928224134 } },
   check(pendingJob, "check", "in_progress", null),
+  check(160059130087, "dispatch", "completed", "skipped"),
   check(160059130127, "capture", "completed", "skipped"),
   check(160059130546, "publish", "completed", "skipped"),
+  check(160059131366, "Verified UI evidence ${{ needs.publish.outputs.head }} ${{ needs.publish.outputs.evidence }}", "completed", "skipped"),
   check(160059131539, "optimize", "completed", "skipped"),
   check(160059197345, "live-fixture", "completed", "skipped"),
   check(160056046687, "format", "completed", "success", 51773435632),
@@ -36,7 +38,7 @@ function suiteInventory(checks) {
   suites.push({ id: 139928218327, head_sha: head, app: { id: 8329, slug: "vercel" }, latest_check_runs_count: 0, status: "queued", conclusion: null });
   return suites;
 }
-function fixture({ checks = structuredClone(actual), statuses = [], required = [], own = ownJob, mutate, run, jobs, suiteMutate, ownRun, ownJobs } = {}) {
+function fixture({ checks = structuredClone(actual), statuses = [], required = [], own = ownJob, mutate, run, jobs, suiteMutate, ownRun, ownJobs, ownAllJobs } = {}) {
   const calls = [];
   const config = { head, repository, server, review, ownJob: own, required };
   const suites = suiteMutate ? suiteMutate(suiteInventory(checks)) : suiteInventory(checks);
@@ -52,7 +54,7 @@ function fixture({ checks = structuredClone(actual), statuses = [], required = [
       : { total_count: suites.length };
     else if (path.includes("/status?")) data = [{ total_count: statuses.length, sha: head, state: statuses.length ? "success" : "pending", statuses }];
     else if (path === "actions/runs/51773582115") data = run ?? {
-      id: 51773582115, path: ".github/workflows/before-and-after.yml", head_sha: head,
+      id: 51773582115, path: ".github/workflows/before-and-after.yml", head_sha: head, check_suite_id: suiteIds[51773582115],
       repository: { full_name: repository }, head_repository: { full_name: repository },
       status: "completed", conclusion: "success", run_attempt: 2, event: "pull_request", workflow_id: 448,
     };
@@ -62,13 +64,13 @@ function fixture({ checks = structuredClone(actual), statuses = [], required = [
       status: currentSuite?.status, conclusion: currentSuite?.conclusion, run_attempt: 1, event: "pull_request", workflow_id: 447,
     };
     else if (path === "actions/workflows/agent.yml") data = { id: 447, path: ".github/workflows/agent.yml" };
-    else if (path === "actions/runs/51773582102/jobs?filter=latest&per_page=100") {
-      const rows = ownJobs ?? jobRows(51773582102);
+    else if (path === "actions/runs/51773582102/jobs?filter=latest&per_page=100" || path === "actions/runs/51773582102/jobs?filter=all&per_page=100") {
+      const rows = (path.includes("filter=all") ? ownAllJobs : undefined) ?? ownJobs ?? jobRows(51773582102);
       data = [{ total_count: rows.length, jobs: rows }];
     }
     else if (path === "actions/workflows/before-and-after.yml") data = { id: 448, path: ".github/workflows/before-and-after.yml" };
-    else if (path === "actions/runs/51773582115/jobs?filter=latest&per_page=100") {
-      const rows = jobs ?? checks.filter((c) => c.id === pendingJob).map((c) => ({ ...c, run_id: 51773582115 }));
+    else if (path === "actions/runs/51773582115/jobs?filter=all&per_page=100") {
+      const rows = jobs ?? jobRows(51773582115);
       data = [{ total_count: rows.length, jobs: rows }];
     } else throw Error("Unexpected test endpoint");
     return mutate ? mutate(path, data) : data;
@@ -88,6 +90,62 @@ describe("exact-head inventory", () => {
     expect(fixture({ checks: green() }).result().state).toBe("ready");
     expect(fixture({ checks: green(), required: [{ name: "missing", app_id: 8329 }] }).result().state).toBe("pending");
   });
+  test("queued GitHub Actions suite with no jobs is still pending", () => {
+    const queued = (suites) => [...suites, { id: 139928888888, head_sha: head, app, latest_check_runs_count: 0, status: "queued", conclusion: null }];
+    expect(fixture({ checks: green(), suiteMutate: queued }).result().state).toBe("pending");
+    expect(fixture({ checks: green() }).result().state).toBe("ready");
+    const ambiguous = (suites) => [...suites, { id: 139928888888, head_sha: head, app: { id: 15368, slug: "unrecognized" }, latest_check_runs_count: 0, status: "queued", conclusion: null }];
+    expect(fixture({ checks: green(), suiteMutate: ambiguous }).result().state).toBe("pending");
+  });
+  test("selective rerun includes retained previous-attempt sibling from complete all-jobs inventory", () => {
+    const checks = green();
+    const selected = checks.filter((c) => c.check_suite.id === suiteIds[51773582102]).map((c) => ({
+      ...c, run_id: 51773582102, run_attempt: c.id === ownJob.id ? 2 : 1,
+    }));
+    const active = selected.find((c) => c.id === ownJob.id);
+    const stale = { ...active, id: 160050000001, run_attempt: 1, status: "completed", conclusion: "failure" };
+    const run = {
+      id: 51773582102, path: ".github/workflows/agent.yml", head_sha: head, check_suite_id: suiteIds[51773582102],
+      repository: { full_name: repository }, head_repository: { full_name: repository }, status: "in_progress",
+      conclusion: null, run_attempt: 2, event: "pull_request", workflow_id: 447,
+    };
+    const own = { ...ownJob, runAttempt: 2 };
+    const required = [{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }];
+    // GitHub latest lists only the second execution; all also retains the
+    // prior successful prerequisite and old failed superseded review.
+    expect(fixture({ checks, own, ownRun: run, ownJobs: [active], ownAllJobs: [stale, ...selected], required }).result().state).toBe("ready");
+    const retained = selected.find((c) => c.id !== ownJob.id);
+    const invalid = [
+      [stale, active], // missing retained job
+      [{ ...stale, status: "in_progress", conclusion: null }, ...selected], // active historical
+      [{ ...stale, conclusion: "unrecognized" }, ...selected], // unknown historical conclusion
+      [{ ...stale, name: "unrelated" }, ...selected],
+      [stale, { ...stale, id: stale.id + 1 }, ...selected], // ambiguous same name in one attempt
+      [stale, ...selected, { ...retained, id: retained.id + 1, run_attempt: 2 }], // newer unobserved job
+      [stale, ...selected, { ...retained, id: retained.id + 1, run_attempt: 3 }],
+      [{ ...stale, run_id: 123 }, ...selected],
+      [{ ...stale, head_sha: "b".repeat(40) }, ...selected],
+      [stale, stale, ...selected],
+    ];
+    for (const ownAllJobs of invalid) {
+      expect(fixture({ checks, own, ownRun: run, ownJobs: [active], ownAllJobs, required }).result).toThrow();
+    }
+
+  });
+  test("actual #3184 fourteen historical jobs reconcile to seven latest checks, including superseded cancelled check", () => {
+    const checks = green(), selected = checks.filter((c) => c.check_suite.id === suiteIds[51773582115]).map((c) => ({ ...c, run_id: 51773582115, run_attempt: 2 }));
+    const old = {
+      check: 160056519043, dispatch: 160056520619, "live-fixture": 160056520930,
+      capture: 160056521014, optimize: 160056521220, publish: 160056522218,
+      "Verified UI evidence ${{ needs.publish.outputs.head }} ${{ needs.publish.outputs.evidence }}": 160056522638,
+    };
+    const historical = selected.map((c) => ({ ...c, id: old[c.name], run_attempt: 1, conclusion: c.name === "check" ? "cancelled" : "skipped" }));
+    expect(selected.length).toBe(7);
+    expect(fixture({ checks, required, jobs: [...historical, ...selected] }).result().state).toBe("ready");
+    // Snapshot which retained a stale check ID despite a newer unobserved job cannot pass.
+    const wrongChecks = checks.map((c) => c.id === pendingJob ? { ...c, id: old.check, conclusion: "cancelled", details_url: root + "51773582115/job/" + old.check } : c);
+    expect(fixture({ checks: wrongChecks, required, jobs: [...historical, ...selected] }).result).toThrow();
+  });
   test("required successful sibling in own workflow is ready while only exact current review job is active", () => {
     const sibling = [{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }];
     expect(fixture({ checks: green(), required: sibling }).result().state).toBe("ready");
@@ -99,10 +157,10 @@ describe("exact-head inventory", () => {
       repository: { full_name: repository }, head_repository: { full_name: repository }, status: "in_progress",
       conclusion: null, run_attempt: 1, event: "pull_request", workflow_id: 447,
     };
-    for (const patch of [{ run_attempt: 2 }, { check_suite_id: 501 }, { status: "queued" }]) {
+    for (const patch of [{ run_attempt: 2 }, { status: "queued" }]) {
       expect(fixture({ checks: green(), required: sibling, ownRun: { ...run, ...patch } }).result().state).not.toBe("ready");
     }
-    for (const patch of [{ head_sha: "c".repeat(40) }, { head_repository: { full_name: "other/repo" } }]) {
+    for (const patch of [{ check_suite_id: 501 }, { head_sha: "c".repeat(40) }, { head_repository: { full_name: "other/repo" } }]) {
       expect(fixture({ checks: green(), required: sibling, ownRun: { ...run, ...patch } }).result).toThrow();
     }
     const actualOwnChecks = green().filter((c) => c.check_suite.id === suiteIds[51773582102]);
@@ -193,7 +251,7 @@ describe("exact-head inventory", () => {
     const skipped = green().map((c) => c.id === pendingJob ? { ...c, conclusion: "skipped" } : c);
     expect(fixture({ checks: skipped, required }).result().state).toBe("blocked");
     const currentRun = {
-      id: 51773582115, path: ".github/workflows/unrelated.yml", head_sha: head,
+      id: 51773582115, path: ".github/workflows/unrelated.yml", head_sha: head, check_suite_id: suiteIds[51773582115], run_attempt: 2,
       repository: { full_name: repository }, head_repository: { full_name: repository },
       status: "completed", conclusion: "success", event: "pull_request", workflow_id: 448,
     };

@@ -20,6 +20,11 @@ if [ "$require_ci" != true ] && [ "$require_ci" != false ]; then
   echo "::notice::Not merging: invalid require-green-ci setting."
   exit 0
 fi
+identity=
+if [ "$require_ci" = true ] && ! identity=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$target"); then
+  echo "::notice::Not merging: could not bind the configured gates to the current PR."
+  exit 0
+fi
 merge_command=(gh pr merge)
 if [ -n "$gate_file" ]; then
   gate_ready() {
@@ -33,12 +38,6 @@ if [ -n "$gate_file" ]; then
   if ! gate_ready; then
     [ -z "$script" ] || rm -f "$script"
     echo "::notice::Not merging: configured repository merge gate has not passed."
-    exit 0
-  fi
-  identity=
-  if [ "$require_ci" = true ] && ! identity=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$target"); then
-    rm -f "$script"
-    echo "::notice::Not merging: could not bind the configured gates to the current PR."
     exit 0
   fi
   # Backoff can outlast both the policy commit and its requirements. Revalidate
@@ -65,13 +64,15 @@ elif [ "$require_ci" = true ]; then
   merge_command=(bash -c '
     if ! live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq ".state + \" \" + .head.sha" </dev/null) ||
        [ "$live" != "open $1" ] ||
-       ! bun "$GITHUB_ACTION_PATH/scripts/merge-ci.mjs" "$1" </dev/null; then
+       ! before=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$1") || [ "$before" != "$2" ] ||
+       ! bun "$GITHUB_ACTION_PATH/scripts/merge-ci.mjs" "$1" "$2" </dev/null ||
+       ! after=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$1") || [ "$after" != "$2" ]; then
       echo "::notice::Not merging: exact-head CI has not passed."
       exit 0
     fi 2>&4
-    shift
+    shift 2
     exec gh pr merge "$@"
-  ' _ "$target")
+  ' _ "$target" "$identity")
 fi
 log=$(mktemp)
 trap 'rm -f "$log"; [ -z "$script" ] || rm -f "$script"' EXIT
