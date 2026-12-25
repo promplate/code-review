@@ -2396,7 +2396,7 @@ test("the catalog input overrides TOML keys without changing other values", () =
     expect(actual.developer_instructions).toBe((Bun.TOML.parse(config) as any).developer_instructions);
     expect(actual.mcp_servers.other).toEqual({ command: "custom" });
     expect(actual.mcp_servers.gh).toMatchObject(ghServer);
-    expect(actual.hooks.Stop[0].hooks[0].command).toBe(`bash ${root}/scripts/review-hook.sh`);
+    expect(actual.hooks.Stop[0].hooks[0].command).toBe('bash "$GITHUB_ACTION_PATH/scripts/review-hook.sh"');
   }
 });
 

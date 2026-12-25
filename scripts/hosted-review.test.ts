@@ -261,7 +261,7 @@ test.each([false, true])("Actions relay strips inherited project credentials in 
 });
 
 test("relay removes recognized content exporters without deleting unrelated hooks with Langfuse or Codex in their path", () => {
-  const f = fixture(), now = Date.now(), action = join(f.temp, "langfuse-codex-action");
+  const f = fixture(), now = Date.now(), action = join(f.temp, "langfuse codex action");
   symlinkSync(root, action, "dir");
   const retained = ["bash /tmp/langfuse-codex-checks/check.sh", "python checks.py --topic langfuse-codex", "echo /tmp/node_modules/@langfuse/codex-observability-plugin/dist/index.mjs"];
   const removed = ["bun /tmp/langfuse/node_modules/@langfuse/codex-observability-plugin/dist/index.mjs", 'node "/tmp/plugin cache/node_modules/@langfuse/codex-observability-plugin/dist/index.mjs"', "bun './node_modules/@langfuse/codex-observability-plugin/dist/index.mjs'"];
@@ -274,7 +274,14 @@ test("relay removes recognized content exporters without deleting unrelated hook
   const commands = Object.values(installed.hooks).flatMap((entries: any) => entries.flatMap((entry: any) => entry.hooks.map((hook: any) => hook.command)));
   for (const command of retained) expect(commands).toContain(command);
   for (const command of removed) expect(commands).not.toContain(command);
-  expect(commands.filter((command: string) => command === `bash ${action}/scripts/review-hook.sh`)).toHaveLength(3);
+  const reviewHooks = commands.filter((command: string) => command.includes("review-hook.sh"));
+  expect(reviewHooks).toHaveLength(3);
+  for (const command of reviewHooks) {
+    const hook = Bun.spawnSync(["bash", "-c", command], {
+      env: { ...f.env, GITHUB_ACTION_PATH: action }, stdin: Buffer.from('{"hook_event_name":"PostToolUse"}'),
+    });
+    expect(hook.exitCode, hook.stderr.toString()).toBe(0);
+  }
   expect(commands.filter((command: string) => command.includes("review-trace.mjs"))).toHaveLength(2);
 });
 
