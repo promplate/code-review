@@ -1502,11 +1502,15 @@ test("MCP calls fold input and result into one block", () => {
 });
 
 function mcpLog(item: object, hosted = false) {
+  const env = { ...fixture().env, REVIEW_HOSTED: String(hosted) };
   const result = Bun.spawnSync(["jq", "--unbuffered", "-c", "-L", scripts, "-f", join(scripts, "codex-log.jq")], {
-    stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n"), env: { ...process.env, REVIEW_HOSTED: String(hosted) },
+    stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n"), env,
   });
   expect(result.exitCode).toBe(0);
-  return JSON.parse(result.stdout.toString()) as string;
+  const mux = Bun.spawnSync([process.execPath, "--no-install", `--config=${join(scripts, "review-bun.toml")}`, join(scripts, "log-mux.mjs")], { env, stdin: result.stdout });
+  expect(mux.stderr.toString()).toBe("");
+  expect(mux.exitCode).toBe(0);
+  return mux.stdout.toString().slice(0, -1);
 }
 
 test("GraphQL MCP calls highlight their query and jq filter before the YAML result", () => {
@@ -1572,20 +1576,31 @@ fragment info on Issue {
 ::endgroup::\n`);
 });
 
-test("standalone GraphQL highlighting preserves layout and recognizes schema definitions", () => {
+test("standalone GraphQL highlighting preserves layout and recognizes schema definitions", async () => {
+  const { highlightGraphQL } = await import("./graphql-log.mjs");
   const schema = "interface node { id: ID! }\ntype User implements node { id: ID!, tags: [String!]! }\nenum State { OPEN CLOSED }\n";
-  const result = Bun.spawnSync(["jq", "-Rsj", "-L", scripts, 'include "highlight"; highlight("graphql")'], { stdin: Buffer.from(schema) });
-  expect(result.exitCode).toBe(0);
-  const rendered = result.stdout.toString();
+  const { code: rendered } = highlightGraphQL(schema);
   expect(Bun.stripANSI(rendered)).toBe(schema);
   for (const keyword of ["interface", "type", "implements", "enum"]) expect(rendered).toContain(`\u001b[35m${keyword}\u001b[0m`);
   expect(rendered).toContain("\u001b[1;33mnode\u001b[0m");
   expect(rendered).toContain("\u001b[93mOPEN\u001b[0m");
 });
 
+test("GraphQL formatting keeps defaults, comments and operation names without expanding pathological input", async () => {
+  const { highlightGraphQL } = await import("./graphql-log.mjs");
+  const { parse } = await import("./vendor/graphql.mjs");
+  const query = `query read($v: Input = {a: [1 true null], b: -1.2e3}) { x: field(arg:$v) { ... # note\n fields } } fragment fields on User { name }`;
+  const { title, code } = highlightGraphQL(query);
+  expect(title).toBe("read");
+  expect(code).toContain("\u001b[90m# note\u001b[0m");
+  expect(parse(Bun.stripANSI(code), { noLocation: true })).toEqual(parse(query, { noLocation: true }));
+  expect(highlightGraphQL(Bun.stripANSI(code)).code).toBe(code);
+  for (const source of ["{a".repeat(65) + "}".repeat(65), `{f(v:${"[".repeat(10000)}0${"]".repeat(10000)})}`]) expect(highlightGraphQL(source).code).toBe(source);
+});
+
 test("large GraphQL queries stay complete without disabling multiline jq or YAML highlighting", () => {
-  const query = "query Read { viewer { login } } # ";
-  const limit = query.padEnd(4096, "x"), over = limit.slice(0, -1) + "字";
+  const query = `query Read { ${Array.from({ length: 800 }, (_, i) => `item${i}: node(id: "${i}") { id }`).join(" ")} } # `;
+  const limit = query.padEnd(32768, "x"), over = limit.slice(0, -1) + "字";
   const jq = Array(70).fill(".value").join("\n| "), text = "- number: 1\n".repeat(70).trimEnd();
   const log = (query: string) => mcpLog({ type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query, jq }, result: { content: [{ type: "text", text }] } });
   expect(log(limit)).toContain("\u001b[35mquery\u001b[0m");

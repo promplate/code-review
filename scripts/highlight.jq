@@ -92,72 +92,6 @@ def shell:
 # Long command titles stay plain: highlighting a huge inline script costs more than the title is worth.
 def shell_title: if utf8bytelength <= 16384 then gsub("\r"; "") | trim_lines | shell else . end;
 
-# GraphQL 的名字不靠大小写区分。保留词间空白，普通高亮不改排版，只有日志展开查询时才重新缩进。
-def graphql_tokens:
-  "[_A-Za-z][_A-Za-z0-9]*" as $name
-  | match("(?<gap>\\s*)(?:(?<comment>#[^\\n]*)"
-    + "|(?<str>\"\"\"(?:\\\\\"\"\"|(?!\"\"\")[\\s\\S])*+\"\"\"|\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\")"
-    + "|(?<var>\\$\($name))|(?<directive>@\($name))|(?<key>\($name))(?=(?:\\s|#[^\\n]*\\n)*:)|(?<name>\($name))"
-    + "|(?<number>-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)"
-    + "|(?<operator>\\.\\.\\.|[!=&|])|(?<punct>[(){}\\[\\],:])|(?<other>\\S)|(?<tail>\\z))"; "g")
-  | select(.length > 0) | .captures[0].string as $gap | .captures[1:][] | select(.string != null) | {gap: $gap, text: .string, kind: .name};
-
-def graphql_document($layout):
-  # 可执行文档中，括号内的花括号只能是输入对象，不能是字段选择集。
-  def role($token):
-    $token.text as $t
-    | if $token.kind == "key" then if .args then "argument" elif .schema then "field" else "alias" end
-      elif $token.kind != "name" then $token.kind
-      elif .wantType then "type"
-      elif .args then if ($t | IN("true", "false", "null")) then "literal" else "enum" end
-      elif .prev == "..." then if $t == "on" then "keyword" else "fragment" end
-      elif .depth > 0 then
-        if .schema == "enum" then "enum" elif $t | startswith("__") then "meta" else "field" end
-      elif .prevRole == "operation" then "operationName"
-      elif .prev == "fragment" then "fragment"
-      elif $t | IN("query", "mutation", "subscription") then "operation"
-      elif $t | IN("schema", "scalar", "type", "interface", "union", "enum", "input", "directive") then "schema"
-      elif $t | IN("fragment", "on", "extend", "implements", "repeatable") then "keyword"
-      else "type" end;
-  def spacing($t; $role; $gap):
-    if ($layout | not) or .schema != null or $role == "schema" then $gap
-    elif .parts == [] or $role == "tail" then ""
-    elif $role == "comment" and (.afterComment | not) and ($gap | contains("\n") | not) then " "
-    elif .depth == 0 and .prev == "}" and ($role == "operation" or $role == "keyword" or $t == "{") then "\n\n"
-    elif .afterComment or $role == "comment" or (.args == false and
-        ($t == "}" or $t == "..." or $role == "alias" or (($role == "field" or $role == "meta") and .prev != ":")))
-      then "\n" + ("  " * .depth)
-    # 收紧列表空白不能让 Actions 在去掉 ANSI 后读到新的 [group] 或 [endgroup]。
-    elif .prev == "[" and ($t | IN("group", "endgroup")) then " "
-    elif ($t | IN("(", ")", "]", "}", ",", ":", "!")) or (.prev | IN("(", "[", "{")) or (.prev == "..." and $role == "fragment") then ""
-    else " " end;
-  {operation: "35", keyword: "35", schema: "35", operationName: "1;36", field: "36", meta: "1;94", alias: "1;34", argument: "94",
-   fragment: "1;32", type: "1;33", var: "95", directive: "1;95", enum: "93", literal: "1;35", number: "33", str: "32", comment: "90", operator: "1", punct: "90"} as $tones
-  # 密集的批量查询会让 jq 的全局匹配耗时远超普通查询；超限时仍完整显示原文。
-  | if utf8bytelength > 4096 then {code: .} else
-      trim_lines as $source
-      | (label $invalid | reduce ($source | graphql_tokens) as $token ({parts: [], depth: 0, args: false};
-          $token.text as $t | role($token) as $role
-          | if $t == "}" and (.args | not) then .depth -= 1 else . end
-          | if .depth < 0 or .depth > 64 or $role == "other" then break $invalid else . end
-          | .parts += [spacing($t; $role; $token.gap) + paint($tones[$role]; $t)]
-          | .afterComment = ($role == "comment")
-          | if .afterComment then . else
-              if $role == "operationName" then .operation //= $t
-              elif $role == "schema" then .schema = $t
-              elif $role == "keyword" and $t == "fragment" then .inFragment = true
-              elif .depth == 1 and .schema == null and (.inFragment | not) and ($role == "field" or $role == "meta") then .root //= $t
-              elif $t == "(" then .args = true
-              elif $t == ")" then .args = false
-              elif $t == "{" and (.args | not) then .depth += 1
-              elif $t == "}" and .depth == 0 and (.args | not) then .inFragment = false | .schema = null
-              else . end
-              | .wantType = (($t == ":" and (.prevRole == "var" or .schema != null)) or ($t == "on" and $role == "keyword") or ($t == "[" and .wantType))
-              | .prev = $t | .prevRole = $role
-            end)
-        | select(.depth == 0 and (.args | not)) | {title: (.operation // .root), code: (.parts | join(""))}) // {code: $source}
-    end;
-
 # YAML blocks: keys cyan, strings green, keywords magenta, numbers yellow, comments grey and markers yellow.
 def yaml:
   trim_lines | scan(
@@ -205,7 +139,6 @@ def highlight($language):
   if type != "string" then .
   elif $language == "shell" then shell
   elif ($language == "json" or $language == "jsontext") then if utf8bytelength <= 65536 then jsontext else . end
-  elif $language == "graphql" then graphql_document(false).code
   # 这两种高亮不跨行，分批匹配可避免为每个 token 遍历整段文本的前缀。
   elif ($language == "yaml" or $language == "jq") and utf8bytelength <= 32768 then
     split("\n") | [_nwise(32) | join("\n") | if $language == "yaml" then yaml else jq_filter end] | join("\n")
