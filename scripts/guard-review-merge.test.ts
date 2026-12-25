@@ -18,6 +18,7 @@ test.each([
   "gh pr --repo=promplate/platform merge 3178 --auto",
   "GH_TOKEN=synthetic gh pr merge 3178",
   "echo ready && gh pr merge 3178",
+  "{ gh pr merge 3178 --squash; }",
   "gh pr view 3178 # help\ngh pr merge 3178",
   "cat <<EOF\n$(gh pr merge 3178)\nEOF",
   "gh pr merge 3178 -- --help",
@@ -31,6 +32,9 @@ test.each([
   "gh api graphql -f 'query=mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId }}'",
   "gh api graphql -F query=@- <<'EOF'\nmutation {\n  mergePullRequest(input: {pullRequestId: \"PR_x\"}) { clientMutationId }\n}\nEOF",
   "gh api graphql --input - <<'JSON'\n{\"query\":\"mutation { enqueuePullRequest(input: {}) { clientMutationId }}\"}\nJSON",
+  "printf '%s' '{\"query\":\"mutation { mergePullRequest(input: {}) { clientMutationId }}\"}' | gh api graphql --input -",
+  "echo '{\"query\":\"mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId }}\"}' | gh api graphql --input=-",
+  "cat <<'EOF' | gh api graphql -F query=@-\nmutation { enqueuePullRequest(input: {}) { clientMutationId }}\nEOF",
   "curl https://api.github.com/graphql --data-binary @- <<'JSON'\n{\"query\":\"mutation { mergePullRequest(input: {}) { clientMutationId }}\"}\nJSON",
   "gh pr comment 3178 --body-file - <<'EOF'\nDocument the command.\nEOF\ngh pr merge 3178",
   "curl --request PUT https://api.github.com/repos/o/r/pulls/3178/merge",
@@ -45,10 +49,15 @@ test.each([
 test.each([
   "gh pr merge --help",
   "gh pr merge -h",
+  "{ gh pr view 3178; }",
   "gh pr -R promplate/platform merge --help",
   "gh pr --repo promplate/platform view 3178",
   "gh pr comment 3178 --body-file - <<'EOF'\nHere's the command:\ngh pr merge 3178\nEOF",
   "gh api graphql -F query=@- <<'EOF'\nquery { repository { name } }\nEOF",
+  "printf '%s' '{\"query\":\"query { viewer { login }}\"}' | gh api graphql --input -",
+  "gh api graphql -f 'query=query { search(query: \"mutation mergePullRequest\", type: ISSUE, first: 1) { issueCount }}'",
+  'gh api graphql -f "query=query { search(query: \\"mutation mergePullRequest\\", type: ISSUE, first: 1) { issueCount }}"',
+  "gh api graphql --input - <<'JSON'\n{\"query\":\"query { viewer { login }}\",\"variables\":{\"text\":\"mutation mergePullRequest\"}}\nJSON",
   "gh pr view 3178 # gh pr merge 3178",
   "gh pr view 3178 # gh pr merge 3178 ; gh pr merge 3178",
   "cat <<EOF\ngh pr merge 3178\nEOF",
@@ -71,6 +80,12 @@ test("MCP GraphQL mutation denied, read remains allowed", () => {
   const input = { hook_event_name: "PreToolUse", tool_name: "mcp__gh__github_graphql", tool_input: { query: "mutation { mergePullRequest(input: {}) { clientMutationId }}" } };
   expect(run(input)?.permissionDecision).toBe("deny");
   expect(run({ ...input, tool_input: { query: "query { repository { name }}" } })).toBeUndefined();
+  for (const query of [
+    'query { search(query: "mutation mergePullRequest", type: ISSUE, first: 1) { issueCount }}',
+    'query { search(query: """mutation\nenqueuePullRequest""", type: ISSUE, first: 1) { issueCount }}',
+    'query { viewer { login } } # mutation enablePullRequestAutoMerge',
+    'mutation { addComment(input: {body: "mergePullRequest"}) { clientMutationId }}',
+  ]) expect(run({ ...input, tool_input: { query } })).toBeUndefined();
 });
 test("other hooks and edits are not affected", () => {
   expect(run({ ...bash("gh pr merge 3178"), hook_event_name: "PostToolUse" })).toBeUndefined();

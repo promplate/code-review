@@ -4,11 +4,32 @@ const deny = "Return a merge proposal in the structured verdict instead. Only th
 const mergeMutation = /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b/;
 const mergeEndpoint = /^(?:https:\/\/api\.github\.com\/)?\/?repos\/(?:[^/\s]+\/){1,2}pulls\/[^/\s]+\/merge(?:\?.*)?$/;
 const commands = /(?:'(?:[^']*)'|"(?:\\.|[^"\\])*"|\\.|[^\s;&|()'"\\])+/g;
-const unquote = (word) => word.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/g, (_, a, b, c) => a ?? b ?? c);
+const unquote = (word) => word.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/g, (_, a, b, c) => a ?? b?.replace(/\\(["\\$\x60])/g, "$1") ?? c);
 function executable(word) { return word?.split("/").at(-1); }
 
-function commandWords(words, depth) {
-  while (words.length && (/^[A-Za-z_][A-Za-z_0-9]*=/.test(words[0]) || ["env", "command", "exec", "if", "then", "else", "elif", "do", "!", "time"].includes(executable(words[0])))) words.shift();
+function graphqlMerge(query) {
+  // Ignore GraphQL block strings, ordinary strings and line comments.
+  const source = query.replace(/"""(?:\\"""|[\s\S])*?"""|"(?:\\.|[^"\\])*"|#[^\r\n]*/g, " ");
+  return /\bmutation\b/.test(source) && mergeMutation.test(source);
+}
+
+function graphqlArgument(word) {
+  // JSON bodies wrap the operation in a string and may carry unrelated variables.
+  const start = word.indexOf("{");
+  if (start >= 0 && /^\{\s*"/.test(word.slice(start))) {
+    try {
+      const { query } = JSON.parse(word.slice(start));
+      return typeof query === "string" && graphqlMerge(query);
+    } catch {
+      // Shell interpolation can leave a JSON template incomplete.
+      return /\bmutation\b/.test(word) && mergeMutation.test(word);
+    }
+  }
+  return graphqlMerge(word);
+}
+
+function commandWords(words, depth, piped) {
+  while (words.length && (/^[A-Za-z_][A-Za-z_0-9]*=/.test(words[0]) || ["{", "env", "command", "exec", "if", "then", "else", "elif", "do", "!", "time"].includes(executable(words[0])))) words.shift();
   const name = executable(words.shift());
   if (!name) return false;
   // Shell -c is common for multi-command invocations. This is bounded detection
@@ -37,7 +58,11 @@ function commandWords(words, depth) {
       : /^(?:--method=|--request=|-X).+/.test(w) ? [w.replace(/^(?:--method=|--request=|-X)/, "")] : []
   ).at(-1)?.toUpperCase();
   const graphql = words.includes("graphql") || words.some((w) => /\/graphql(?:\?.*)?$/.test(w));
-  if (graphql && words.some((w) => /\bmutation\b/.test(w) && mergeMutation.test(w))) return true;
+  if (graphql) {
+    if (words.some(graphqlArgument)) return true;
+    const stdin = words.some((w, i) => (w === "--input" && words[i + 1] === "-") || w === "--input=-" || w.endsWith("@-"));
+    if (stdin && piped.some(graphqlArgument)) return true;
+  }
   return words.some((w) => mergeEndpoint.test(w)) && Boolean(method && method !== "GET" && method !== "HEAD");
 }
 // Literal here-documents are data. Keep API payloads as one argument so the
@@ -52,7 +77,7 @@ function foldLiteralData(command) {
     if (last <= i) continue;
     const body = lines.slice(i + 1, last).join("\n");
     if (opener[4] && /[\x60\\]|\$\(/.test(body)) continue;
-    if (/^\s*(?:gh\s+api|curl)\b/.test(lines[i])) {
+    if (/^\s*(?:gh\s+api|curl|cat)\b/.test(lines[i])) {
       const start = opener[0].indexOf("<<");
       lines[i] = lines[i].slice(0, start) + " '" + body.replaceAll("'", "'\\''") + "' " + lines[i].slice(opener[0].length);
     }
@@ -92,23 +117,26 @@ function shellMerge(command, depth = 0) {
   command = withoutComments(foldLiteralData(command.replace(/\\\r?\n/g, "")));
   // Preserve command boundaries and quoted arguments; do not match mere quoted
   // documentation or an echo of a denied command.
-  let words = [], end = 0;
+  let words = [], piped = [], end = 0;
   for (const token of command.matchAll(commands)) {
     const separator = command.slice(end, token.index);
     if (/[;&|()\n]/.test(separator)) {
-      if (commandWords(words, depth)) return true;
+      // Only carry literal arguments across a direct pipe to a stdin consumer.
+      const output = separator.trim() === "|" && ["printf", "echo", "cat"].includes(executable(words[0])) ? words.slice(1) : [];
+      if (commandWords(words, depth, piped)) return true;
+      piped = output;
       words = [];
     }
     words.push(unquote(token[0]));
     end = token.index + token[0].length;
   }
-  return commandWords(words, depth);
+  return commandWords(words, depth, piped);
 }
 
 const input = await Bun.stdin.json();
 const args = input?.tool_input;
 const blocked = input?.hook_event_name === "PreToolUse" && (
   input.tool_name === "Bash" && typeof args?.command === "string" && shellMerge(args.command) ||
-  input.tool_name === "mcp__gh__github_graphql" && typeof args?.query === "string" && /\bmutation\b/.test(args.query) && mergeMutation.test(args.query)
+  input.tool_name === "mcp__gh__github_graphql" && typeof args?.query === "string" && graphqlMerge(args.query)
 );
 if (blocked) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: deny } }));
