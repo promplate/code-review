@@ -22,6 +22,8 @@ lookup() (
 )
 # A listing failure must fail the step: every later step reads the snapshot this one reports.
 snapshots=$(lookup "$name") || exit 1
+# The opener runs in another queue. It can publish one slot and prune the other between the fork's two reads.
+if [ "${FORK_KEY:-}" = "$1" ] && [ "$snapshots" = "[]" ]; then snapshots=$(lookup "$name") || exit 1; fi
 # Sessions saved before the rename still hold running conversations; the next save moves them to the new name.
 if [ "$snapshots" = "[]" ] && [ "$prefix" = "agent-session" ]; then snapshots=$(lookup "code-review-session-$key") || exit 1; fi
 if [ -n "${2:-}" ]; then

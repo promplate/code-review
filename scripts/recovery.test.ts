@@ -478,6 +478,11 @@ if (command !== "api" || process.env.GH_TOKEN !== "token" || !endpoint.startsWit
 if (args.includes("GET")) {
   const name = args.find(arg => arg.startsWith("name=")).slice(5);
   if (process.env.FAIL_LIST === name) process.exit(1);
+  if (process.env.MISS_ONCE === name && !await Bun.file(path + name).exists()) {
+    await Bun.write(path + name, "");
+    console.log('{"artifacts":[]}');
+    process.exit(0);
+  }
   if (process.env.SYNC_SLOTS) {
     const peer = name.endsWith("-next") ? name.slice(0, -5) : name + "-next";
     await Bun.write(path + name, "");
@@ -600,6 +605,17 @@ test("a fork ref that reports a commit but cannot be restored is treated as miss
   writeFileSync(join(fork, "last-thread-id"), "partial-ref");
   expect(run(find.name, setup, { GH_TOKEN: "token", FORK_KEY: "pr-6" }).exitCode).toBe(0);
   expect(existsSync(fork)).toBe(false);
+});
+
+test("a fork rechecks an empty listing when the opener switches slots between reads", () => {
+  const { setup, lookup, artifact, write } = sessionSnapshots();
+  const primary = lookup("10", { SESSION_KEY: "pr-6" }).name;
+  for (const name of [primary, primary + "-next"]) {
+    write([artifact(21, name, 10, 11)]);
+    writeFileSync(setup.env.GITHUB_OUTPUT, "");
+    expect(run("Find the session to fork", setup, { GH_TOKEN: "token", FORK_KEY: "pr-6", MISS_ONCE: name }).exitCode).toBe(0);
+    expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toContain("id=21\nrun-id=10\n");
+  }
 });
 
 test("a fork retries the download only after the opener prunes its selected snapshot", () => {
