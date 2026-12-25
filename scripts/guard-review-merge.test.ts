@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 const hook = new URL("./guard-review-merge.mjs", import.meta.url).pathname;
@@ -14,6 +14,8 @@ test.each([
   "gh pr merge 3178 --squash --subject 'run both handoff suites for shared conformance changes' --body '' --match-head-commit df74967083eb5a1474fb5b8ad249d4b1ad584e9e",
   "/usr/bin/gh pr merge 3178 --auto",
   "command gh -R promplate/platform pr merge 3178",
+  "gh pr -R promplate/platform merge 3178 --squash",
+  "gh pr --repo=promplate/platform merge 3178 --auto",
   "GH_TOKEN=synthetic gh pr merge 3178",
   "echo ready && gh pr merge 3178",
   "gh pr view 3178 # help\ngh pr merge 3178",
@@ -27,6 +29,10 @@ test.each([
   "gh api -XPUT repos/{owner}/{repo}/pulls/3178/merge",
   "gh api graphql -f 'query=mutation { mergePullRequest(input: {}) { clientMutationId }}'",
   "gh api graphql -f 'query=mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId }}'",
+  "gh api graphql -F query=@- <<'EOF'\nmutation {\n  mergePullRequest(input: {pullRequestId: \"PR_x\"}) { clientMutationId }\n}\nEOF",
+  "gh api graphql --input - <<'JSON'\n{\"query\":\"mutation { enqueuePullRequest(input: {}) { clientMutationId }}\"}\nJSON",
+  "curl https://api.github.com/graphql --data-binary @- <<'JSON'\n{\"query\":\"mutation { mergePullRequest(input: {}) { clientMutationId }}\"}\nJSON",
+  "gh pr comment 3178 --body-file - <<'EOF'\nDocument the command.\nEOF\ngh pr merge 3178",
   "curl --request PUT https://api.github.com/repos/o/r/pulls/3178/merge",
   "curl https://api.github.com/graphql --data '{\"query\":\"mutation { mergePullRequest(input: {}) { clientMutationId }}\"}'",
   "bash /tmp/action/scripts/merge-review.sh",
@@ -39,6 +45,10 @@ test.each([
 test.each([
   "gh pr merge --help",
   "gh pr merge -h",
+  "gh pr -R promplate/platform merge --help",
+  "gh pr --repo promplate/platform view 3178",
+  "gh pr comment 3178 --body-file - <<'EOF'\nHere's the command:\ngh pr merge 3178\nEOF",
+  "gh api graphql -F query=@- <<'EOF'\nquery { repository { name } }\nEOF",
   "gh pr view 3178 # gh pr merge 3178",
   "gh pr view 3178 # gh pr merge 3178 ; gh pr merge 3178",
   "cat <<EOF\ngh pr merge 3178\nEOF",
@@ -106,7 +116,10 @@ test("PR review config registers the prehook; custom/issue lanes do not", () => 
     try {
       const config = join(dir, "config.toml");
       writeFileSync(config, 'model = "synthetic"\n');
-      const result = Bun.spawnSync(["/bin/bash", "-c", fragment], { env: { PATH: "/usr/bin:/bin", CODEX_HOME: dir, GITHUB_ACTION_PATH: "/trusted/action", PR_NUMBER: number, AGENT: agent } });
+      const action = join(dir, "trusted action");
+      symlinkSync(join(import.meta.dir, ".."), action);
+      const env = { PATH: process.env.PATH, CODEX_HOME: dir, GITHUB_ACTION_PATH: action, PR_NUMBER: number, AGENT: agent };
+      const result = Bun.spawnSync(["/bin/bash", "-c", fragment], { env });
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       const parsed = Bun.TOML.parse(readFileSync(config, "utf8")) as { hooks?: { PreToolUse?: Array<{ matcher: string; hooks: Array<{ command: string }> }> } };
       const hook = parsed.hooks?.PreToolUse?.[0];
@@ -124,7 +137,9 @@ test("PR review config registers the prehook; custom/issue lanes do not", () => 
         expect(selected(hook!.matcher, { ...input, tool_name: "mcp__unrelated__github_graphql" })).toBeUndefined();
         expect(matchesPinned(hook!.matcher, "Bash")).toBe(true);
         expect(matchesPinned(hook!.matcher, "github_graphql")).toBe(false);
-        expect(hook?.hooks[0].command).toBe("bash /trusted/action/scripts/review-bun.sh /trusted/action/scripts/guard-review-merge.mjs");
+        const guard = Bun.spawnSync(["/bin/bash", "-c", hook!.hooks[0].command], { env, stdin: Buffer.from(JSON.stringify(bash("gh pr merge 3178"))) });
+        expect(guard.exitCode, guard.stderr.toString()).toBe(0);
+        expect(JSON.parse(guard.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
       }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }

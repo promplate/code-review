@@ -67,12 +67,12 @@ EOF
 # direct merging tool calls during that turn; custom operator/issue tasks retain
 # their existing behavior. This is an accidental-action guard, not a sandbox.
 if [ -n "${PR_NUMBER:-}" ] && [ "${AGENT:-}" != true ]; then
-cat >> "$CODEX_HOME/config.toml" <<EOF
+  cat >> "$CODEX_HOME/config.toml" <<'EOF'
 [[hooks.PreToolUse]]
 matcher = "Bash|mcp__gh__github_graphql"
 [[hooks.PreToolUse.hooks]]
 type = "command"
-command = "bash $GITHUB_ACTION_PATH/scripts/review-bun.sh $GITHUB_ACTION_PATH/scripts/guard-review-merge.mjs"
+command = 'bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/guard-review-merge.mjs"'
 timeout = 5
 EOF
 fi

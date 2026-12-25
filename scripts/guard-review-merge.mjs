@@ -20,9 +20,14 @@ function commandWords(words, depth) {
   if (name === "merge-review.sh" || (["bash", "sh"].includes(name) && executable(words[0]) === "merge-review.sh")) return true;
   if (name !== "gh" && name !== "curl") return false;
   if (name === "gh") {
-    const merge = words.findIndex((w, i) => w === "pr" && words[i + 1] === "merge");
-    if (merge >= 0) {
-      const args = words.slice(merge + 2);
+    for (const [i, word] of words.entries()) {
+      if (word !== "pr") continue;
+      // gh accepts its repository flag between the command and subcommand.
+      let next = i + 1;
+      if (["-R", "--repo"].includes(words[next])) next += 2;
+      else if (/^(?:-R.+|--repo=)/.test(words[next])) next++;
+      if (words[next] !== "merge") continue;
+      const args = words.slice(next + 1);
       return !(args.length === 1 && (args[0] === "--help" || args[0] === "-h"));
     }
   }
@@ -35,16 +40,23 @@ function commandWords(words, depth) {
   if (graphql && words.some((w) => /\bmutation\b/.test(w) && mergeMutation.test(w))) return true;
   return words.some((w) => mergeEndpoint.test(w)) && Boolean(method && method !== "GET" && method !== "HEAD");
 }
-// Here-documents given to cat/tee are data when quoted or plainly literal. Keep
-// normal edits and quoted documentation out of this accidental-action check.
-function withoutLiteralData(command) {
+// Literal here-documents are data. Keep API payloads as one argument so the
+// GraphQL check sees the whole query without scanning its lines as commands.
+function foldLiteralData(command) {
   const lines = command.split("\n");
   for (let i = 0; i < lines.length; i++) {
-    const opener = /^[ \t]*(?:cat|tee)\b[^\n]*?<<(-?)[ \t]*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))/.exec(lines[i]);
+    const opener = /^[ \t]*(?:cat|tee|gh[ \t]+pr[ \t]+comment|gh[ \t]+api|curl)\b[^\n]*?<<(-?)[ \t]*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))/.exec(lines[i]);
     if (!opener) continue;
     const delimiter = opener[2] ?? opener[3] ?? opener[4];
     const last = lines.findIndex((line, n) => n > i && (opener[1] ? line.replace(/^\t+/, "") : line) === delimiter);
-    if (last > i && (!opener[4] || !/[\x60\\]|\$\(/.test(lines.slice(i + 1, last).join("\n")))) lines.splice(i + 1, last - i);
+    if (last <= i) continue;
+    const body = lines.slice(i + 1, last).join("\n");
+    if (opener[4] && /[\x60\\]|\$\(/.test(body)) continue;
+    if (/^\s*(?:gh\s+api|curl)\b/.test(lines[i])) {
+      const start = opener[0].indexOf("<<");
+      lines[i] = lines[i].slice(0, start) + " '" + body.replaceAll("'", "'\\''") + "' " + lines[i].slice(opener[0].length);
+    }
+    lines.splice(i + 1, last - i);
   }
   return lines.join("\n");
 }
@@ -77,7 +89,7 @@ function withoutComments(command) {
   return result;
 }
 function shellMerge(command, depth = 0) {
-  command = withoutComments(withoutLiteralData(command.replace(/\\\r?\n/g, "")));
+  command = withoutComments(foldLiteralData(command.replace(/\\\r?\n/g, "")));
   // Preserve command boundaries and quoted arguments; do not match mere quoted
   // documentation or an echo of a denied command.
   let words = [], end = 0;
