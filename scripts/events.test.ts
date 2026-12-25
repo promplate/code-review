@@ -1576,6 +1576,16 @@ fragment info on Issue {
 ::endgroup::\n`);
 });
 
+test("GraphQL titles follow the selected operation and preserve field boundaries", () => {
+  const call = { type: "mcp_tool_call", server: "api", tool: "graphql" };
+  const query = "query Read { viewer { id } } mutation Write { save { id } }";
+  expect(Bun.stripANSI(mcpLog({ ...call, arguments: { query, operationName: "Write" } }))).toStartWith("::group::api.graphql Write\n");
+  for (const newline of ["\n", "\r", "\r\n"]) {
+    const args = { query: `{viewer${newline}rateLimit}` };
+    expect(Bun.stripANSI(mcpLog({ ...call, arguments: args }))).toStartWith("::group::api.graphql viewer\n{\n  viewer\n  rateLimit\n}");
+  }
+});
+
 test("standalone GraphQL highlighting preserves layout and recognizes schema definitions", async () => {
   const { highlightGraphQL } = await import("./graphql-log.mjs");
   const schema = "interface node { id: ID! }\ntype User implements node { id: ID!, tags: [String!]! }\nenum State { OPEN CLOSED }\n";
@@ -1589,10 +1599,11 @@ test("standalone GraphQL highlighting preserves layout and recognizes schema def
 test("GraphQL formatting keeps defaults, comments and operation names without expanding pathological input", async () => {
   const { highlightGraphQL } = await import("./graphql-log.mjs");
   const { parse } = await import("./vendor/graphql.mjs");
-  const query = `query read($v: Input = {a: [1 true null], b: -1.2e3}) { x: field(arg:$v) { ... # note\n fields } } fragment fields on User { name }`;
+  const query = `query read($v: Input = {a: [1 true null], b: -1.2e3}) { x: field(arg:$v) { ... # note\n fields } } fragment fields on User { name # field\n, id }`;
   const { title, code } = highlightGraphQL(query);
   expect(title).toBe("read");
   expect(code).toContain("\u001b[90m# note\u001b[0m");
+  expect(Bun.stripANSI(code)).toContain("name # field\n  , id");
   expect(parse(Bun.stripANSI(code), { noLocation: true })).toEqual(parse(query, { noLocation: true }));
   expect(highlightGraphQL(Bun.stripANSI(code)).code).toBe(code);
   for (const source of ["{a".repeat(65) + "}".repeat(65), `{f(v:${"[".repeat(10000)}0${"]".repeat(10000)})}`]) expect(highlightGraphQL(source).code).toBe(source);

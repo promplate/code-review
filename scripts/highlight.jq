@@ -139,7 +139,8 @@ def highlight($language):
   if type != "string" then .
   elif $language == "shell" then shell
   elif ($language == "json" or $language == "jsontext") then if utf8bytelength <= 65536 then jsontext else . end
-  # 这两种高亮不跨行，分批匹配可避免为每个 token 遍历整段文本的前缀。
+  # YAML and jq tokens stay on one line. Batch lines so each match scans only a short prefix.
   elif ($language == "yaml" or $language == "jq") and utf8bytelength <= 32768 then
-    split("\n") | [_nwise(32) | join("\n") | if $language == "yaml" then yaml else jq_filter end] | join("\n")
+    split("\n") | [range(0; length; 32) as $i | .[$i:$i + 32] | join("\n")
+      | if $language == "yaml" then yaml else jq_filter end] | join("\n")
   else . end;

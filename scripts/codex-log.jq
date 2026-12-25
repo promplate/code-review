@@ -53,8 +53,9 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
     | "\($call.server).\($call.tool)" as $tool
     | $call.arguments
     | if $graphql then
-        # 先转义工作流命令，查询由 log-mux 在输出前一次性排版和着色。
-        {group: ($tool | group), graphql: ((.query | strings // "") | escape_commands | trim_lines),
+        # A bare CR separates GraphQL tokens. Normalize it before escaping workflow commands for log-mux.
+        {group: ($tool | group), graphql: ((.query | strings // "") | gsub("\r\n?"; "\n") | escape_commands | trim_lines),
+         operationName: (.operationName | strings // null),
          input: ([(del((.query, .jq) | strings | select(length > 0)) | select(length > 0) | pretty(0)),
                   (.jq | strings | gsub("\\A\\s+|(?<!\\s)\\s+\\z"; "") | select(length > 0)
                    | paint("90"; "|") + " " + paint("1;36"; "jq") + " " + highlight_log("jq"))] | join("\n") | escape_commands | trim_lines),

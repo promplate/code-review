@@ -7,15 +7,15 @@ const names = {
 const tokens = { Name: "35", Int: "33", Float: "33", String: "32", BlockString: "32", "...": "1", "!": "1", "=": "1", "&": "1", "|": "1" };
 const paint = (tone, text) => `\x1b[${tone}m${text}\x1b[0m`;
 
-// print(ast) 会丢掉注释并改写字符串。AST 只决定角色和换行，文本从原始 token 链取。
-export function highlightGraphQL(source) {
+// print(ast) drops comments and rewrites strings. Use the AST for roles and layout and the tokens for text.
+export function highlightGraphQL(source, operationName) {
   if (!source || Buffer.byteLength(source) > 32768) return { code: source };
   let doc;
-  // 仅限制字节数仍会让密集的嵌套列表产生数万个带颜色的标点。
+  // Even within the byte limit, nested lists can produce tens of thousands of coloured brackets.
   try { doc = parse(source, { maxTokens: 16384 }); }
-  catch { return { code: source }; } // 工具调用本身可能因查询不完整而失败。
+  catch { return { code: source }; } // An incomplete query may be why the call failed.
 
-  const operation = doc.definitions.find(node => node.kind === "OperationDefinition");
+  const operation = doc.definitions.find(node => node.kind === "OperationDefinition" && (!operationName || node.name?.value === operationName));
   const title = operation?.name?.value ?? operation?.selectionSet.selections.find(node => node.kind === "Field")?.name.value;
   const layout = doc.definitions.every(node => node.kind === "OperationDefinition" || node.kind === "FragmentDefinition");
   const tones = new Map(), braces = new Set(), selections = new Set();
@@ -43,12 +43,14 @@ export function highlightGraphQL(source) {
     if (close) depth--;
     if (!layout) parts.push(gap);
     else if (prev.kind !== "<SOF>") {
-      // 逗号属于 GraphQL 忽略的空白，不在 token 链里。
-      if (gap.includes(",")) parts.push(paint("90", gap.replace(/[^,]/g, "")));
-      if (kind === "Comment" && !gap.includes("\n")) parts.push(" ");
-      else if (close || selections.has(token) || kind === "Comment" || prev.kind === "Comment") parts.push("\n", "  ".repeat(depth));
+      // GraphQL treats commas as whitespace. Keep a comma following a comment on the next line.
+      const commas = gap.includes(",") ? paint("90", gap.replace(/[^,]/g, "")) : "";
+      if (commas && prev.kind !== "Comment") parts.push(commas);
+      if (prev.kind === "Comment") parts.push("\n", "  ".repeat(depth), commas, commas ? " " : "");
+      else if (kind === "Comment" && !/[\r\n]/.test(gap)) parts.push(" ");
+      else if (close || selections.has(token) || kind === "Comment") parts.push("\n", "  ".repeat(depth));
       else if (!depth && prev.kind === "}" && braces.has(prev)) parts.push("\n\n");
-      // 收紧列表空白不能让 Actions 在去掉 ANSI 后读到新的分组标记。
+      // Tightening list spacing must not create group markers when Actions strips ANSI escapes.
       else if (prev.kind === "[" && kind === "Name" && (token.value === "group" || token.value === "endgroup")) parts.push(" ");
       else if (prev.kind === "..." && kind === "Name") parts.push(token.value === "on" ? " " : "");
       else if (!["(", ")", "]", "}", ":", "!"].includes(kind) && !["(", "[", "{"].includes(prev.kind)) parts.push(" ");
@@ -62,8 +64,8 @@ export function highlightGraphQL(source) {
   return { title, code: parts.join("") };
 }
 
-export function graphqlLog({ group, graphql, input, output }) {
-  const { title, code } = highlightGraphQL(graphql);
+export function graphqlLog({ group, graphql, operationName, input, output }) {
+  const { title, code } = highlightGraphQL(graphql, operationName);
   const heading = title ? `${group} ${paint("1;36", title.slice(0, 160))}` : group;
   const body = [[code, input].filter(Boolean).join("\n"), output].filter(Boolean).join("\n\n");
   return [heading, body, "::endgroup::\n"].filter(Boolean).join("\n");

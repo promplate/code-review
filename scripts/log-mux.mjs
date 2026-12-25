@@ -1,4 +1,4 @@
-// jq 每条记录输出一行 JSON。只有 Actions 的 GraphQL 调用需要在写入前排版。
+// jq emits one JSON record per line. Only GraphQL calls in Actions need formatting here.
 import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 

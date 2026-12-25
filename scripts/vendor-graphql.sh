@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Action 在被审查的仓库里运行，解析器应随 Action 分发，不能从工作区解析依赖。
+# Bundle the parser with the action so Bun never resolves it from the checkout under review.
 version=16.11.0
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
