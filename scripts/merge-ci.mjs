@@ -174,8 +174,14 @@ function main() {
   // PR reads use the existing App credential, which already has PR access.
   // The workflow token is restricted to inventory endpoints.
   const pull = api("pulls/" + env.PR_NUMBER, false, true);
-  const identity = (p) => [p.id, p.number, p.state, p.draft, p.head?.sha, p.head?.ref,
-    p.head?.repo?.id, p.base?.sha, p.base?.ref, p.base?.repo?.id];
+  const identity = (p) => [p.id, p.number, p.state, p.draft, p.head?.sha, p.head?.ref, p.head?.repo?.id, p.head?.repo?.full_name,
+    p.base?.sha, p.base?.ref, p.base?.repo?.id, p.base?.repo?.full_name];
+  // With a repository policy, the trusted caller supplies the same frozen
+  // identity to both gates. Do not accept two matching observations of a
+  // different PR identity if the branch is retargeted back before merge.
+  const expected = process.argv[3] === undefined ? identity(pull) : JSON.parse(process.argv[3]);
+  require(Array.isArray(expected) && expected.length === 12 &&
+    JSON.stringify(identity(pull)) === JSON.stringify(expected), "Current PR differs from frozen merge identity");
   require(positive(pull.id) && String(pull.number) === env.PR_NUMBER && pull.state === "open" &&
     pull.draft === false && pull.head?.sha === head && pull.head?.repo?.full_name === repository &&
     pull.base?.repo?.full_name === repository && sha.test(pull.base?.sha) &&
@@ -190,7 +196,7 @@ function main() {
     required: JSON.parse(env.MERGE_CI_REQUIRED_CHECKS || "[]"),
   }, api);
   if (result.state === "ready") {
-    require(JSON.stringify(identity(api("pulls/" + env.PR_NUMBER, false, true))) === JSON.stringify(identity(pull)), "Current PR moved during CI inventory");
+    require(JSON.stringify(identity(api("pulls/" + env.PR_NUMBER, false, true))) === JSON.stringify(expected), "Current PR moved during CI inventory");
     return;
   }
   console.error("Exact-head CI merge deferred:", result.reason);

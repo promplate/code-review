@@ -9,7 +9,7 @@ const originalHead = "a".repeat(40);
 const fake = `#!/usr/bin/env bun
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 const env=process.env,args=process.argv.slice(2),path=args.find((arg)=>arg.startsWith("repos/promplate/platform/"))?.split("repos/promplate/platform/")[1];
-const dir=env.RUNNER_TEMP, attempted=existsSync(dir+"/attempted");
+const dir=env.RUNNER_TEMP, attempted=existsSync(dir+"/attempted"), policyChecked=existsSync(dir+"/policy-checked");
 appendFileSync(dir+"/calls",JSON.stringify(args)+"\\n");
 const h=env.TEST_HEAD, base="b".repeat(40), repository={id:12,full_name:"promplate/platform"};
 const pull={id:100,number:3184,state:"open",draft:false,head:{sha:h,ref:"fix",repo:repository},base:{sha:base,ref:"main",repo:repository}};
@@ -23,14 +23,32 @@ let value;
 if(args[0]==="api"){
  if(args.includes("--slurp"))process.exit(1);
  if(path==="pulls/3184"){
-  if(args.includes("--jq")){console.log("open "+h);process.exit(0)}
+  if(args.includes("--jq")){
+   if(args.includes(".base.ref")){console.log(policyChecked?"release":"main");process.exit(0)}
+   console.log("open "+h);process.exit(0)
+  }
   if(env.GH_TOKEN==="read-only-test")process.exit(90);
-  const count=existsSync(dir+"/read-pr");writeFileSync(dir+"/read-pr","");
+  const count=existsSync(dir+"/read-pr")?Number(readFileSync(dir+"/read-pr","utf8")):0;writeFileSync(dir+"/read-pr",String(count+1));
+  if(env.TEST_CASE==="final-identity-unavailable"&&count===4)process.exit(1);
   value=env.TEST_CASE==="move-base"&&count?{...pull,base:{...pull.base,sha:"c".repeat(40)}}:pull;
+  if((env.TEST_CASE==="retarget-after-policy"&&policyChecked)||(env.TEST_CASE==="retarget-after-retry"&&attempted))value={...pull,base:{...pull.base,ref:"release",sha:"c".repeat(40)}};
+  if(env.TEST_CASE==="base-sha-after-policy"&&policyChecked)value={...pull,base:{...pull.base,sha:"c".repeat(40)}};
+  if(env.TEST_CASE==="head-ref-after-policy"&&policyChecked)value={...pull,head:{...pull.head,ref:"renamed"}};
+  if(env.TEST_CASE==="pr-id-after-policy"&&policyChecked)value={...pull,id:101};
+  if(((env.TEST_CASE==="generic-aba"||env.TEST_CASE==="policy-aba")&&(count===2||count===3))||((env.TEST_CASE==="generic-final-aba"||env.TEST_CASE==="policy-final-aba")&&count===3))value={...pull,base:{...pull.base,ref:"release",sha:"c".repeat(40)}};
+
+  if(env.TEST_CASE==="retarget-after-policy"&&policyChecked)appendFileSync(dir+"/calls",JSON.stringify(["observed-base",value.base.ref])+"\\n");
+
  }else if(path?.includes("/check-runs?check_name=code-review")){value={check_runs:[]}}
  else if(path==="check-runs"&&args.includes("--input")){writeFileSync(dir+"/autofix-check",await Bun.stdin.text());value={id:160056680149}}
- else if(args[1]==="graphql"){console.log("d".repeat(40));process.exit(0)}
- else if(path?.startsWith("contents/")){console.log("exit 0");process.exit(0)}
+ else if(args[1]==="graphql"){console.log((env.TEST_CASE==="tip-after-policy"&&policyChecked?"e":"d").repeat(40));process.exit(0)}
+ else if(path?.startsWith("contents/")){
+  if(["policy-aba","policy-final-aba","policy-env-normal"].includes(env.TEST_CASE))console.log('for x in initial final; do actual=$(gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER | jq -c "[.id,.number,.state,.draft,.head.sha,.head.ref,.head.repo.id,.head.repo.full_name,.base.sha,.base.ref,.base.repo.id,.base.repo.full_name]") || exit 1; if [ -n "$MERGE_GATE_EXPECTED_PR" ] && [ "$actual" != "$MERGE_GATE_EXPECTED_PR" ]; then exit 1; fi; done');
+  else if(env.TEST_CASE==="policy-env-off")console.log('test -z "$MERGE_GATE_EXPECTED_PR"');
+  else if(env.TEST_CASE?.endsWith("-after-policy"))console.log('test "$(gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER --jq .base.ref)" = main || exit 1; : > "$RUNNER_TEMP/policy-checked"');
+  else console.log("exit 0");
+  process.exit(0)
+ }
  else{
   if(env.GH_TOKEN!=="read-only-test")process.exit(90);
   if(path==="check-runs/160056680148")value=review;
@@ -66,7 +84,7 @@ if(args[0]==="api"){
  console.log(JSON.stringify(value));process.exit(0);
 }
 if(args[0]==="pr"&&args[1]==="merge"){
- if(env.TEST_CASE==="retry"&&!attempted){writeFileSync(dir+"/attempted","");console.error("Bad Gateway (HTTP 502)");process.exit(1)}
+ if(["retry","retarget-after-retry"].includes(env.TEST_CASE)&&!attempted){writeFileSync(dir+"/attempted","");console.error("Bad Gateway (HTTP 502)");process.exit(1)}
  process.exit(0)
 }
 process.exit(99);
@@ -86,7 +104,7 @@ function run(scenario: string, strict = true, policy = true) {
       BOT_LOGIN: "muspi-merol-review[bot]", REVIEW_ACTIONS_TOKEN: "read-only-test", REQUIRE_GREEN_CI: String(strict),
       MERGE_CI_REQUIRED_CHECKS: scenario === "same-workflow" ? JSON.stringify([{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }]) : "[]", MERGE_GATE_FILE: policy ? ".github/scripts/ui-merge-gate.sh" : "",
       TEST_HEAD: head, TEST_CASE: scenario, GH_TOKEN: "", HEAD_SHA: scenario.startsWith("autofix") ? originalHead : head,
-      CODEX_HOME: dir, SUPERSEDED: "false", SUCCESSOR_UNCERTAIN: "false",
+      CODEX_HOME: dir, SUPERSEDED: "false", SUCCESSOR_UNCERTAIN: "false", MERGE_GATE_EXPECTED_PR: "caller-provided-invalid",
     };
     if (scenario.startsWith("autofix")) {
       writeFileSync(join(dir, "check-runs.jsonl"), "");
@@ -200,4 +218,49 @@ test("actual merge wrapper accepts successful sibling when exact own job is the 
   const result = run("same-workflow", true, true);
   expect(result.code).toBe(0);
   expect(result.merges).toHaveLength(1);
+});
+
+test("same-head retarget between trusted policy and generic inventory cannot reach merge", () => {
+  for (const scenario of ["retarget-after-policy", "base-sha-after-policy", "head-ref-after-policy", "pr-id-after-policy", "tip-after-policy"]) {
+    const result = run(scenario, true, true);
+    expect(result.code).toBe(0);
+    expect(result.merges).toHaveLength(0);
+    expect(result.inventories).toHaveLength(scenario === "tip-after-policy" ? 1 : 0);
+  }
+  // Consumers without the opt-in still use their original repository policy.
+  expect(run("retarget-after-policy", false, true).merges).toHaveLength(1);
+});
+test("final PR identity read uncertainty prevents merge even after both gates pass", () => {
+  const result = run("final-identity-unavailable", true, true);
+  expect(result.code).toBe(0);
+  expect(result.inventories).toHaveLength(1);
+  expect(result.merges).toHaveLength(0);
+});
+test("same-head retarget during retry backoff cannot replace the original bridge identity", () => {
+  const result = run("retarget-after-retry", true, true);
+  expect(result.code).toBe(0);
+  expect(result.merges).toHaveLength(1);
+  expect(result.inventories).toHaveLength(1);
+});
+
+test("generic inventory cannot accept ABA retarget with outer identity unchanged", () => {
+  const result = run("generic-aba", true, true);
+  expect(result.code).toBe(0);
+  expect(result.merges).toHaveLength(0);
+  expect(result.inventories).toHaveLength(0);
+  const final = run("generic-final-aba", true, true);
+  expect(final.merges).toHaveLength(0);
+  expect(final.inventories).toHaveLength(1);
+});
+test("trusted repository policy receives the same frozen identity and rejects inner ABA", () => {
+  for (const scenario of ["policy-aba", "policy-final-aba"]) {
+    const result = run(scenario, true, true);
+    expect(result.code).toBe(0);
+    expect(result.merges).toHaveLength(0);
+    expect(result.inventories).toHaveLength(0);
+  }
+  // The trusted wrapper replaces ambient values with its actual identity;
+  // callers without the opt-in receive the empty contract instead.
+  expect(run("policy-env-normal", true, true).merges).toHaveLength(1);
+  expect(run("policy-env-off", false, true).merges).toHaveLength(1);
 });
