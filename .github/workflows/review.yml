@@ -23,6 +23,14 @@ on:
         description: Optional trusted default-branch merge policy file under .github/scripts.
         type: string
         default: ""
+      require-green-ci:
+        description: Require verified exact-head CI before automatic merge. Grant checks/read and statuses/read to the caller.
+        type: boolean
+        default: false
+      merge-ci-required-checks:
+        description: JSON array of required exact check identities (name, app_id and optional workflow path/event).
+        type: string
+        default: "[]"
       successor-workflow-ids:
         description: JSON array of other workflow IDs in this repository trusted to take over publication for the same review session.
         type: string
@@ -120,6 +128,8 @@ jobs:
           service-tier: ${{ inputs.service-tier }}
           verdict-retries: ${{ inputs.verdict-retries }}
           merge-gate-file: ${{ inputs.merge-gate-file }}
+          require-green-ci: ${{ inputs.require-green-ci }}
+          merge-ci-required-checks: ${{ inputs.merge-ci-required-checks }}
           successor-workflow-ids: ${{ inputs.successor-workflow-ids }}
           session-key: ${{ inputs.session-key }}
           session-data-storage: ${{ inputs.session-data-storage }}

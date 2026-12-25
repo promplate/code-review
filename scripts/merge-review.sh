@@ -15,6 +15,16 @@ read -r state head < <(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos
 # The policy comes from a trusted default-branch commit, not the worktree under review.
 gate_file=${MERGE_GATE_FILE:-}
 script=
+require_ci=${REQUIRE_GREEN_CI:-false}
+if [ "$require_ci" != true ] && [ "$require_ci" != false ]; then
+  echo "::notice::Not merging: invalid require-green-ci setting."
+  exit 0
+fi
+identity=
+if [ "$require_ci" = true ] && ! identity=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$target"); then
+  echo "::notice::Not merging: could not bind the configured gates to the current PR."
+  exit 0
+fi
 merge_command=(gh pr merge)
 if [ -n "$gate_file" ]; then
   gate_ready() {
@@ -35,14 +45,34 @@ if [ -n "$gate_file" ]; then
   merge_command=(bash -c '
     if ! live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq ".state + \" \" + .head.sha" </dev/null) ||
        [ "$live" != "open $3" ] ||
-       ! bash "$2" "$PR_NUMBER" "$3" "$1" </dev/null ||
+       { [ "${REQUIRE_GREEN_CI:-false}" = true ] &&
+         { ! before=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$3") || [ "$before" != "$4" ]; }; } ||
+       ! MERGE_GATE_EXPECTED_PR="$4" bash "$2" "$PR_NUMBER" "$3" "$1" </dev/null ||
+       { [ "${REQUIRE_GREEN_CI:-false}" = true ] && ! bun "$GITHUB_ACTION_PATH/scripts/merge-ci.mjs" "$3" "$4" </dev/null; } ||
+       { [ "${REQUIRE_GREEN_CI:-false}" = true ] &&
+         { ! after=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$3") || [ "$after" != "$4" ]; }; } ||
        ! current=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh") || [ "$current" != "$1" ]; then
       echo "::notice::Not merging: configured repository merge gate has not passed."
       exit 0
     fi 2>&4
-    shift 3
+    shift 4
     exec gh pr merge "$@"
-  ' _ "$base" "$script" "$target")
+  ' _ "$base" "$script" "$target" "$identity")
+elif [ "$require_ci" = true ]; then
+  # The opt-in is also useful without a repository-specific policy. Every
+  # actual retry must read the current PR and CI again after backoff.
+  merge_command=(bash -c '
+    if ! live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq ".state + \" \" + .head.sha" </dev/null) ||
+       [ "$live" != "open $1" ] ||
+       ! before=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$1") || [ "$before" != "$2" ] ||
+       ! bun "$GITHUB_ACTION_PATH/scripts/merge-ci.mjs" "$1" "$2" </dev/null ||
+       ! after=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$1") || [ "$after" != "$2" ]; then
+      echo "::notice::Not merging: exact-head CI has not passed."
+      exit 0
+    fi 2>&4
+    shift 2
+    exec gh pr merge "$@"
+  ' _ "$target" "$identity")
 fi
 log=$(mktemp)
 trap 'rm -f "$log"; [ -z "$script" ] || rm -f "$script"' EXIT

@@ -36,6 +36,12 @@ inputs:
   merge-gate-file:
     description: Optional .github/scripts/*.sh policy read from the current default branch. Receives PR number, reviewed head and policy SHA; only exit 0 permits merging.
     default: ""
+  require-green-ci:
+    description: Require a complete exact-head check/status inventory and a successful check published by this review before attempting automatic merge. Grant checks/read and statuses/read to the calling job.
+    default: "false"
+  merge-ci-required-checks:
+    description: JSON array of required exact check identities (name, app_id and optional .github/workflows/*.yml workflow path); missing or skipped required checks defer merge. Repository path-filter policy must separately require all applicable workflows.
+    default: "[]"
   successor-workflow-ids:
     description: JSON array of other workflow IDs in this repository trusted to take over publication for the same review session. This workflow is always included.
     default: "[]"
@@ -470,6 +476,7 @@ runs:
         fi
         [ -n "$id" ] || exit 1
         echo "id=$id" >> "$GITHUB_OUTPUT"
+        echo "details-url=$DETAILS_URL" >> "$GITHUB_OUTPUT"
         echo "CHECK_ID=$id" >> "$GITHUB_ENV"
 
     - name: Mark PR as reviewing
@@ -760,6 +767,8 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (env.AGENT != 'true' && env.SKIP != 'true')
       shell: bash
       env:
+        # A CI autofix can become the published head for this same review attempt.
+        DETAILS_URL: ${{ inputs.require-green-ci == 'true' && steps.check.outputs.details-url || env.DETAILS_URL }}
         REVIEW_SUCCESSOR_WORKFLOW_IDS: ${{ inputs.successor-workflow-ids }}
         REVIEW_ACTIONS_TOKEN: ${{ github.token }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
@@ -990,6 +999,10 @@ runs:
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         MERGE_GATE_FILE: ${{ inputs.merge-gate-file }}
+        REQUIRE_GREEN_CI: ${{ inputs.require-green-ci }}
+        MERGE_CI_REQUIRED_CHECKS: ${{ inputs.merge-ci-required-checks }}
+        JOB_CHECK_RUN_ID: ${{ job.check_run_id }}
+        REVIEW_ACTIONS_TOKEN: ${{ github.token }}
       run: bash "$GITHUB_ACTION_PATH/scripts/merge-review.sh"
 
     - name: Archive Codex events
