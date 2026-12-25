@@ -74,6 +74,7 @@ matcher = "Bash|mcp__gh__github_graphql"
 type = "command"
 command = 'bash "$GITHUB_ACTION_PATH/scripts/review-bun.sh" "$GITHUB_ACTION_PATH/scripts/guard-review-merge.mjs"'
 timeout = 5
+onFailure = "block"
 EOF
 fi
 # gh-mcp shells out to gh, so it needs the config dir whose hosts.yml the token loop keeps fresh.

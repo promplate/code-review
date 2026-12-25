@@ -312,7 +312,7 @@ test("hosted entry runs shared review, publishes at the exact head and returns r
   expect(config.model_catalog_json).toBeUndefined();
   expect(config.hooks.PreToolUse).toEqual([{
     matcher: "Bash|mcp__gh__github_graphql",
-    hooks: [{ type: "command", command: expect.stringContaining("guard-review-merge.mjs"), timeout: 5 }],
+    hooks: [{ type: "command", command: expect.stringContaining("guard-review-merge.mjs"), timeout: 5, onFailure: "block" }],
   }]);
   const checkWrites = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[])
     .filter(args => args[1] === "repos/owner/repo/check-runs/10" && args.includes("PATCH"));

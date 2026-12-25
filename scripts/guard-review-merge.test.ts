@@ -31,6 +31,17 @@ test.each([
   "gh api graphql -f 'query=mutation { mergePullRequest(input: {}) { clientMutationId }}'",
   "gh api graphql -f 'query=mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId }}'",
   "gh api graphql -F query=@- <<'EOF'\nmutation {\n  mergePullRequest(input: {pullRequestId: \"PR_x\"}) { clientMutationId }\n}\nEOF",
+  "gh api graphql --input ./query.json",
+  "gh api graphql --input=./query.json",
+  "cat ./query.json | gh api graphql --input -",
+  "printf '%s' \"$QUERY\" | gh api graphql --input -",
+  "echo \"$QUERY\" | gh api graphql --input=-",
+  "gh api graphql --input -",
+  "gh api graphql --input - -f 'query=query { viewer { login }}'",
+  "gh api graphql --input - <<JSON\n{\"query\":\"$QUERY\"}\nJSON",
+  "printf '%s' '{\"query\":\"query { viewer { login }}\"}' | gh api graphql --input - < query.json",
+  "gh api graphql --input - <<'JSON' < query.json\n{\"query\":\"query { viewer { login }}\"}\nJSON",
+  "printf '%s' '{\"query\":\"query { viewer { login }}\"}' | gh api graphql --input - 0<query.json",
   "gh api graphql --input - <<'JSON'\n{\"query\":\"mutation { enqueuePullRequest(input: {}) { clientMutationId }}\"}\nJSON",
   "printf '%s' '{\"query\":\"mutation { mergePullRequest(input: {}) { clientMutationId }}\"}' | gh api graphql --input -",
   "echo '{\"query\":\"mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId }}\"}' | gh api graphql --input=-",
@@ -55,6 +66,11 @@ test.each([
   "gh pr comment 3178 --body-file - <<'EOF'\nHere's the command:\ngh pr merge 3178\nEOF",
   "gh api graphql -F query=@- <<'EOF'\nquery { repository { name } }\nEOF",
   "printf '%s' '{\"query\":\"query { viewer { login }}\"}' | gh api graphql --input -",
+  "echo '{\"query\":\"query { viewer { login }}\"}' | gh api graphql --input=-",
+  "cat <<'JSON' | gh api graphql --input -\n{\"query\":\"query { viewer { login }}\"}\nJSON",
+  "gh api graphql --input - <<JSON\n{\"query\":\"query { viewer { login }}\"}\nJSON",
+  "printf '%s' '{\"query\":\"query { viewer { login }}\",\"variables\":{\"text\":\"<\"}}' | gh api graphql --input -",
+  "gh api graphql --input - <<'JSON'\n{\"query\":\"query { viewer { login }}\",\"variables\":{\"text\":\"<\"}}\nJSON",
   "gh api graphql -f 'query=query { search(query: \"mutation mergePullRequest\", type: ISSUE, first: 1) { issueCount }}'",
   'gh api graphql -f "query=query { search(query: \\"mutation mergePullRequest\\", type: ISSUE, first: 1) { issueCount }}"',
   "gh api graphql --input - <<'JSON'\n{\"query\":\"query { viewer { login }}\",\"variables\":{\"text\":\"mutation mergePullRequest\"}}\nJSON",
@@ -136,7 +152,7 @@ test("PR review config registers the prehook; custom/issue lanes do not", () => 
       const env = { PATH: process.env.PATH, CODEX_HOME: dir, GITHUB_ACTION_PATH: action, PR_NUMBER: number, AGENT: agent };
       const result = Bun.spawnSync(["/bin/bash", "-c", fragment], { env });
       expect(result.exitCode, result.stderr.toString()).toBe(0);
-      const parsed = Bun.TOML.parse(readFileSync(config, "utf8")) as { hooks?: { PreToolUse?: Array<{ matcher: string; hooks: Array<{ command: string }> }> } };
+      const parsed = Bun.TOML.parse(readFileSync(config, "utf8")) as { hooks?: { PreToolUse?: Array<{ matcher: string; hooks: Array<{ command: string; onFailure?: string }> }> } };
       const hook = parsed.hooks?.PreToolUse?.[0];
       expect(Boolean(hook)).toBe(enabled);
       if (enabled) {
@@ -155,6 +171,11 @@ test("PR review config registers the prehook; custom/issue lanes do not", () => 
         const guard = Bun.spawnSync(["/bin/bash", "-c", hook!.hooks[0].command], { env, stdin: Buffer.from(JSON.stringify(bash("gh pr merge 3178"))) });
         expect(guard.exitCode, guard.stderr.toString()).toBe(0);
         expect(JSON.parse(guard.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
+        // The pinned Codex 0.180 failure policy blocks a nonzero/invalid hook
+        // result rather than passing the pending tool invocation through.
+        expect(hook!.hooks[0].onFailure).toBe("block");
+        const failed = Bun.spawnSync(["/bin/bash", "-c", hook!.hooks[0].command], { env, stdin: Buffer.from("{invalid") });
+        expect(failed.exitCode).not.toBe(0);
       }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }

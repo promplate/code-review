@@ -1,8 +1,11 @@
 // Guard normal review tool calls against accidental direct merges. This is
 // not a credential boundary: the review process intentionally has a write token.
-const deny = "Return a merge proposal in the structured verdict instead. Only the action may merge after publishing this exact head and checking the configured gate.";
+const deny = "Return a merge proposal in the structured verdict instead. Only the action may merge after publishing this exact head and checking the configured gate. For GraphQL reads, submit an inspectable literal query (gh api graphql -f query=...) or use the GitHub MCP read tool; opaque --input bodies are not accepted.";
 const mergeMutation = /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b/;
 const mergeEndpoint = /^(?:https:\/\/api\.github\.com\/)?\/?repos\/(?:[^/\s]+\/){1,2}pulls\/[^/\s]+\/merge(?:\?.*)?$/;
+// A NUL cannot occur in a real shell argument; mark data folded from the
+// literal here-document rather than accidentally treating a file as its content.
+const literalData = "\0";
 const commands = /(?:'(?:[^']*)'|"(?:\\.|[^"\\])*"|\\.|[^\s;&|()'"\\])+/g;
 const unquote = (word) => word.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/g, (_, a, b, c) => a ?? b?.replace(/\\(["\\$\x60])/g, "$1") ?? c);
 function executable(word) { return word?.split("/").at(-1); }
@@ -14,6 +17,7 @@ function graphqlMerge(query) {
 }
 
 function graphqlArgument(word) {
+  if (word.startsWith(literalData)) word = word.slice(literalData.length);
   // JSON bodies wrap the operation in a string and may carry unrelated variables.
   const start = word.indexOf("{");
   if (start >= 0 && /^\{\s*"/.test(word.slice(start))) {
@@ -28,7 +32,30 @@ function graphqlArgument(word) {
   return graphqlMerge(word);
 }
 
-function commandWords(words, depth, piped) {
+function literalWord(raw) {
+  return /^'[^']*'$/.test(raw) || /^"(?:\\.|[^"\\])*"$/.test(raw) && !/[$\x60]/.test(raw);
+}
+function pipeBody(words, raw) {
+  const name = executable(words[0]);
+  if (name === "cat" && words.length === 2 && words[1].startsWith(literalData)) return words[1].slice(literalData.length);
+  let data = -1;
+  if (name === "printf" && words.length === 3 && ["%s", "%s\\n"].includes(words[1])) data = 2;
+  if (name === "echo" && (words.length === 2 || words.length === 3 && words[1] === "-n")) data = words.length - 1;
+  return data >= 0 && literalWord(raw[data]) ? words[data] : undefined;
+}
+function inspectableGraphqlBody(body) {
+  try {
+    return typeof JSON.parse(body)?.query === "string";
+  } catch {
+    return false;
+  }
+}
+// The literal heredoc has already been folded. Any remaining unquoted
+// input redirection may replace the proven body (even a known literal pipe).
+function hasInputRedirect(raw) {
+  return raw.some((word) => word.replace(/'[^']*'|"(?:\\.|[^"\\])*"|\\./g, "").includes("<"));
+}
+function commandWords(words, depth, piped, pipedBody, raw) {
   while (words.length && (/^[A-Za-z_][A-Za-z_0-9]*=/.test(words[0]) || ["{", "env", "command", "exec", "if", "then", "else", "elif", "do", "!", "time"].includes(executable(words[0])))) words.shift();
   const name = executable(words.shift());
   if (!name) return false;
@@ -60,6 +87,16 @@ function commandWords(words, depth, piped) {
   const graphql = words.includes("graphql") || words.some((w) => /\/graphql(?:\?.*)?$/.test(w));
   if (graphql) {
     if (words.some(graphqlArgument)) return true;
+    if (name === "gh") {
+      const inputs = words.flatMap((word, i) => word === "--input" ? [words[i + 1]] : word.startsWith("--input=") ? [word.slice(8)] : []);
+      if (inputs.length) {
+        // No file reads or evaluation of dynamic stdin. Only literal JSON
+        // supplied by a supported direct pipe or folded heredoc is inspectable.
+        const local = words.filter((word) => word.startsWith(literalData));
+        if (inputs.length !== 1 || inputs[0] !== "-" || local.length > 1 || hasInputRedirect(raw) ||
+          !inspectableGraphqlBody(local.length === 1 ? local[0].slice(literalData.length) : pipedBody)) return true;
+      }
+    }
     const stdin = words.some((w, i) => (w === "--input" && words[i + 1] === "-") || w === "--input=-" || w.endsWith("@-"));
     if (stdin && piped.some(graphqlArgument)) return true;
   }
@@ -76,10 +113,10 @@ function foldLiteralData(command) {
     const last = lines.findIndex((line, n) => n > i && (opener[1] ? line.replace(/^\t+/, "") : line) === delimiter);
     if (last <= i) continue;
     const body = lines.slice(i + 1, last).join("\n");
-    if (opener[4] && /[\x60\\]|\$\(/.test(body)) continue;
+    if (opener[4] && /[\x60\\$]/.test(body)) continue;
     if (/^\s*(?:gh\s+api|curl|cat)\b/.test(lines[i])) {
       const start = opener[0].indexOf("<<");
-      lines[i] = lines[i].slice(0, start) + " '" + body.replaceAll("'", "'\\''") + "' " + lines[i].slice(opener[0].length);
+      lines[i] = lines[i].slice(0, start) + " '" + literalData + body.replaceAll("'", "'\\''") + "' " + lines[i].slice(opener[0].length);
     }
     lines.splice(i + 1, last - i);
   }
@@ -117,20 +154,24 @@ function shellMerge(command, depth = 0) {
   command = withoutComments(foldLiteralData(command.replace(/\\\r?\n/g, "")));
   // Preserve command boundaries and quoted arguments; do not match mere quoted
   // documentation or an echo of a denied command.
-  let words = [], piped = [], end = 0;
+  let words = [], raw = [], piped = [], pipedBody, end = 0;
   for (const token of command.matchAll(commands)) {
     const separator = command.slice(end, token.index);
     if (/[;&|()\n]/.test(separator)) {
       // Only carry literal arguments across a direct pipe to a stdin consumer.
       const output = separator.trim() === "|" && ["printf", "echo", "cat"].includes(executable(words[0])) ? words.slice(1) : [];
-      if (commandWords(words, depth, piped)) return true;
+      const literal = separator.trim() === "|" ? pipeBody(words, raw) : undefined;
+      if (commandWords(words, depth, piped, pipedBody, raw)) return true;
       piped = output;
+      pipedBody = literal;
       words = [];
+      raw = [];
     }
     words.push(unquote(token[0]));
+    raw.push(token[0]);
     end = token.index + token[0].length;
   }
-  return commandWords(words, depth, piped);
+  return commandWords(words, depth, piped, pipedBody, raw);
 }
 
 const input = await Bun.stdin.json();
