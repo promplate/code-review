@@ -19,6 +19,7 @@ const pending=env.TEST_CASE==="pending" || (env.TEST_CASE==="retry"&&attempted);
 const ci={...ownJob,id:160059128197,name:"check",details_url:root+"51773582115/job/160059128197",status:pending?"in_progress":"completed",conclusion:pending?null:"success"};
 let value;
 if(args[0]==="api"){
+ if(args.includes("--slurp"))process.exit(1);
  if(path==="pulls/3184"){
   if(args.includes("--jq")){console.log("open "+h);process.exit(0)}
   if(env.GH_TOKEN!=="read-only-test")process.exit(90);
@@ -29,10 +30,17 @@ if(args[0]==="api"){
  else{
   if(env.GH_TOKEN!=="read-only-test")process.exit(90);
   if(path==="check-runs/160056680148")value=review;
-  else if(path?.startsWith("commits/"+h+"/check-runs?"))value=[{total_count:3,check_runs:[review,ownJob,ci]}];
+  else if(path?.startsWith("commits/"+h+"/check-suites?"))value={total_count:3};
+  else if(path?.startsWith("commits/"+h+"/check-runs?"))value={total_count:3,check_runs:[review,ownJob,ci]};
   else if(path?.startsWith("commits/"+h+"/status?")){
    if(env.TEST_CASE==="unknown")process.exit(1);
-   value=[{sha:h,total_count:0,statuses:[],state:"pending"}];
+   value={sha:h,total_count:0,statuses:[],state:"pending"};
+   if(env.TEST_CASE==="changed"||env.TEST_CASE==="stable"){
+    if(!args.includes("--paginate"))process.exit(1);
+    const statuses=Array.from({length:101},(_,i)=>({id:i+1,context:"ci-"+i,state:"success"}));
+    console.log(JSON.stringify({sha:h,total_count:101,statuses:statuses.slice(0,100),state:"success"}));
+    value={sha:h,total_count:101,statuses:statuses.slice(100),state:env.TEST_CASE==="changed"?"failure":"success"};
+   }
   }else process.exit(99);
  }
  console.log(JSON.stringify(value));process.exit(0);
@@ -87,6 +95,10 @@ test("every actual merge retry re-reads exact CI after backoff", () => {
     expect(retry.inventories).toHaveLength(2);
     expect(retry.stderr).toContain("Exact-head CI merge deferred: check");
   }
+});
+test("a context from the first page can fail while fetching the second page", () => {
+  expect(run("stable").merges).toHaveLength(1);
+  expect(run("changed").merges).toHaveLength(0);
 });
 test("status read uncertainty or PR base drift prevents any merge", () => {
   for (const policy of [true, false]) {

@@ -30,7 +30,8 @@ function fixture({ checks = structuredClone(actual), statuses = [], required = [
     let data;
     if (path.includes("/check-runs?")) {
       data = [{ total_count: checks.length, check_runs: checks.slice(0, 3) }, { total_count: checks.length, check_runs: checks.slice(3) }];
-    } else if (path.includes("/status?")) data = [{ total_count: statuses.length, sha: head, state: statuses.length ? "success" : "pending", statuses }];
+    } else if (path.includes("/check-suites?")) data = { total_count: 3 };
+    else if (path.includes("/status?")) data = [{ total_count: statuses.length, sha: head, state: statuses.length ? "success" : "pending", statuses }];
     else if (path === "actions/runs/51773582115") data = run ?? {
       id: 51773582115, path: ".github/workflows/before-and-after.yml", head_sha: head,
       repository: { full_name: repository }, head_repository: { full_name: repository },
@@ -87,6 +88,7 @@ describe("exact-head inventory", () => {
   });
   test("unknown, partial, capped, duplicates and wrong-head inventories fail closed", () => {
     const mutations = [
+      (path, rows) => path.includes("/check-suites?") ? { total_count: 1001 } : rows,
       (path, rows) => { if (path.includes("/check-runs?")) throw Error("403"); return rows; },
       (path, rows) => path.includes("/check-runs?") ? [{ total_count: 99, check_runs: green() }] : rows,
       (path, rows) => path.includes("/check-runs?") ? [{ total_count: 1000, check_runs: Array.from({ length: 1000 }, (_, i) => check(i + 1, "check")) }] : rows,

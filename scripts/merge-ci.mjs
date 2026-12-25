@@ -29,6 +29,9 @@ export function evaluateCI({ head, review, ownJob, required = [], repository, se
     (r.workflow === undefined || /^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(r.workflow)) &&
     (r.event === undefined || (r.workflow && ["pull_request", "push"].includes(r.event)))), "Invalid configured required checks");
   const checks = pageRows(api("commits/" + head + "/check-runs?filter=latest&per_page=100", true), "check_runs");
+  // GitHub searches only the latest 1,000 suites. A suite can have no runs.
+  const suites = api("commits/" + head + "/check-suites?per_page=1");
+  require(positive(suites.total_count) && suites.total_count < 1000, "Unknown or capped check suite inventory");
   const statusPages = api("commits/" + head + "/status?per_page=100", true);
   const statuses = pageRows(statusPages, "statuses");
   // The combined endpoint reports pending even when there are zero contexts.
@@ -85,6 +88,8 @@ export function evaluateCI({ head, review, ownJob, required = [], repository, se
   }
   if (failures.length) return { state: "blocked", reason: failures.join(", ") };
   if (pending.length) return { state: "pending", reason: pending.join(", ") };
+  // A context already read can change without changing the number of contexts.
+  require(statusPages.every((p) => p.state === (statuses.length ? "success" : "pending")), "Inconsistent combined status");
   return { state: "ready" };
 }
 
@@ -101,11 +106,14 @@ function main() {
   // may not have commit-status permission). Never print either credential.
   function api(path, paginated = false) {
     const args = ["api", "repos/" + repository + "/" + path];
-    if (paginated) args.push("--paginate", "--slurp");
-    return JSON.parse(execFileSync("gh", args, {
+    if (paginated) args.push("--paginate");
+    const options = { encoding: "utf8", timeout: 20_000, maxBuffer: 32 * 1024 * 1024 };
+    const response = execFileSync("gh", args, {
+      ...options, stdio: ["ignore", "pipe", "pipe"],
       env: { ...env, GH_TOKEN: env.REVIEW_ACTIONS_TOKEN },
-      encoding: "utf8", timeout: 20_000, maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
-    }));
+    });
+    // Older runner versions of gh support --paginate without --slurp.
+    return JSON.parse(paginated ? execFileSync("jq", ["-cs", "."], { ...options, input: response, stdio: "pipe" }) : response);
   }
   const pull = api("pulls/" + env.PR_NUMBER);
   const identity = (p) => [p.id, p.number, p.state, p.draft, p.head?.sha, p.head?.ref,
