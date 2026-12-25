@@ -26,7 +26,7 @@ function fixture(event: object = comment) {
   for (const file of ["github-env", "sse.jsonl", "check-runs.jsonl"]) writeFileSync(join(dir, file), "");
   writeFileSync(join(dir, "event.json"), JSON.stringify(event));
   const env = { ...process.env, REVIEW_HOSTED: "", PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, CODEX_HOME: dir, GITHUB_ACTION_PATH: root,
-    GITHUB_REPOSITORY: "owner/repo", GITHUB_REPOSITORY_ID: "23", GITHUB_ENV: join(dir, "github-env"), GITHUB_OUTPUT: join(dir, "github-output"),
+    GITHUB_REPOSITORY: "owner/repo", GITHUB_REPOSITORY_ID: "23", GITHUB_ENV: join(dir, "github-env"), GITHUB_OUTPUT: join(dir, "github-output"), GITHUB_PATH: join(dir, "github-path"),
     GITHUB_EVENT_PATH: join(dir, "event.json"), GITHUB_EVENT_NAME: "issue_comment", MODEL_NAME: "deepseek-flash", SESSION_KEY: "pr-7",
     PR_NUMBER: "7", HEAD_SHA: "head", HEAD_BRANCH: "", CHECK_ID: "10", REVIEW_ACTIONS_TOKEN: "token", BOT_LOGIN: "reviewer[bot]", PR_AUTHOR: "writer", GITHUB_RUN_ID: "12", GITHUB_WORKFLOW: "review", GITHUB_SERVER_URL: "https://github.com",
     EYES_REACTION_ID: "", EYES_REACTION_PATH: "", DEFAULT_BRANCH: "main", DETAILS_URL: "" };
@@ -161,7 +161,18 @@ test.each([
   ["missing", 1, "find codex on PATH after installation"],
   ["version", 29, "run codex --version"],
 ] as const)("a silent Codex setup failure reaches the check (%s)", (mode, code, operation) => {
-  const setup = fixture(), script = `
+  const parent = mkdtempSync(join(tmpdir(), "review-parent-")); homes.push(parent);
+  const parentPath = join(parent, "path"), ambientPath = process.env.GITHUB_PATH;
+  writeFileSync(parentPath, "parent sentinel\n");
+  // Exercise the same inherited Actions environment as an actual review job.
+  const setup = (() => {
+    try { process.env.GITHUB_PATH = parentPath; return fixture(); }
+    finally {
+      if (ambientPath === undefined) delete process.env.GITHUB_PATH;
+      else process.env.GITHUB_PATH = ambientPath;
+    }
+  })();
+  const script = `
     PATH=/no/tools
     git() { :; }; bash() { :; }; mkdir() { :; }; file() { :; }
     bun() { [ "$MODE" != install ] || { echo "$CODEX_VERSION" >&2; return 17; }; }
@@ -173,6 +184,9 @@ test.each([
   expect(result.stderr.toString().trim()).toBe(`::error::${summary}`);
   expect(result.stdout.toString()).toBe("");
   expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toBe(`error=${summary}\n`);
+  expect(readFileSync(parentPath, "utf8")).toBe("parent sentinel\n");
+  if (mode === "missing") expect(readFileSync(join(setup.dir, "github-path"), "utf8")).toBe(join(setup.dir, "codex/node_modules/.bin") + "\n");
+  else expect(existsSync(join(setup.dir, "github-path"))).toBe(false);
   executable(setup.dir, "gh", '#!/bin/sh\ncat > "$RUNNER_TEMP/closed.json"\n');
   const close = "Close check run on failure or cancellation";
   expect(step(close).env.CONFIGURE_ERROR).toBe(`\${{ steps.${step("Configure codex").id}.outputs.error }}`);
