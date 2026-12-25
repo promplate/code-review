@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
 # Source this file to keep the selected executable and runtime in the calling shell.
-[ "$AGENT" = true ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID -X PATCH \
-  -f "output[title]=Review in progress…" -f "output[summary]=Open the run log to follow the review." </dev/null > /dev/null
+# Hosted reviews and Actions without config files still need the identity lookup.
+bot_id=${REVIEW_BOT_ID:-}
+if [ "${REVIEW_HOSTED:-}" = true ] || [ -z "$bot_id" ]; then bot_id=$(bash "$GITHUB_ACTION_PATH/scripts/review-identity.sh"); fi
 # The checkout keeps no credentials, so git fetches with the refreshed token as well; the empty helper skips credentials the runner's own helpers hold.
 # Reused checkouts already have both helpers; a plain set refuses to overwrite multiple values.
 git config --replace-all credential.https://github.com.helper ""
 git config --add credential.https://github.com.helper "!gh auth git-credential"
 # Local commits and merges need an identity too; linked worktrees share this checkout's config.
 git config user.name "$BOT_LOGIN"
-# gh prints HTTP error bodies to stdout, so use only the successful attempt's ID.
-bash "$GITHUB_ACTION_PATH/scripts/retry.sh" bash -ec '
-  bot_id=$(gh api "users/$BOT_LOGIN" --jq .id)
-  git config user.email "$bot_id+$BOT_LOGIN@users.noreply.github.com"
-' </dev/null
+git config user.email "$bot_id+$BOT_LOGIN@users.noreply.github.com"
 # Only these fixed operation names and the exit code may reach a public check. Installer output can contain private registry URLs.
 configure_failed() {
   configure_error="Could not $1 (exit $2)."
