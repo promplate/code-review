@@ -225,7 +225,23 @@ test("a truncated final activity is reported without emitting or consuming it", 
   expect(await mux(dir, true).finish() === render("injected", [last]).toString()).toBe(true);
 });
 
-test.each(["{broken}\n", "123\n", JSON.stringify("unfinished tool record\n")])("invalid or unfinished tool framing cannot leak into the visible log (%j)", async frame => {
+test("only Actions GraphQL tool frames defer rendering to the mux", async () => {
+  const call = (query: string) => ({ type: "item.completed", item: { type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query } } });
+  const valid = call('fragment fields on User { login } query Read { me: viewer { ...fields } } # 字🙂');
+  const broken = call('query Bad { viewer( }');
+  const frame = render("codex", [valid], true);
+  expect(JSON.parse(frame.toString())).toMatchObject({ graphql: valid.item.arguments.query, group: "::group::gh.graphql" });
+  expect(typeof JSON.parse(render("codex", [valid], true, "true").toString())).toBe("string");
+  const log = mux(fixture()), split = frame.indexOf(Buffer.from("🙂")) + 1;
+  log.child.stdin.write(frame.subarray(0, split));
+  log.child.stdin.write(Buffer.concat([frame.subarray(split), render("codex", [broken, tool(7)], true)]));
+  const blocks = groups(await log.finish());
+  expect(blocks.map(({ title }) => title)).toEqual(["gh.graphql Read", "gh.graphql", "$ tool-7"]);
+  expect(blocks[0].body.join("\n")).toContain("me: viewer {\n    ...fields\n  }\n} # 字🙂");
+  expect(blocks[1].body).toEqual([broken.item.arguments.query]);
+});
+
+test.each(["{broken}\n", "123\n", '{"graphql":"{ viewer { login } }"}\n', JSON.stringify("unfinished tool record\n")])("invalid or unfinished tool framing cannot leak into the visible log (%j)", async frame => {
   const log = mux(fixture());
   log.child.stdin.write(frame);
   expect(await log.finish(false)).toBe("");

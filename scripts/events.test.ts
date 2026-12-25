@@ -1501,39 +1501,151 @@ test("MCP calls fold input and result into one block", () => {
   expect(started.stdout.toString()).toBe("");
 });
 
+function mcpLog(item: object, hosted = false) {
+  const env = { ...fixture().env, REVIEW_HOSTED: String(hosted) };
+  const result = Bun.spawnSync(["jq", "--unbuffered", "-c", "-L", scripts, "-f", join(scripts, "codex-log.jq")], {
+    stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n"), env,
+  });
+  expect(result.exitCode).toBe(0);
+  const mux = Bun.spawnSync([process.execPath, "--no-install", `--config=${join(scripts, "review-bun.toml")}`, join(scripts, "log-mux.mjs")], { env, stdin: result.stdout });
+  expect(mux.stderr.toString()).toBe("");
+  expect(mux.exitCode).toBe(0);
+  return mux.stdout.toString().slice(0, -1);
+}
+
 test("GraphQL MCP calls highlight their query and jq filter before the YAML result", () => {
-  const log = (item: object) => {
-    const result = Bun.spawnSync(["jq", "--unbuffered", "-c", "-L", join(root, "scripts"), "-f", join(root, "scripts/codex-log.jq")], {
-      stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n"), env: { ...process.env, REVIEW_HOSTED: "" },
-    });
-    expect(result.exitCode).toBe(0);
-    return JSON.parse(result.stdout.toString()) as string;
-  };
   const call = { type: "mcp_tool_call", server: "github", tool: "github_graphql", status: "completed", error: null,
-    arguments: { query: "query Q($id: ID!) { node(id: $id) { id } } # c", jq: ".a.b | select(.c)" },
+    arguments: { query: "query Q($id: ID!) { node(id: $id) { id } } # c", jq: "\n  .a.b | select(.c)\n" },
     result: { content: [{ type: "text", text: "name: x\nlist:\n  - item: true\n" }] } };
-  const output = log(call);
-  expect(output).toContain("::group::github.github_graphql {\u001b[36m\"query\"\u001b[0m:");
-  expect(output).toContain("\n\u001b[36mquery\u001b[0m\n\u001b[35mquery\u001b[0m \u001b[36mQ\u001b[0m(\u001b[36m$id\u001b[0m: \u001b[36mID\u001b[0m!) { node(id: \u001b[36m$id\u001b[0m) { id } } \u001b[90m# c\u001b[0m\n");
-  expect(output).toContain("\u001b[36mjq\u001b[0m\n\u001b[36m.a.b\u001b[0m \u001b[1m|\u001b[0m select\u001b[1m(\u001b[0m\u001b[36m.c\u001b[0m\u001b[1m)\u001b[0m\n");
+  const output = mcpLog(call);
+  expect(Bun.stripANSI(output)).toBe(`::group::github.github_graphql Q
+query Q($id: ID!) {
+  node(id: $id) {
+    id
+  }
+} # c
+| jq .a.b | select(.c)
+
+name: x
+list:
+  - item: true
+::endgroup::\n`);
+  expect(output).toContain("\u001b[90m|\u001b[0m \u001b[1;36mjq\u001b[0m \u001b[36m.a.b\u001b[0m \u001b[1m|\u001b[0m select\u001b[1m(\u001b[0m\u001b[36m.c\u001b[0m\u001b[1m)\u001b[0m\n");
   expect(output).toContain("\u001b[36mname\u001b[0m\u001b[1m:\u001b[0m x\n\u001b[36mlist\u001b[0m\u001b[1m:\u001b[0m\n  - \u001b[36mitem\u001b[0m\u001b[1m:\u001b[0m \u001b[35mtrue\u001b[0m\n");
   // Non-GraphQL MCP results still detect YAML, while plain text stays grey.
-  expect(log({ ...call, tool: "fetch_file" })).toContain("\u001b[36mname\u001b[0m\u001b[1m:\u001b[0m x");
-  expect(log({ ...call, tool: "fetch_file", result: { content: [{ type: "text", text: "plain result" }] } })).toContain("\u001b[90mplain result\u001b[0m");
+  expect(mcpLog({ ...call, tool: "fetch_file" })).toContain("\u001b[36mname\u001b[0m\u001b[1m:\u001b[0m x");
+  expect(mcpLog({ ...call, tool: "fetch_file", result: { content: [{ type: "text", text: "plain result" }] } })).toContain("\u001b[90mplain result\u001b[0m");
   // Colouring punctuation must not restore group markers when the viewer strips ANSI escapes.
-  const replay = log({ ...call, arguments: { query: "query { viewer { login } } # note  \r\n", jq: ".items[group]" },
-    result: { content: [{ type: "text", text: "name: 字🙂\nbody: |\n  ::endgroup::\n  [group]" }] } }).replace(/\u001b\[[0-9;]*m/g, "");
+  const replay = Bun.stripANSI(mcpLog({ ...call, arguments: { query: "query { viewer { login } } # note  \r\n", jq: ".items[group]" },
+    result: { content: [{ type: "text", text: "name: 字🙂\nbody: |\n  ::endgroup::\n  [group]" }] } }));
   expect(replay).toContain("# note\n");
   expect(replay).toContain(".items[\u200bgroup]");
   expect(replay).toContain("name: 字🙂\nbody: |\n  :\u200b:endgroup::\n  [\u200bgroup]");
   // The byte limit applies to each input and result independently.
   const long = "字".repeat(10923);
   const query = "query { viewer { login } } # " + long, jq = ".items # " + long, text = "name: x\nbody: " + long;
-  const large = log({ ...call, arguments: { query, jq }, result: { content: [{ type: "text", text }] } });
-  for (const value of [query, jq, text]) expect(large).toContain("\n" + value + "\n");
+  const large = mcpLog({ ...call, arguments: { query, jq }, result: { content: [{ type: "text", text }] } });
+  expect(large).toContain(`\n${query}\n\u001b[90m|\u001b[0m \u001b[1;36mjq\u001b[0m ${jq}\n\n${text}\n`);
   // A failed call can have a malformed argument beyond the title preview.
-  const failed = log({ ...call, arguments: { query, jq: ["invalid filter"] }, result: null, error: { message: "expected a string" } });
+  const failed = mcpLog({ ...call, arguments: { query, jq: ["invalid filter"] }, result: null, error: { message: "expected a string" } });
   expect(failed).toContain('"invalid filter"');
+});
+
+test("GraphQL names follow their role rather than capitalization or spelling", () => {
+  const query = `query read($ids:[nodeId!]!){Hits:search(query:"字🙂 # { }",type:ISSUE,first:2) @include(if:true){... on Issue{__typename field2 ...info}}} fragment info on Issue{title}`;
+  const rendered = mcpLog({ type: "mcp_tool_call", server: "gh", tool: "github_graphql", arguments: { query } });
+  for (const [text, tone] of Object.entries({ query: "35", read: "1;36", $ids: "95", nodeId: "1;33", "!": "1", Hits: "1;34", search: "36", type: "94", ISSUE: "93", "2": "33",
+    "@include": "1;95", true: "1;35", "...": "1", on: "35", Issue: "1;33", __typename: "1;94", field2: "36", info: "1;32", fragment: "35", '"字🙂 # { }"': "32", "{": "90" })) {
+    expect(rendered).toContain(`\u001b[${tone}m${text}\u001b[0m`);
+  }
+  expect(rendered).toContain("\u001b[94mquery\u001b[0m");
+  expect(Bun.stripANSI(rendered)).toBe(`::group::gh.github_graphql read
+query read($ids: [nodeId!]!) {
+  Hits: search(query: "字🙂 # { }", type: ISSUE, first: 2) @include(if: true) {
+    ... on Issue {
+      __typename
+      field2
+      ...info
+    }
+  }
+}
+
+fragment info on Issue {
+  title
+}
+::endgroup::\n`);
+});
+
+test("GraphQL titles follow the selected operation and preserve field boundaries", () => {
+  const call = { type: "mcp_tool_call", server: "api", tool: "graphql" };
+  const query = "query Read { viewer { id } } mutation Write { save { id } }";
+  expect(Bun.stripANSI(mcpLog({ ...call, arguments: { query, operationName: "Write" } }))).toStartWith("::group::api.graphql Write\n");
+  for (const newline of ["\n", "\r", "\r\n"]) {
+    const args = { query: `{viewer${newline}rateLimit}` };
+    expect(Bun.stripANSI(mcpLog({ ...call, arguments: args }))).toStartWith("::group::api.graphql viewer\n{\n  viewer\n  rateLimit\n}");
+  }
+});
+
+test("standalone GraphQL highlighting preserves layout and recognizes schema definitions", async () => {
+  const { highlightGraphQL } = await import("./graphql-log.mjs");
+  const schema = "interface node { id: ID! }\ntype User implements node { id: ID!, tags: [String!]! }\nenum State { OPEN CLOSED }\n";
+  const { code: rendered } = highlightGraphQL(schema);
+  expect(Bun.stripANSI(rendered)).toBe(schema);
+  for (const keyword of ["interface", "type", "implements", "enum"]) expect(rendered).toContain(`\u001b[35m${keyword}\u001b[0m`);
+  expect(rendered).toContain("\u001b[1;33mnode\u001b[0m");
+  expect(rendered).toContain("\u001b[93mOPEN\u001b[0m");
+});
+
+test("GraphQL formatting keeps defaults, comments and operation names without expanding pathological input", async () => {
+  const { highlightGraphQL } = await import("./graphql-log.mjs");
+  const { parse } = await import("./vendor/graphql.mjs");
+  const query = `query read($v: Input = {a: [1 true null], b: -1.2e3}) { x: field(arg:$v) { ... # note\n fields } } fragment fields on User { name # field\n, id }`;
+  const { title, code } = highlightGraphQL(query);
+  expect(title).toBe("read");
+  expect(code).toContain("\u001b[90m# note\u001b[0m");
+  expect(Bun.stripANSI(code)).toContain("name # field\n  , id");
+  expect(parse(Bun.stripANSI(code), { noLocation: true })).toEqual(parse(query, { noLocation: true }));
+  expect(highlightGraphQL(Bun.stripANSI(code)).code).toBe(code);
+  for (const source of ["{a".repeat(65) + "}".repeat(65), `{f(v:${"[".repeat(10000)}0${"]".repeat(10000)})}`]) expect(highlightGraphQL(source).code).toBe(source);
+});
+
+test("large GraphQL queries stay complete without disabling multiline jq or YAML highlighting", () => {
+  const query = `query Read { ${Array.from({ length: 800 }, (_, i) => `item${i}: node(id: "${i}") { id }`).join(" ")} } # `;
+  const limit = query.padEnd(32768, "x"), over = limit.slice(0, -1) + "字";
+  const jq = Array(70).fill(".value").join("\n| "), text = "- number: 1\n".repeat(70).trimEnd();
+  const log = (query: string) => mcpLog({ type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query, jq }, result: { content: [{ type: "text", text }] } });
+  expect(log(limit)).toContain("\u001b[35mquery\u001b[0m");
+  const rendered = log(over);
+  expect(rendered).toContain(`\n${over}\n`);
+  expect(rendered.split("\u001b[36m.value\u001b[0m")).toHaveLength(71);
+  expect(rendered.split("\u001b[36mnumber\u001b[0m")).toHaveLength(71);
+  expect(Bun.stripANSI(rendered)).toContain(`\n| jq ${jq}\n\n${text}\n`);
+});
+
+test("GraphQL anonymous calls name the root field and keep input objects inline", () => {
+  const query = `# query Fake { ignored }
+  query($login: String!) { userAlias:user(login:$login){repositories(orderBy:{field:CREATED_AT,direction:DESC}){totalCount}} }`;
+  const rendered = mcpLog({ type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query, variables: { login: "demo" } }, result: { structured_content: { count: 7 } } });
+  const plain = Bun.stripANSI(rendered);
+  expect(plain).toStartWith("::group::gh.graphql user\n# query Fake { ignored }\nquery($login: String!) {\n  userAlias: user(login: $login) {");
+  expect(plain).toContain("\n    repositories(orderBy: {field: CREATED_AT, direction: DESC}) {\n      totalCount\n    }\n  }\n}");
+  expect(plain).toEndWith('\n{\n  "variables": {\n    "login": "demo"\n  }\n}\n\n{"count":7}\n::endgroup::\n');
+});
+
+test("GraphQL formatting preserves block strings and cannot create workflow commands", () => {
+  const item = { type: "mcp_tool_call", server: "gh", tool: "graphql" };
+  const query = `mutation post { send(input:{body:"""字🙂 { # not a comment
+  ::endgroup::
+  [group]
+  \\"""quoted\\"""""",flags:[ group ],more:[endgroup ]}) { ok } }`;
+  const rendered = mcpLog({ ...item, arguments: { query } });
+  const plain = Bun.stripANSI(rendered);
+  expect(plain).toStartWith("::group::gh.graphql post\nmutation post {\n  send(input: {body:");
+  expect(plain).toContain('字🙂 { # not a comment\n  :\u200b:endgroup::\n  [\u200bgroup]\n  \\"""quoted\\""""""');
+  expect(plain).not.toMatch(/\[(?:end)?group\]/);
+  expect(plain.match(/^\s*::\w+::/gm)?.map(s => s.trim())).toEqual(["::group::", "::endgroup::"]);
+  const broken = 'query Broken { search(query: "unfinished';
+  expect(mcpLog({ ...item, arguments: { query: broken }, error: { message: "syntax error" } })).toContain(`\n${broken}\n\n\u001b[31msyntax error`);
 });
 
 test.each([false, true])("GraphQL MCP calls keep hosted JSON arguments (long query: %s)", (long) => {
@@ -1541,11 +1653,7 @@ test.each([false, true])("GraphQL MCP calls keep hosted JSON arguments (long que
   const args = { query, jq: ".data.viewer", variables: { id: 7 } };
   const item = { type: "mcp_tool_call", server: "github", tool: "github_graphql", arguments: args,
     result: { content: [{ type: "text", text: "viewer: demo\nid: 7" }] } };
-  const result = Bun.spawnSync(["jq", "--unbuffered", "-c", "-L", scripts, "-f", join(scripts, "codex-log.jq")], {
-    stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n"), env: { ...process.env, REVIEW_HOSTED: "true" },
-  });
-  expect(result.exitCode).toBe(0);
-  const log = (JSON.parse(result.stdout.toString()) as string).replace(/\u001b\[[0-9;]*m/g, "");
+  const log = Bun.stripANSI(mcpLog(item, true));
   const json = JSON.stringify(args);
   const title = long ? [...json].slice(0, 160).join("") + "…" : json;
   expect(log).toBe(`::group::github.github_graphql ${title}\n${long ? json + "\n" : ""}viewer: demo\nid: 7\n::endgroup::\n`);

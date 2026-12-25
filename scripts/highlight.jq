@@ -16,7 +16,7 @@ def scan($pattern; $tones):
   | ($result.parts + (if $result.at < ($text | length) then [$text[$result.at:]] else [] end)) | join("");
 
 # Highlighters take one string; strip trailing spaces before colouring so escapes never hide them.
-def trim_lines: gsub("(?m)[ \t]+$"; "");
+def trim_lines: gsub("(?m)(?<![ \t])[ \t]+$"; "");
 
 # JSON values and previews keep the colours jq itself prints in a terminal.
 def hkey: tojson | paint("36"; .);
@@ -90,20 +90,7 @@ def shell:
     )
   | .parts | join("");
 # Long command titles stay plain: highlighting a huge inline script costs more than the title is worth.
-def shell_title: if utf8bytelength <= 16384 then gsub("\r"; "") | gsub("(?m)[ \t]+$"; "") | shell else . end;
-
-# GraphQL operations: comments grey, strings green, variables cyan, keywords magenta, types cyan, numbers yellow.
-def graphql:
-  trim_lines | scan(
-    "(?<comment>#[^\\n]*)"
-    + "|(?<block>\"\"\"[\\s\\S]*?\"\"\")"
-    + "|(?<str>\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"?)"
-    + "|(?<var>\\$[A-Za-z_][A-Za-z0-9_]*)"
-    + "|(?<keyword>(?<![\\w$])(?:query|mutation|subscription|fragment|on|true|false|null)(?![\\w]))"
-    + "|(?<type>(?<![\\w$])[A-Z][A-Za-z0-9_]*(?![\\w]))"
-    + "|(?<number>-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)"
-    + "|(?<directive>@[A-Za-z_][A-Za-z0-9_]*)";
-    {comment: "90", block: "32", str: "32", var: "36", keyword: "35", type: "36", number: "33", directive: "33"});
+def shell_title: if utf8bytelength <= 16384 then gsub("\r"; "") | trim_lines | shell else . end;
 
 # YAML blocks: keys cyan, strings green, keywords magenta, numbers yellow, comments grey and markers yellow.
 def yaml:
@@ -152,7 +139,8 @@ def highlight($language):
   if type != "string" then .
   elif $language == "shell" then shell
   elif ($language == "json" or $language == "jsontext") then if utf8bytelength <= 65536 then jsontext else . end
-  elif $language == "graphql" then if utf8bytelength <= 32768 then graphql else . end
-  elif $language == "yaml" then if utf8bytelength <= 32768 then yaml else . end
-  elif $language == "jq" then if utf8bytelength <= 32768 then jq_filter else . end
+  # YAML and jq tokens stay on one line. Batch lines so each match scans only a short prefix.
+  elif ($language == "yaml" or $language == "jq") and utf8bytelength <= 32768 then
+    split("\n") | [range(0; length; 32) as $i | .[$i:$i + 32] | join("\n")
+      | if $language == "yaml" then yaml else jq_filter end] | join("\n")
   else . end;

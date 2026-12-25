@@ -1,4 +1,4 @@
-// jq encodes each complete formatted record as one JSON string. Only this process writes the two streams to stdout.
+// jq emits one JSON record per line. Only GraphQL calls in Actions need formatting here.
 import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
@@ -10,8 +10,7 @@ try { offset = Number(readFileSync(cursor, "utf8")); }
 catch (error) { if (error.code !== "ENOENT") throw error; }
 if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid activity log cursor");
 
-function writeRecord(frame) {
-  const record = JSON.parse(frame.toString("utf8"));
+function writeRecord(record) {
   if (typeof record !== "string") throw new Error("Expected a formatted log string");
   // Preserve jq -r's trailing newline. A pipe may accept only part of a large UTF-8 record at a time.
   const bytes = Buffer.from(record + "\n");
@@ -27,7 +26,7 @@ function frames(emit) {
         const tail = chunk.subarray(start, end);
         const frame = parts.length ? Buffer.concat([...parts, tail]) : tail;
         parts = [];
-        emit(frame);
+        emit(JSON.parse(frame.toString("utf8")), frame.length + 1);
       }
       // Own the unfinished bytes: the file reader reuses its fixed-size buffer on the next read.
       if (start < chunk.length) parts.push(Buffer.from(chunk.subarray(start)));
@@ -36,9 +35,9 @@ function frames(emit) {
   };
 }
 
-const activity = frames(frame => {
-  writeRecord(frame);
-  offset += frame.length + 1;
+const activity = frames((record, size) => {
+  writeRecord(record);
+  offset += size;
   writeFileSync(cursor, String(offset));
 });
 const buffer = Buffer.allocUnsafe(64 * 1024);
@@ -72,7 +71,11 @@ try {
       // Bun reports timer exceptions without stopping the loop; never consume more bytes after a failed frame.
       catch (error) { console.error(error); process.exit(1); }
     }, 50);
-    const tools = frames(frame => { drain(); writeRecord(frame); });
+    const tools = frames(record => {
+      drain();
+      if (typeof record?.graphql === "string" && record.group?.startsWith("::group::")) record = require("./graphql-log.mjs").graphqlLog(record);
+      writeRecord(record);
+    });
     for await (const chunk of Bun.stdin.stream()) tools.push(Buffer.from(chunk));
     if (tools.pending) throw new Error("Incomplete tool log record");
     drain();
