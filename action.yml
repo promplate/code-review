@@ -685,9 +685,9 @@ runs:
       run: |
         # These files configure how Codex runs, so they come from the default branch rather than the change under review.
         mkdir -p "$CODEX_HOME"
-        error=$(mktemp)
+        errors=$(mktemp -d)
         catalog=$(mktemp "$CODEX_HOME/models.json.XXXXXX")
-        trap 'rm -f "$error" "$catalog"' EXIT
+        trap 'rm -f "$errors/auth" "$errors/catalog" "$catalog"; rmdir "$errors"' EXIT
         # Each attempt replaces its file, so an error response cannot prefix a successful retry's body.
         # A 404 is permanent: a file only this branch has becomes a warning, while one nobody has stays a wrong input.
         fetch() {
@@ -697,14 +697,27 @@ runs:
             cat "$3" >&2; rm -f "$2"
             if [ -n "$4" ] && grep -q "HTTP 404" "$3" && git cat-file -e "HEAD:$5" 2> /dev/null; then echo "::warning::$4"; exit 0; fi
             exit 1
-          ' _ "$endpoint" "$2" "$error" "$3" "$1" </dev/null || {
+          ' _ "$endpoint" "$2" "$errors/$3" "$4" "$1" </dev/null || {
             echo "Failed to fetch $endpoint" >&2
             return 1
           }
         }
-        [ -n "$CODEX_AUTH" ] || [ -z "$AUTH_FILE" ] || fetch "$AUTH_FILE" "$RUNNER_TEMP/auth.json"
+        # The App identity and both default-branch files are independent. Drain every request before publishing any outputs.
+        pids=()
+        if [ -z "$CODEX_AUTH" ] && [ -n "$AUTH_FILE" ]; then
+          fetch "$AUTH_FILE" "$RUNNER_TEMP/auth.json" auth "" &
+          pids+=("$!")
+        fi
         if [ -z "$CATALOG" ] && [ -n "$CATALOG_FILE" ]; then
-          fetch "$CATALOG_FILE" "$catalog" "The model-catalog-file is only on this branch; continuing without the catalog override."
+          fetch "$CATALOG_FILE" "$catalog" catalog "The model-catalog-file is only on this branch; continuing without the catalog override." &
+          pids+=("$!")
+        fi
+        failed=false
+        bot_id=$(bash "$GITHUB_ACTION_PATH/scripts/review-identity.sh") || failed=true
+        for pid in "${pids[@]}"; do wait "$pid" || failed=true; done
+        [ "$failed" = false ] || exit 1
+        echo "bot-id=$bot_id" >> "$GITHUB_OUTPUT"
+        if [ -z "$CATALOG" ] && [ -n "$CATALOG_FILE" ]; then
           # Only this download enables the override; a missing file leaves any catalog installed by setup intact.
           if [ -f "$catalog" ]; then
             mv "$catalog" "$CODEX_HOME/models.json"
@@ -724,6 +737,7 @@ runs:
         CATALOG: ${{ inputs.model-catalog }}
         # A literal catalog still wins; only a download that landed enables the file.
         MODEL_CATALOG: ${{ inputs.model-catalog || steps.catalog.outputs.loaded }}
+        REVIEW_BOT_ID: ${{ steps.catalog.outputs.bot-id }}
         CODEX_VERSION: ${{ inputs.codex-version }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: |

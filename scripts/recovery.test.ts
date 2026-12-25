@@ -68,9 +68,36 @@ function gate(setup: ReturnType<typeof fixture>, extraEnv: Record<string, string
 
 afterEach(() => { for (const dir of homes.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
+function configApi(dir: string, files: string) {
+  executable(dir, "gh", `#!/bin/sh
+case "$2" in
+  'users/reviewer[bot]') echo 12345; exit 0 ;;
+  repos/owner/repo/check-runs/10) exit 0 ;;
+esac
+${files}`);
+}
+
+test.each(["", "auth", "catalog", "identity", "check"])("configuration requests overlap and fail together (failed request: %s)", failed => {
+  const setup = fixture();
+  executable(setup.dir, "gh", `#!${process.execPath}
+import { existsSync, writeFileSync } from "node:fs";
+const dir = process.env.RUNNER_TEMP + "/", endpoint = process.argv[3];
+const name = endpoint.startsWith("users/") ? "identity" : endpoint.includes("check-runs/") ? "check" : endpoint.split("/").pop();
+writeFileSync(dir + name, "");
+const ready = () => ["auth", "catalog", "identity", "check"].every(key => existsSync(dir + key));
+for (let i = 0; i < 100 && !ready(); i++) await Bun.sleep(10);
+if (!ready() || process.env.FAIL_REQUEST === name) process.exit(1);
+console.log(name === "identity" ? "12345" : "{}");
+`);
+  const result = run("Fetch config files", setup, { AGENT: "false", AUTH_FILE: "auth", CATALOG_FILE: "catalog", FAIL_REQUEST: failed });
+  expect(result.exitCode).toBe(failed ? 1 : 0);
+  expect(existsSync(setup.env.GITHUB_OUTPUT)).toBe(!failed);
+  expect(existsSync(join(setup.dir, "models.json"))).toBe(!failed);
+});
+
 test("a model catalog download discards a failed attempt's response", () => {
   const setup = fixture();
-  executable(setup.dir, "gh", `#!/bin/sh
+  configApi(setup.dir, `
 [ "$*" = "api repos/owner/repo/contents/.github/models.json -H Accept: application/vnd.github.raw" ] || exit 1
 if [ ! -f "$RUNNER_TEMP/attempt" ]; then
   touch "$RUNNER_TEMP/attempt"
@@ -82,7 +109,7 @@ printf '%s' '{"models":[{"slug":"review-model"}]}'
 `);
   expect(run("Fetch config files", setup, { CATALOG_FILE: ".github/models.json" }).exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.dir, "models.json"), "utf8"))).toEqual({ models: [{ slug: "review-model" }] });
-  expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toBe("loaded=true\n");
+  expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toBe("bot-id=12345\nloaded=true\n");
 });
 
 test.each([false, true])("a missing model catalog preserves supplied configuration (existing catalog: %s)", (existing) => {
@@ -90,7 +117,7 @@ test.each([false, true])("a missing model catalog preserves supplied configurati
   const catalog = join(setup.dir, "models.json"), contents = '{"models":[{"slug":"setup-model"}]}';
   if (existing) writeFileSync(catalog, contents);
   executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
-  executable(setup.dir, "gh", `#!/bin/sh
+  configApi(setup.dir, `
 echo "$*" >> "$RUNNER_TEMP/requests"
 echo 'gh: Not Found (HTTP 404)' >&2
 exit 1
@@ -102,7 +129,7 @@ exit 1
   expect(readFileSync(join(setup.dir, "requests"), "utf8")).toBe("api repos/owner/repo/contents/.github/codex-models.json -H Accept: application/vnd.github.raw\n");
   expect(existsSync(catalog)).toBe(existing);
   if (existing) expect(readFileSync(catalog, "utf8")).toBe(contents);
-  expect(existsSync(setup.env.GITHUB_OUTPUT)).toBe(false);
+  expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toBe("bot-id=12345\n");
   // The config keeps whatever catalog it names, since nothing points Codex at a file that never landed.
   expect(step("Fetch config files").id).toBe("catalog");
   expect(step("Configure codex").env.MODEL_CATALOG).toBe("${{ inputs.model-catalog || steps.catalog.outputs.loaded }}");
@@ -119,16 +146,16 @@ exit 1
 test("fetching credentials does not enable an existing model catalog", () => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "models.json"), '{"models":[]}');
-  executable(setup.dir, "gh", `#!/bin/sh\nprintf '%s' '{"token":"file"}'\n`);
+  configApi(setup.dir, `printf '%s' '{"token":"file"}'\n`);
   expect(run("Fetch config files", setup, { AUTH_FILE: ".github/auth.json", CATALOG_FILE: "", CATALOG: "", CODEX_AUTH: "" }).exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.dir, "auth.json"), "utf8"))).toEqual({ token: "file" });
-  expect(existsSync(setup.env.GITHUB_OUTPUT)).toBe(false);
+  expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toBe("bot-id=12345\n");
 });
 
 test("a catalog path that neither the default branch nor this one has still fails", () => {
   const setup = fixture();
   executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
-  executable(setup.dir, "gh", `#!/bin/sh
+  configApi(setup.dir, `
 echo "$*" >> "$RUNNER_TEMP/requests"
 echo 'gh: Not Found (HTTP 404)' >&2
 exit 1
@@ -145,7 +172,7 @@ test("model catalog fetches retry server errors but fail fast on permission erro
   for (const status of [403, 503]) {
     const setup = fixture();
     executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
-    executable(setup.dir, "gh", `#!/bin/sh
+    configApi(setup.dir, `
 echo "$*" >> "$RUNNER_TEMP/requests"
 echo 'gh: HTTP ${status}' >&2
 exit 1
@@ -212,7 +239,7 @@ test.each([false, true])("config files preserve the model's session identity and
   executable(setup.dir, "git", "#!/bin/sh\nexit 0\n");
   executable(setup.dir, "codex", "#!/bin/sh\necho codex-cli\n");
   executable(setup.dir, "gh", `#!/bin/sh
-if [ "$*" = 'api users/reviewer[bot] --jq .id' ]; then echo 12345; exit 0; fi
+if [ "$*" = 'api users/reviewer[bot] --jq .id' ]; then mkdir "$RUNNER_TEMP/identity" || exit 1; echo 12345; exit 0; fi
 echo "$*" >> "$RUNNER_TEMP/requests"
 [ "$OVERRIDE" != true ] || exit 1
 case "$*" in
@@ -243,7 +270,9 @@ esac
   expect(run("Resolve the review target", setup, inputs).exitCode).toBe(0);
   expect(emitted().MODEL_NAME).toBe(override ? "literal-model" : "file-model");
   expect(run("Fetch config files", setup, { ...inputs, ...emitted() }).exitCode).toBe(0);
-  expect(run("Configure codex", setup, { ...inputs, ...emitted() }).exitCode).toBe(0);
+  expect(step("Configure codex").env.REVIEW_BOT_ID).toBe("${{ steps.catalog.outputs.bot-id }}");
+  const REVIEW_BOT_ID = /^bot-id=(.*)$/m.exec(readFileSync(setup.env.GITHUB_OUTPUT, "utf8"))![1];
+  expect(run("Configure codex", setup, { ...inputs, ...emitted(), REVIEW_BOT_ID }).exitCode).toBe(0);
   const home = emitted().CODEX_HOME;
   const config = Bun.TOML.parse(readFileSync(join(home, "config.toml"), "utf8"));
   expect(config.model).toBe(override ? "literal-model" : "file-model");
