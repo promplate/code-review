@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Store session snapshots under refs/<prefix>/<hash> so they never consume Actions artifact storage.
 # Each changed snapshot appends a commit containing the complete session.
-# Usage: session-ref.sh find <session-key> | restore <session-key> <dir> | save <session-key>
+# Usage: session-ref.sh find <session-key> | restore <session-key> <dir> [commit] | save <session-key>
 set -euo pipefail
 
 # Snapshot Git commands operate on a temporary repository, including its index and object database.
@@ -142,9 +142,14 @@ require_snapshot_url() {
 
 # Fetch by object ID so a concurrent ref change cannot substitute another commit.
 prepare() {
-  local work=$1 ref=$2 tip cache
+  local work=$1 ref=$2 tip=${3:-} cache
   unset GIT_OBJECT_DIRECTORY
-  tip=$(lookup_tip "$ref") || return 1
+  # Only restore can reuse find's exact commit. Every save attempt must observe the live ref for its lease.
+  if [ -z "$tip" ]; then
+    tip=$(lookup_tip "$ref") || return 1
+  elif ! [[ "$tip" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+    echo "::error::Invalid session snapshot commit" >&2; return 1
+  fi
   git_ref init -q --template= "$work" || return 1
   git_ref -C "$work" config core.autocrlf false || return 1
   git_ref -C "$work" remote add origin "$remote" || return 1
@@ -225,7 +230,7 @@ restore_files() {
 restore() {
   local key=$1 dest=$2 ref work rc staging
   ref=$(ref_for "$key"); work=$(tmpdir); cleanup=$work; trap 'rm -rf "$cleanup"' EXIT
-  if prepare "$work" "$ref"; then rc=0; else rc=$?; fi
+  if prepare "$work" "$ref" "${3:-}"; then rc=0; else rc=$?; fi
   if [ "$rc" = 3 ]; then echo "::error::The session ref $ref disappeared before it could be restored"; return 1; fi
   [ "$rc" = 0 ] || return "$rc"
   git_ref -C "$work" show FETCH_HEAD:manifest.json > "$work/manifest.json"
@@ -348,7 +353,7 @@ find_ref() {
 
 case ${1:?usage: session-ref.sh find|restore|save <session-key> [dir]} in
   find) find_ref "$2" ;;
-  restore) restore "$2" "$3" ;;
+  restore) restore "$2" "$3" "${4:-}" ;;
   save) save "$2" ;;
   *) echo "usage: session-ref.sh find|restore|save <session-key> [dir]" >&2; exit 64 ;;
 esac

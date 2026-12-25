@@ -256,12 +256,13 @@ runs:
       if: steps.app-token.outputs.skip != 'true' && (steps.ref-snapshot.outputs.commit)
       shell: bash
       env:
+        SESSION_REF_COMMIT: ${{ steps.ref-snapshot.outputs.commit }}
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
         SESSION_REF_CACHE: ${{ steps.ref-snapshot.outputs.cache }}
         BROKER: ${{ inputs.broker }}
         ENCRYPT_SNAPSHOTS: ${{ steps.storage.outputs.encryption }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
-      run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" restore "$SESSION_KEY" "$CODEX_HOME"
+      run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" restore "$SESSION_KEY" "$CODEX_HOME" "$SESSION_REF_COMMIT"
 
     - name: Check session cache access
       if: steps.app-token.outputs.skip != 'true' && (steps.storage.outputs.type == 'github-actions-cache' && env.SKIP != 'true')
@@ -518,13 +519,14 @@ runs:
       continue-on-error: true
       shell: bash
       env:
+        SESSION_REF_COMMIT: ${{ steps.fork-ref-snapshot.outputs.commit }}
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
         SESSION_REF_CACHE: ${{ steps.ref-snapshot.outputs.cache }}
         BROKER: ${{ inputs.broker }}
         ENCRYPT_SNAPSHOTS: ${{ steps.storage.outputs.encryption }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         FORK_KEY: ${{ steps.check.outputs.fork-key }}
-      run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" restore "$FORK_KEY" "$CODEX_HOME/fork"
+      run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" restore "$FORK_KEY" "$CODEX_HOME/fork" "$SESSION_REF_COMMIT"
 
     - name: Verify the session to fork from its ref
       id: verify-fork-ref
