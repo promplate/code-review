@@ -30,7 +30,10 @@ if(args[0]==="api"){
   if(env.GH_TOKEN==="read-only-test")process.exit(90);
   const count=existsSync(dir+"/read-pr")?Number(readFileSync(dir+"/read-pr","utf8")):0;writeFileSync(dir+"/read-pr",String(count+1));
   if(env.TEST_CASE==="final-identity-unavailable"&&count===4)process.exit(1);
+  if(env.TEST_CASE==="initial-retry"&&!count){console.error("Bad Gateway (HTTP 502)");process.exit(1)}
   value=env.TEST_CASE==="move-base"&&count?{...pull,base:{...pull.base,sha:"c".repeat(40)}}:pull;
+  if(env.TEST_CASE==="closed")value={...pull,state:"closed"};
+  if(env.TEST_CASE==="moved")value={...pull,head:{...pull.head,sha:"e".repeat(40)}};
   if((env.TEST_CASE==="retarget-after-policy"&&policyChecked)||(env.TEST_CASE==="retarget-after-retry"&&attempted))value={...pull,base:{...pull.base,ref:"release",sha:"c".repeat(40)}};
   if(env.TEST_CASE==="base-sha-after-policy"&&policyChecked)value={...pull,base:{...pull.base,sha:"c".repeat(40)}};
   if(env.TEST_CASE==="head-ref-after-policy"&&policyChecked)value={...pull,head:{...pull.head,ref:"renamed"}};
@@ -129,6 +132,7 @@ function run(scenario: string, strict = true, policy = true) {
     const result = Bun.spawnSync(["bash", join(root, "scripts/merge-review.sh")], { env, timeout: 15000 });
     const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
     return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
+      pulls: calls.filter((args) => args[1] === "repos/promplate/platform/pulls/3184"),
       merges: calls.filter((args) => args[0] === "pr" && args[1] === "merge"),
       inventories: calls.filter((args) => args[1]?.includes("/check-runs?")) };
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -144,6 +148,20 @@ test("actual trusted merge command does not execute while exact #3184 check is i
     expect(green.code).toBe(0);
     expect(green.merges).toHaveLength(1);
     expect(green.merges[0]).toContain("--match-head-commit");
+    // Freeze once, check before and after the gates, and keep merge-ci's own two independent reads.
+    expect(green.pulls).toHaveLength(5);
+    expect(green.pulls.some((args) => args.includes("--jq"))).toBe(false);
+  }
+});
+test("the initial identity retries transport failures and rejects closed or moved PRs before CI", () => {
+  const retry = run("initial-retry");
+  expect(retry.merges).toHaveLength(1);
+  expect(retry.pulls).toHaveLength(6);
+  for (const scenario of ["closed", "moved"]) {
+    const held = run(scenario);
+    expect(held.pulls).toHaveLength(1);
+    expect(held.inventories).toHaveLength(0);
+    expect(held.merges).toHaveLength(0);
   }
 });
 test("every actual merge retry re-reads exact CI after backoff", () => {
@@ -152,6 +170,7 @@ test("every actual merge retry re-reads exact CI after backoff", () => {
     expect(retry.code).toBe(0);
     expect(retry.merges).toHaveLength(1);
     expect(retry.inventories).toHaveLength(2);
+    expect(retry.pulls.some((args) => args.includes("--jq"))).toBe(false);
     expect(retry.stderr).toContain("Exact-head CI merge deferred: check");
   }
 });
@@ -174,6 +193,8 @@ test("existing consumers without opt-in retain prior behavior", () => {
     expect(result.code).toBe(0);
     expect(result.merges).toHaveLength(1);
     expect(result.inventories).toHaveLength(0);
+    expect(result.pulls).toHaveLength(policy ? 2 : 1);
+    expect(result.pulls.every((args) => args.includes("--jq"))).toBe(true);
   }
 });
 

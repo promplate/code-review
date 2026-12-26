@@ -9,9 +9,6 @@ if ! target=$(cat "$RUNNER_TEMP/published-head" 2>/dev/null) || [ -z "$target" ]
   echo "::notice::Not merging: this attempt did not publish a PR verdict."
   exit 0
 fi
-read -r state head < <(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha' </dev/null)
-[ "$state" = open ] || { echo "::notice::Not merging: the pull request is $state."; exit 0; }
-[ "$head" = "$target" ] || { echo "::notice::Not merging: the branch moved past $target to $head."; exit 0; }
 # The policy comes from a trusted default-branch commit, not the worktree under review.
 gate_file=${MERGE_GATE_FILE:-}
 script=
@@ -21,7 +18,12 @@ if [ "$require_ci" != true ] && [ "$require_ci" != false ]; then
   exit 0
 fi
 identity=
-if [ "$require_ci" = true ] && ! identity=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$target"); then
+# The full identity already requires an open PR at the published head.
+if [ "$require_ci" = false ]; then
+  read -r state head < <(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha' </dev/null)
+  [ "$state" = open ] || { echo "::notice::Not merging: the pull request is $state."; exit 0; }
+  [ "$head" = "$target" ] || { echo "::notice::Not merging: the branch moved past $target to $head."; exit 0; }
+elif ! identity=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$target" </dev/null); then
   echo "::notice::Not merging: could not bind the configured gates to the current PR."
   exit 0
 fi
@@ -43,10 +45,14 @@ if [ -n "$gate_file" ]; then
   # Backoff can outlast both the policy commit and its requirements. Revalidate
   # the published head, the exact trusted policy and readiness before every attempt.
   merge_command=(bash -c '
-    if ! live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq ".state + \" \" + .head.sha" </dev/null) ||
-       [ "$live" != "open $3" ] ||
-       { [ "${REQUIRE_GREEN_CI:-false}" = true ] &&
-         { ! before=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$3") || [ "$before" != "$4" ]; }; } ||
+    matches_pr() {
+      if [ "${REQUIRE_GREEN_CI:-false}" = true ]; then
+        before=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$1") && [ "$before" = "$2" ]
+      else
+        live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq ".state + \" \" + .head.sha" </dev/null) && [ "$live" = "open $1" ]
+      fi
+    }
+    if ! matches_pr "$3" "$4" ||
        ! MERGE_GATE_EXPECTED_PR="$4" bash "$2" "$PR_NUMBER" "$3" "$1" </dev/null ||
        { [ "${REQUIRE_GREEN_CI:-false}" = true ] && ! bun "$GITHUB_ACTION_PATH/scripts/merge-ci.mjs" "$3" "$4" </dev/null; } ||
        { [ "${REQUIRE_GREEN_CI:-false}" = true ] &&
@@ -62,9 +68,7 @@ elif [ "$require_ci" = true ]; then
   # The opt-in is also useful without a repository-specific policy. Every
   # actual retry must read the current PR and CI again after backoff.
   merge_command=(bash -c '
-    if ! live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq ".state + \" \" + .head.sha" </dev/null) ||
-       [ "$live" != "open $1" ] ||
-       ! before=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$1") || [ "$before" != "$2" ] ||
+    if ! before=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$1") || [ "$before" != "$2" ] ||
        ! bun "$GITHUB_ACTION_PATH/scripts/merge-ci.mjs" "$1" "$2" </dev/null ||
        ! after=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$1") || [ "$after" != "$2" ]; then
       echo "::notice::Not merging: exact-head CI has not passed."
