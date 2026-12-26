@@ -32,11 +32,14 @@ jobs:
   review:
     needs: authorize
     # Same-repository PRs, plus pushes to main so merged work is reviewed too; the App's own PRs wait until they leave draft.
+    # Comments and reviews still deserve an answer on a closed target.
     if: >
       needs.authorize.outputs.writer == 'true' && (
       github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+      || github.event_name == 'issue_comment'
       || github.event.issue.state == 'open'
-      || (github.event.pull_request.state == 'open' && github.event.pull_request.head.repo.full_name == github.repository
+      || (github.event.pull_request.head.repo.full_name == github.repository
+          && (github.event.pull_request.state == 'open' || github.event_name == 'pull_request_review' || github.event_name == 'pull_request_review_comment')
           && (github.event.action != 'ready_for_review' || github.event.pull_request.user.type == 'Bot')))
     concurrency:
       # Keep the active review consuming SSE while later events wait to reconcile its saved session.
