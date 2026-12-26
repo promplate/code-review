@@ -28,11 +28,10 @@ def edit_body: edit_path + (if .patch then " \(.patch | edit_stats)" + (.patch.l
 def group: escape_commands | "::group::" + (if env.REVIEW_HOSTED == "true" then . else sub("^(?<title>[^\n]*)"; .title | gsub("%"; "%25")) end);
 def fold($title; $body):
   ($body | escape_commands) as $out | ($title | group) + (if $out == "" then "" else "\n" + $out end) + "\n::endgroup::";
-# Agent prose is the one thing a reviewer has to read closely, so bold blue lifts it out of the grey tool output around it.
 def prose: gsub("\r"; "") | trim_lines
-  | if . == "" then "" else split("\n") | map(if . == "" then . else "\u001b[1;34m\(.)\u001b[0m" end) | join("\n") end;
+  | if . == "" then "" else split("\n") | map(if . == "" then . else paint("34"; .) end) | join("\n") end;
 # The settled verdict is one JSON record, marked by its conclusion so it does not read as more prose.
-def verdict: (. | fromjson? // null) as $v | if ($v | type) == "object" and $v.conclusion then "\u001b[1;\(if $v.conclusion == "failure" then 31 else 32 end)m\(if $v.conclusion == "failure" then "✗" else "✓" end)\u001b[0m \($v | json)" else prose end;
+def verdict: (. | fromjson? // null) as $v | if ($v | type) == "object" and $v.conclusion then (if $v.conclusion == "failure" then paint("31"; "✗") else paint("32"; "✓") end) + " " + ($v | json) else prose end;
 if type == "string" then fromjson? // {type: "error", message: .} else . end
 | if .type == "error" then (.message | escape_commands)
   elif .type == "turn.failed" then (.error.message | escape_commands)
@@ -104,7 +103,7 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
     .item as $call
     | (($call.receiver_thread_ids // []) | length) as $agents
     | fold(
-        "\u001b[95mcollaboration\u001b[0m \($call.tool)"
+        "\u001b[35mcollaboration\u001b[0m \($call.tool)"
           + (if $call.status == "failed" then " \u001b[31m[failed]\u001b[0m" else "" end)
           + (if $agents == 0 then "" else " \u001b[90m→ \($agents) agent\(if $agents == 1 then "" else "s" end)\u001b[0m" end);
         # Exec flattens the item ID into the call. Keep the parameters and agent states in the body.
@@ -114,10 +113,10 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
   # Collaboration tools outside the typed collab item keep the namespace prefix glued to their name.
   elif .type == "item.completed" and .item.type == "tool_call" then
     (.item.tool | strings | select(. != "exec" and test("\\S"))
-      | if test("^collaboration\\S") then "\u001b[95mcollaboration\u001b[0m \(ltrimstr("collaboration"))" else . end | escape_commands)
+      | if test("^collaboration\\S") then "\u001b[35mcollaboration\u001b[0m \(ltrimstr("collaboration"))" else . end | escape_commands)
   # A sub-agent reports its activity as a started item whose completion repeats the same kind.
   elif .type == "item.started" and .item.type == "sub_agent_activity" then
-    ("\u001b[95msub-agent\u001b[0m" + (if (.item.kind // "") != "" then " \(.item.kind)" else "" end) | escape_commands)
+    ("\u001b[35msub-agent\u001b[0m" + (if (.item.kind // "") != "" then " \(.item.kind)" else "" end) | escape_commands)
   elif .type == "item.started" and (.item.type | IN("agent_message", "reasoning", "command_execution", "mcp_tool_call", "file_change", "web_search", "todo_list", "collab_tool_call", "tool_call", "sub_agent_activity") | not) then (.item.tool // .item.type | escape_commands)
   else empty end
 # The live log view paints a band behind lines that carry only whitespace, and copied logs keep it; emit no trailing spaces.

@@ -34,7 +34,7 @@ export function highlightShell(source) {
     } else if (text === "\\\n") output += text;
     else if (groups.comment) output += paint("90", text);
     else if (/^\d*(?:[<>]|[|;&()!{}])/.test(text)) {
-      output += paint("1", text);
+      output += paint("90", text);
       assignment = false;
       if (/^\d*<<-?$/.test(text)) {
         delimiter.lastIndex = at;
@@ -52,7 +52,7 @@ export function highlightShell(source) {
       output += paint("35", text);
       command = beforeCommand.has(text);
     } else {
-      const tone = /^["']/.test(text) ? "32" : text.startsWith("$") ? "36" : /^-[\w-]/.test(text) ? "33" : command && !assignment && /^[a-zA-Z_./~]/.test(text) ? "1;36" : "";
+      const tone = /^["']/.test(text) ? "32" : text.startsWith("$") ? "36" : /^-[\w-]/.test(text) ? "33" : command && !assignment && /^[a-zA-Z_./~]/.test(text) ? "36" : "";
       output += paint(tone, text);
       if (!assignment) command = false;
     }

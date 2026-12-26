@@ -2,8 +2,8 @@ import { Parser } from "./vendor/yaml.mjs";
 
 const tones = {
   comment: "90", anchor: "33", alias: "33", tag: "33", "block-scalar-header": "33", "doc-start": "35", "doc-end": "35",
-  "single-quoted-scalar": "32", "double-quoted-scalar": "32", "map-value-ind": "1", "seq-item-ind": "1", "explicit-key-ind": "1",
-  "flow-map-start": "1", "flow-map-end": "1", "flow-seq-start": "1", "flow-seq-end": "1", comma: "1",
+  "single-quoted-scalar": "32", "double-quoted-scalar": "32", "map-value-ind": "90", "seq-item-ind": "90", "explicit-key-ind": "90",
+  "flow-map-start": "90", "flow-map-end": "90", "flow-seq-start": "90", "flow-seq-end": "90", comma: "90",
 };
 
 function scalar(value) {

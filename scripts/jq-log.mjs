@@ -21,7 +21,7 @@ export function highlightJq(source) {
       const text = source.slice(start, interpolation ? at - 2 : at);
       output += text.replace(/[^\n]+/g, "\x1b[32m$&\x1b[0m");
       if (interpolation) {
-        output += "\x1b[1m\\(\x1b[0m";
+        output += "\x1b[90m\\(\x1b[0m";
         stack.push("\\(");
       }
       quoted = false;
@@ -33,13 +33,12 @@ export function highlightJq(source) {
     at += text.length;
     if (/^\s/.test(text)) { output += text; continue; }
     const first = text[0];
-    let tone = "1";
-    if (first === "#") tone = "90";
-    else if (/^(?:\d|\.\d)/.test(text)) tone = "33";
+    let tone = "90";
+    if (/^(?:\d|\.\d)/.test(text)) tone = "33";
     else if (first === "$" || first === ".") tone = "36";
     else if (/^[@a-zA-Z_]/.test(text)) {
-      if (stack.at(-1) === "{" && (prev === "{" || prev === ",")) tone = "94";
-      else tone = keywords.has(text) && prev !== "def" ? "35" : "1;36";
+      if (stack.at(-1) === "{" && (prev === "{" || prev === ",")) tone = "34";
+      else tone = keywords.has(text) && prev !== "def" ? "35" : "36";
     } else if ("([{".includes(text)) stack.push(text);
     else if (")]}".includes(text)) quoted = stack.pop() === "\\(" && text === ")";
     output += `\x1b[${tone}m${text}\x1b[0m`;
