@@ -10,11 +10,15 @@ def dim: split("\n") | map("\u001b[90m\(.)\u001b[0m") | join("\n");
 def escape_commands: split("\r") | join("") | split("##[") | join("#\u200b#[")
   | split("[group]") | join("[\u200bgroup]") | split("[endgroup]") | join("[\u200bendgroup]")
   | if test("::") then split("\n") | map(gsub("^(?<prefix>(?:\\s|\u001b\\[[0-9;]*m)*):(?=:)"; "\(.prefix):\u200b")) | join("\n") else . end;
-# The dashboard colours YAML itself. In Actions, send the mux just the escaped YAML, without any error message.
-def body_render: (try fromjson catch null) as $j
-  | if $j != null then $j | json
-    elif looks_like_yaml then escape_commands | if env.REVIEW_HOSTED == "true" or utf8bytelength > 32768 then . else {yaml: .} end
-    else dim end;
+# gh-mcp path searches return only URLs. Keep other tools' text as written even when it parses as JSON or YAML.
+def yaml_result: .server == "gh" and (.tool == "github_graphql" or (.tool == "github_code_search" and (.arguments.match_type? // "content") == "content"));
+def body_render($call; $graphql):
+  if . == "" then $call.result.structured_content | if . == null then "" else json end
+  else gsub("\r"; "") | trim_lines | if $graphql then rtrimstr("\n") else . end
+    | if . == "" then ""
+      elif $call | yaml_result then escape_commands | if env.REVIEW_HOSTED == "true" or utf8bytelength > 32768 then . else {yaml: .} end
+      else dim end
+  end;
 # Keep each operation recognizable when the viewer strips ANSI colours.
 def edit_mark: ({add: "\u001b[32m+\u001b[0m", update: "\u001b[33m~\u001b[0m", delete: "\u001b[31m-\u001b[0m"}[. // ""] // . // "?");
 def edit_path: "\(.kind | edit_mark) \(.path)" + (if .patch.move_path then " → \(.patch.move_path)" else "" end);
@@ -46,10 +50,8 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
   # Actions highlights GraphQL inputs. The hosted dashboard reads the original JSON arguments.
   elif .type == "item.completed" and .item.type == "mcp_tool_call" then
     .item as $call
-    | ([$call.result.content[]? | select(.type == "text") | .text] | join("\n")) as $text
-    | (if $text != "" then $text elif $call.result.structured_content != null then ($call.result.structured_content | tojson) else "" end | gsub("\r"; "") | trim_lines) as $body
-    | (env.REVIEW_HOSTED != "true" and ($call.tool // "" | test("graphql")) and ($call.arguments | type == "object")) as $graphql
-    | ($body | if $graphql then rtrimstr("\n") else . end | if length > 0 then body_render else "" end) as $result
+    | (env.REVIEW_HOSTED != "true" and ($call.tool | IN("graphql", "github_graphql")) and ($call.arguments | type == "object")) as $graphql
+    | ([$call.result.content[]? | select(.type == "text") | .text] | join("\n") | body_render($call; $graphql)) as $result
     | ($result.yaml? // null) as $yaml
     | ([($result | strings | select(length > 0)), ($call.error | select(.) | .message | gsub("\r"; "") | trim_lines | paint("31"; .))] | join("\n")) as $out
     | "\($call.server).\($call.tool)" as $tool

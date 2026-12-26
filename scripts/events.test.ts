@@ -1473,7 +1473,7 @@ test("MCP calls fold input and result into one block", () => {
     expect(result.exitCode).toBe(0);
     return result.stdout.toString();
   };
-  const call = { type: "mcp_tool_call", server: "github", tool: "fetch_runs", arguments: { commit_sha: "39a2ec3", per_page: 2 }, result: { content: [{ type: "text", text: '[{"id":1}]' }] }, error: null, status: "completed" };
+  const call = { type: "mcp_tool_call", server: "github", tool: "fetch_runs", arguments: { commit_sha: "39a2ec3", per_page: 2 }, result: { structured_content: [{ id: 1 }] }, error: null, status: "completed" };
   // The call and its input name the block; a JSON result is highlighted like jq prints it.
   expect(log(call)).toBe(`::group::github.fetch_runs {\u001b[36m"commit_sha"\u001b[0m:\u001b[32m"39a2ec3"\u001b[0m,\u001b[36m"per_page"\u001b[0m:\u001b[33m2\u001b[0m}\n[{\u001b[36m"id"\u001b[0m:\u001b[33m1\u001b[0m}]\n::endgroup::\n\n`);
   // Long input keeps a full, highlighted copy inside the block, while the title highlight stops at the cut.
@@ -1485,10 +1485,10 @@ test("MCP calls fold input and result into one block", () => {
     const q = "true false null 123".padEnd(153, "x") + suffix;
     expect(log({ ...call, arguments: { q } })).toContain(`{\u001b[36m"q"\u001b[0m:\u001b[32m${JSON.stringify(q).slice(0, 155)}\u001b[0m\u001b[90m…\u001b[0m`);
   }
-  // A result that is not JSON stays grey, since it is tool text rather than a record.
-  expect(log({ ...call, result: { content: [{ type: "text", text: "plain result" }] } })).toContain("\u001b[90mplain result\u001b[0m");
-  // A false JSON value is still a parsed result.
-  expect(log({ ...call, result: { content: [{ type: "text", text: "false" }] } })).toContain("\u001b[35mfalse\u001b[0m");
+  for (const text of ["plain result", "false", "null", '{ "id":  1, "id": 2 }', '"quoted"']) {
+    expect(log({ ...call, result: { content: [{ type: "text", text }] } })).toContain(`\u001b[90m${text}\u001b[0m`);
+  }
+  expect(log({ ...call, result: { structured_content: false } })).toContain("\u001b[35mfalse\u001b[0m");
   // A failed call reports its error in red instead of a result.
   expect(log({ ...call, result: null, error: { message: "boom" }, status: "failed" })).toContain("\u001b[31mboom\u001b[0m");
   // The call is shown once, when it finishes, like commands.
@@ -1516,11 +1516,11 @@ function shellLog(command: string, aggregated_output = "") {
 }
 
 test("GraphQL MCP calls highlight their query and jq filter before the YAML result", () => {
-  const call = { type: "mcp_tool_call", server: "github", tool: "github_graphql", status: "completed", error: null,
+  const call = { type: "mcp_tool_call", server: "gh", tool: "github_graphql", status: "completed", error: null,
     arguments: { query: "query Q($id: ID!) { node(id: $id) { id } } # c", jq: "\n  .a.b | select(.c)\n" },
     result: { content: [{ type: "text", text: "name: x\nlist:\n  - item: true\n" }] } };
   const output = mcpLog(call);
-  expect(Bun.stripANSI(output)).toBe(`::group::github.github_graphql Q
+  expect(Bun.stripANSI(output)).toBe(`::group::gh.github_graphql Q
 query Q($id: ID!) {
   node(id: $id) {
     id
@@ -1534,9 +1534,7 @@ list:
 ::endgroup::\n`);
   expect(output).toContain("\u001b[90m|\u001b[0m \u001b[36mjq\u001b[0m \u001b[36m.a.b\u001b[0m \u001b[90m|\u001b[0m \u001b[36mselect\u001b[0m\u001b[90m(\u001b[0m\u001b[36m.c\u001b[0m\u001b[90m)\u001b[0m\n");
   expect(output).toContain("\u001b[36mname\u001b[0m\u001b[90m:\u001b[0m x\n\u001b[36mlist\u001b[0m\u001b[90m:\u001b[0m\n  \u001b[90m-\u001b[0m \u001b[36mitem\u001b[0m\u001b[90m:\u001b[0m \u001b[35mtrue\u001b[0m\n");
-  // Non-GraphQL MCP results still detect YAML, while plain text stays grey.
-  expect(mcpLog({ ...call, tool: "fetch_file" })).toContain("\u001b[36mname\u001b[0m\u001b[90m:\u001b[0m x");
-  expect(mcpLog({ ...call, tool: "fetch_file", result: { content: [{ type: "text", text: "plain result" }] } })).toContain("\u001b[90mplain result\u001b[0m");
+  expect(mcpLog({ ...call, tool: "fetch_file" })).toContain("\u001b[90mname: x\u001b[0m\n\u001b[90mlist:\u001b[0m");
   // Colouring punctuation must not restore group markers when the viewer strips ANSI escapes.
   const replay = Bun.stripANSI(mcpLog({ ...call, arguments: { query: "query { viewer { login } } # note  \r\n", jq: ".items[group]" },
     result: { content: [{ type: "text", text: "name: 字🙂\nbody: |\n  ::endgroup::\n  [group]" }] } }));
@@ -1579,6 +1577,29 @@ test("jq highlighting preserves unfinished filters, workflow escapes and the UTF
   expect(Bun.stripANSI(output)).toContain(".a\n  :\u200b:error::oops\n.items[\u200bgroup] # #\u200b#[warning]");
 });
 
+test("only gh GraphQL and content search route text to YAML, including a single field", () => {
+  const call = { type: "mcp_tool_call", server: "gh", tool: "github_graphql", arguments: { query: "{ viewer { login } }" }, result: { content: [{ type: "text", text: "login: demo" }] } };
+  const search = { ...call, tool: "github_code_search", arguments: { code_snippet: "demo" } };
+  for (const item of [call, search, { ...search, arguments: { ...search.arguments, match_type: "content" } }]) {
+    expect(mcpLog(item)).toContain("\n\x1b[36mlogin\x1b[0m\x1b[90m:\x1b[0m demo\n");
+  }
+  for (const item of [{ ...call, server: "other" }, { ...search, server: "other" }, { ...call, tool: "github_graphql_debug" }, { ...search, arguments: { ...search.arguments, match_type: "path" } }]) {
+    expect(mcpLog(item)).toContain("\n\x1b[90mlogin: demo\x1b[0m\n");
+  }
+  expect(mcpLog({ ...search, result: { structured_content: { login: "demo" } } })).toContain('{\x1b[36m"login"\x1b[0m:\x1b[32m"demo"\x1b[0m}');
+  const diagnostic = { ...call, server: "other", result: { content: [{ type: "text", text: "Error: failed\nNote: retry" }], structured_content: { hidden: true } } };
+  expect(mcpLog(diagnostic)).toEndWith("\n\x1b[90mError: failed\x1b[0m\n\x1b[90mNote: retry\x1b[0m\n::endgroup::\n");
+});
+
+test("MCP calls choose text before trimming it for display", () => {
+  const call = { type: "mcp_tool_call", server: "gh", tool: "github_graphql", arguments: { query: "{ viewer { login } }" } };
+  for (const hosted of [false, true]) {
+    const log = (text: string) => mcpLog({ ...call, result: { content: [{ type: "text", text }], structured_content: { login: "demo" } } }, hosted);
+    expect(log("")).toContain("demo");
+    for (const text of [" ", "\r\n"]) expect(log(text)).not.toContain("demo");
+  }
+});
+
 test("YAML result colours follow scalar boundaries without swallowing errors or argument previews", () => {
   const text = `name: Q&A
 notes: |-
@@ -1586,8 +1607,8 @@ ${"  key: true\n".repeat(36)}  # not a comment
   ::endgroup::
 options: &opts [1, false, "字🙂"] # note
 copy: *opts`;
-  const args = { path: "x".repeat(180) };
-  const item = { type: "mcp_tool_call", server: "files", tool: "read", arguments: args, result: { content: [{ type: "text", text }] }, error: { message: "partial result" } };
+  const args = { code_snippet: "x".repeat(180) };
+  const item = { type: "mcp_tool_call", server: "gh", tool: "github_code_search", arguments: args, result: { content: [{ type: "text", text }] }, error: { message: "partial result" } };
   const output = mcpLog(item);
   expect(Bun.stripANSI(output)).toEndWith(`\n${JSON.stringify(args)}\n${text.replace("::endgroup::", ":\u200b:endgroup::")}\npartial result\n::endgroup::\n`);
   expect(output).toContain(" Q&A\n");
@@ -1598,12 +1619,12 @@ copy: *opts`;
 
 test("out-of-order YAML tokens cannot duplicate tool output", () => {
   const text = "name: x\nitems: [- !int]";
-  const output = mcpLog({ type: "mcp_tool_call", server: "files", tool: "read", result: { content: [{ type: "text", text }] } });
-  expect(Bun.stripANSI(output)).toBe(`::group::files.read\n${text}\n::endgroup::\n`);
+  const output = mcpLog({ type: "mcp_tool_call", server: "gh", tool: "github_code_search", result: { content: [{ type: "text", text }] } });
+  expect(Bun.stripANSI(output)).toBe(`::group::gh.github_code_search\n${text}\n::endgroup::\n`);
 });
 
 test("the YAML byte limit includes workflow command escapes", () => {
-  const log = (text: string) => mcpLog({ type: "mcp_tool_call", server: "files", tool: "read", result: { content: [{ type: "text", text }] } });
+  const log = (text: string) => mcpLog({ type: "mcp_tool_call", server: "gh", tool: "github_code_search", result: { content: [{ type: "text", text }] } });
   const limit = "name: x\nbody: |\n  ::endgroup:: ".padEnd(32768 - Buffer.byteLength("\u200b"), "x");
   expect(log(limit)).toContain("\x1b[36mname\x1b[0m");
   expect(log(limit + "x")).toContain(`\n${limit.replace("::endgroup::", ":\u200b:endgroup::")}x\n`);
@@ -1683,7 +1704,7 @@ test("large GraphQL queries stay complete without disabling multiline jq or YAML
   const query = `query Read { ${Array.from({ length: 800 }, (_, i) => `item${i}: node(id: "${i}") { id }`).join(" ")} } # `;
   const limit = query.padEnd(32768, "x"), over = limit.slice(0, -1) + "字";
   const jq = Array(70).fill(".value").join("\n| "), text = "- number: 1\n".repeat(70).trimEnd();
-  const log = (query: string) => mcpLog({ type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query, jq }, result: { content: [{ type: "text", text }] } });
+  const log = (query: string) => mcpLog({ type: "mcp_tool_call", server: "gh", tool: "github_graphql", arguments: { query, jq }, result: { content: [{ type: "text", text }] } });
   expect(log(limit)).toContain("\u001b[35mquery\u001b[0m");
   const rendered = log(over);
   expect(rendered).toContain(`\n${over}\n`);
