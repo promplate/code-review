@@ -493,6 +493,23 @@ test("hosted review supplies concise current context after subscribing and refre
   expect(published).toBeGreaterThan(head);
 });
 
+test("a forked review receives the triggering comment before acknowledging it", () => {
+  const setup = fixture(), fork = join(setup.state, "fork");
+  mkdirSync(join(fork, "sessions"), { recursive: true });
+  writeFileSync(join(fork, "last-thread-id"), "parent\n");
+  const comment = { id: 99, body: "Please check the retry path." };
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({
+    action: "created", sender: { login: "author", type: "User" }, issue: { number: 7, pull_request: {} }, comment,
+  }));
+  const event = { EVENT_NAME: "issue_comment", ACTIVITY_WRITER: "true" };
+  expect(setup.run({ ...event, FORK_KEY: "pr-6" }).exitCode).toBe(0);
+  const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
+  expect(prompt).toContain("You opened PR #7");
+  expect(prompt).toContain(JSON.stringify(comment));
+  expect(setup.run({ ...event, ACTIVITY_ID: "redelivery" }).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status).toBe("skipped");
+});
+
 test("a resumed PR review keeps merge context without repeating unchanged rules", () => {
   const setup = fixture(), rules = { EXTRA_INSTRUCTIONS: "Use the fixture's review policy." };
   const prompt = () => readFileSync(join(setup.temp, "prompt.txt"), "utf8");

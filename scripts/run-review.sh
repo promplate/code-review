@@ -184,7 +184,7 @@ if [ -n "$FORK_KEY" ]; then
   ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" fork --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \
     "$(cat "$CODEX_HOME/last-thread-id")" \
     "You opened PR #$PR_NUMBER to keep that fix out of the change you were reviewing; now review it as its own PR. The workspace is a fresh checkout of its head; do not rely on earlier filesystem state or artifacts. \
-     $DIFF_READ Output the JSON review for PR #$PR_NUMBER. $INSTRUCTIONS $GITHUB_READ_CONTEXT"
+     $DIFF_READ Output the JSON review for PR #$PR_NUMBER. This activity started the review."$'\n'"$delivery"$'\n'"$INSTRUCTIONS $GITHUB_READ_CONTEXT"
 elif [ -s "$CODEX_HOME/last-thread-id" ]; then
   ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \
     "$(cat "$CODEX_HOME/last-thread-id")" \
