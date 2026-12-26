@@ -30,7 +30,7 @@ if(args[0]==="api"){
   if(env.GH_TOKEN==="read-only-test")process.exit(90);
   const count=existsSync(dir+"/read-pr")?Number(readFileSync(dir+"/read-pr","utf8")):0;writeFileSync(dir+"/read-pr",String(count+1));
   if(env.TEST_CASE==="final-identity-unavailable"&&count===4)process.exit(1);
-  if(env.TEST_CASE==="initial-retry"&&!count){console.error("Bad Gateway (HTTP 502)");process.exit(1)}
+  if(env.TEST_CASE==="initial-exhausted"||(env.TEST_CASE==="initial-retry"&&!count)){console.error("Bad Gateway (HTTP 502)");process.exit(1)}
   value=env.TEST_CASE==="move-base"&&count?{...pull,base:{...pull.base,sha:"c".repeat(40)}}:pull;
   if(env.TEST_CASE==="closed")value={...pull,state:"closed"};
   if(env.TEST_CASE==="moved")value={...pull,head:{...pull.head,sha:"e".repeat(40)}};
@@ -157,8 +157,14 @@ test("the initial identity retries transport failures and rejects closed or move
   const retry = run("initial-retry");
   expect(retry.merges).toHaveLength(1);
   expect(retry.pulls).toHaveLength(6);
+  const exhausted = run("initial-exhausted");
+  expect(exhausted.pulls).toHaveLength(8);
+  expect(exhausted.code).toBe(1);
+  expect(exhausted.inventories).toHaveLength(0);
+  expect(exhausted.merges).toHaveLength(0);
   for (const scenario of ["closed", "moved"]) {
     const held = run(scenario);
+    expect(held.code).toBe(0);
     expect(held.pulls).toHaveLength(1);
     expect(held.inventories).toHaveLength(0);
     expect(held.merges).toHaveLength(0);

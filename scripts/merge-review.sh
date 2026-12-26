@@ -23,9 +23,13 @@ if [ "$require_ci" = false ]; then
   read -r state head < <(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha' </dev/null)
   [ "$state" = open ] || { echo "::notice::Not merging: the pull request is $state."; exit 0; }
   [ "$head" = "$target" ] || { echo "::notice::Not merging: the branch moved past $target to $head."; exit 0; }
-elif ! identity=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$target" </dev/null); then
-  echo "::notice::Not merging: could not bind the configured gates to the current PR."
-  exit 0
+else
+  # A failed initial lookup must fail the step. A successful lookup can still reveal a closed or moved PR.
+  pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" </dev/null)
+  if ! identity=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$target" --stdin <<< "$pr"); then
+    echo "::notice::Not merging: could not bind the configured gates to the current PR."
+    exit 0
+  fi
 fi
 merge_command=(gh pr merge)
 if [ -n "$gate_file" ]; then
