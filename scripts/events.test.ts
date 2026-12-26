@@ -1531,7 +1531,7 @@ list:
   - item: true
 ::endgroup::\n`);
   expect(output).toContain("\u001b[90m|\u001b[0m \u001b[1;36mjq\u001b[0m \u001b[36m.a.b\u001b[0m \u001b[1m|\u001b[0m select\u001b[1m(\u001b[0m\u001b[36m.c\u001b[0m\u001b[1m)\u001b[0m\n");
-  expect(output).toContain("\u001b[36mname\u001b[0m\u001b[1m:\u001b[0m x\n\u001b[36mlist\u001b[0m\u001b[1m:\u001b[0m\n  - \u001b[36mitem\u001b[0m\u001b[1m:\u001b[0m \u001b[35mtrue\u001b[0m\n");
+  expect(output).toContain("\u001b[36mname\u001b[0m\u001b[1m:\u001b[0m x\n\u001b[36mlist\u001b[0m\u001b[1m:\u001b[0m\n  \u001b[1m-\u001b[0m \u001b[36mitem\u001b[0m\u001b[1m:\u001b[0m \u001b[35mtrue\u001b[0m\n");
   // Non-GraphQL MCP results still detect YAML, while plain text stays grey.
   expect(mcpLog({ ...call, tool: "fetch_file" })).toContain("\u001b[36mname\u001b[0m\u001b[1m:\u001b[0m x");
   expect(mcpLog({ ...call, tool: "fetch_file", result: { content: [{ type: "text", text: "plain result" }] } })).toContain("\u001b[90mplain result\u001b[0m");
@@ -1549,6 +1549,36 @@ list:
   // A failed call can have a malformed argument beyond the title preview.
   const failed = mcpLog({ ...call, arguments: { query, jq: ["invalid filter"] }, result: null, error: { message: "expected a string" } });
   expect(failed).toContain('"invalid filter"');
+});
+
+test("YAML result colours follow scalar boundaries without swallowing errors or argument previews", () => {
+  const text = `name: Q&A
+notes: |-
+${"  key: true\n".repeat(36)}  # not a comment
+  ::endgroup::
+options: &opts [1, false, "字🙂"] # note
+copy: *opts`;
+  const args = { path: "x".repeat(180) };
+  const item = { type: "mcp_tool_call", server: "files", tool: "read", arguments: args, result: { content: [{ type: "text", text }] }, error: { message: "partial result" } };
+  const output = mcpLog(item);
+  expect(Bun.stripANSI(output)).toEndWith(`\n${JSON.stringify(args)}\n${text.replace("::endgroup::", ":\u200b:endgroup::")}\npartial result\n::endgroup::\n`);
+  expect(output).toContain(" Q&A\n");
+  expect(output.split("\x1b[32m  key: true\x1b[0m")).toHaveLength(37);
+  for (const [tone, token] of [[32, "  # not a comment"], [90, "# note"], [33, "&opts"], [33, "*opts"], [35, "false"], [31, "partial result"]]) expect(output).toContain(`\x1b[${tone}m${token}\x1b[0m`);
+  expect(Bun.stripANSI(mcpLog(item, true))).toBe(Bun.stripANSI(output));
+});
+
+test("out-of-order YAML tokens cannot duplicate tool output", () => {
+  const text = "name: x\nitems: [- !int]";
+  const output = mcpLog({ type: "mcp_tool_call", server: "files", tool: "read", result: { content: [{ type: "text", text }] } });
+  expect(Bun.stripANSI(output)).toBe(`::group::files.read\n${text}\n::endgroup::\n`);
+});
+
+test("the YAML byte limit includes workflow command escapes", () => {
+  const log = (text: string) => mcpLog({ type: "mcp_tool_call", server: "files", tool: "read", result: { content: [{ type: "text", text }] } });
+  const limit = "name: x\nbody: |\n  ::endgroup:: ".padEnd(32768 - Buffer.byteLength("\u200b"), "x");
+  expect(log(limit)).toContain("\x1b[36mname\x1b[0m");
+  expect(log(limit + "x")).toContain(`\n${limit.replace("::endgroup::", ":\u200b:endgroup::")}x\n`);
 });
 
 test("GraphQL names follow their role rather than capitalization or spelling", () => {

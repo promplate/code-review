@@ -3,7 +3,7 @@
 def paint($tone; $text):
   if $tone == null or $tone == "" then $text else "\u001b[\($tone)m\($text)\u001b[0m" end;
 
-# Colour the named capture, leaving prefixes such as YAML indentation outside it.
+# Colour only the named capture, leaving any prefix uncoloured.
 def scan($pattern; $tones):
   . as $text
   | (reduce (match($pattern; "g") | .captures[] | select(.name != null and .string != null)) as $token
@@ -92,24 +92,6 @@ def shell:
 # Long command titles stay plain: highlighting a huge inline script costs more than the title is worth.
 def shell_title: if utf8bytelength <= 16384 then gsub("\r"; "") | trim_lines | shell else . end;
 
-# YAML blocks: keys cyan, strings green, keywords magenta, numbers yellow, comments grey and markers yellow.
-def yaml:
-  trim_lines | scan(
-    "(?m)"
-    + "(?<quote>'[^'\\n]*'?)"
-    + "|(?<dquote>\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"?)"
-    + "|(?:^[ \\t]*|[ \\t]+)(?<comment>#[^\\n]*)"
-    + "|^[ \\t]*-[ \\t]+(?<listkey>[^ \\t#:\\n][^:\\n]*?)(?=:(?:[ \\t]|$))"
-    + "|^[ \\t]*(?<key>[^ \\t#:\\n][^:\\n]*?)(?=:(?:[ \\t]|$))"
-    + "|^[ \\t]*(?<dash>-)(?=[ \\t])"
-    + "|(?<doc>^(?:---|\\.\\.\\.)(?=[ \\t]|$))"
-    + "|(?<anchor>[&*][A-Za-z0-9_-]+)"
-    + "|(?<tag>![A-Za-z0-9_!-]+)"
-    + "|(?<keyword>(?<![\\w.-])(?:true|false|null|yes|no|on|off)(?![\\w.-]))"
-    + "|(?<number>(?<![\\w.-])-?\\d+(?:\\.\\d+)?(?![\\w.-]))"
-    + "|(?<block>[|>][+-]?\\d?(?=\\s|$))"
-    + "|(?<punct>[\\[\\]{},:])";
-    {quote: "32", dquote: "32", comment: "90", listkey: "36", key: "36", dash: "1", doc: "35", anchor: "33", tag: "33", keyword: "35", number: "33", block: "33", punct: "1"});
 # A YAML detection heuristic for untagged tool results: block structure, not just a colon in a diagnostic.
 def looks_like_yaml:
   if type != "string" then false else
@@ -139,8 +121,6 @@ def highlight($language):
   if type != "string" then .
   elif $language == "shell" then shell
   elif ($language == "json" or $language == "jsontext") then if utf8bytelength <= 65536 then jsontext else . end
-  # YAML and jq tokens stay on one line. Batch lines so each match scans only a short prefix.
-  elif ($language == "yaml" or $language == "jq") and utf8bytelength <= 32768 then
-    split("\n") | [range(0; length; 32) as $i | .[$i:$i + 32] | join("\n")
-      | if $language == "yaml" then yaml else jq_filter end] | join("\n")
+  elif $language == "jq" and utf8bytelength <= 32768 then
+    split("\n") | [range(0; length; 32) as $i | .[$i:$i + 32] | join("\n") | jq_filter] | join("\n")
   else . end;
