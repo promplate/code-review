@@ -90,11 +90,22 @@ describe("exact-head inventory", () => {
     const { calls, result } = fixture({ checks, required: siblings, mutate: (path, data) =>
       rerun && path === run ? { ...data, status: "in_progress", conclusion: null } : data });
     expect(result().state).toBe("ready");
-    expect(calls.map(([path]) => path).filter((path) => paths.includes(path))).toEqual(paths);
+    const reads = () => calls.map(([path]) => path).filter((path) => paths.includes(path));
+    expect(reads()).toEqual([...paths, run]);
     rerun = true;
     expect(result().state).toBe("pending");
-    expect(calls.map(([path]) => path).filter((path) => paths.includes(path))).toEqual([...paths, ...paths]);
+    expect(reads()).toEqual([...paths, run, ...paths]);
     expect(fixture({ checks, required: [...siblings, { ...siblings[1], workflow_id: 449 }] }).result).toThrow("workflow identity");
+  });
+  test("a same-head rerun during shared inventory invalidates even another successful attempt", () => {
+    const siblings = [...required, { ...required[0], name: "dispatch" }];
+    const checks = green().map((c) => c.name === "dispatch" ? { ...c, conclusion: "success" } : c);
+    for (const change of [{ run_attempt: 3 }, { status: "queued", conclusion: null }, { conclusion: "failure" }]) {
+      let reads = 0;
+      const { result } = fixture({ checks, required: siblings, mutate: (path, data) =>
+        path === "actions/runs/51773582115" && ++reads > 1 ? { ...data, ...change } : data });
+      expect(result().state).toBe("pending");
+    }
   });
   test("observed #3184 pending rerun prevents merge until the exact job succeeds", () => {
     expect(fixture().result().state).toBe("pending");

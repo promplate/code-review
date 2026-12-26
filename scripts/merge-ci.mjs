@@ -89,9 +89,10 @@ export function evaluateCI({ head, review, ownJob, required = [], repository, se
   }
 
   // Sibling checks share a run, but a retry can observe a new attempt even on the same head.
-  const inventory = new Map();
+  const inventory = new Map(), sharedRuns = new Set();
   function readActions(path, paginated = false) {
     if (!inventory.has(path)) inventory.set(path, api("actions/" + path, paginated));
+    else if (/^runs\/\d+$/.test(path)) sharedRuns.add(path);
     return inventory.get(path);
   }
 
@@ -177,6 +178,15 @@ export function evaluateCI({ head, review, ownJob, required = [], repository, se
   if (pending.length) return { state: "pending", reason: pending.join(", ") };
   // A context already read can change without changing the number of contexts.
   require(statusPages.every((p) => p.state === (statuses.length ? "success" : "pending")), "Inconsistent combined status");
+  // A rerun can supersede a shared inventory without changing the PR or its head SHA.
+  for (const path of sharedRuns) {
+    const seen = inventory.get(path), current = api("actions/" + path);
+    require(current.id === seen.id && current.head_sha === head && current.check_suite_id === seen.check_suite_id &&
+      current.workflow_id === seen.workflow_id, "Uncertain shared workflow identity");
+    if (current.run_attempt !== seen.run_attempt || current.status !== seen.status || current.conclusion !== seen.conclusion) {
+      return { state: "pending", reason: "Workflow changed during CI inventory" };
+    }
+  }
   return { state: "ready" };
 }
 
