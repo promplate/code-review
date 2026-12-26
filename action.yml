@@ -1098,7 +1098,7 @@ runs:
             jq -n --arg summary "$summary" '{status: "completed", conclusion: "neutral", output: {title: "Review failed", summary: $summary}}'
           fi | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/${{ github.repository }}/check-runs/${{ steps.check.outputs.id }} -X PATCH --input -
         fi
-        [ -z "$EYES_REACTION_ID" ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api "repos/${{ github.repository }}/$EYES_REACTION_PATH" -X DELETE </dev/null
+        bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh"
 
     - name: Stop the SSE subscription
       if: steps.app-token.outputs.skip != 'true' && (always())

@@ -63,7 +63,7 @@ cleanup() {
         -f 'output[title]=Review failed' -f "output[summary]=${configure_error:-The hosted review failed before completing publication. See the hosted run for details.}" </dev/null >/dev/null || true
     fi
   fi
-  [ -z "${EYES_REACTION_PATH:-}" ] || retry --idempotent gh api "repos/$GITHUB_REPOSITORY/$EYES_REACTION_PATH" -X DELETE </dev/null >/dev/null || true
+  [ -z "${EYES_REACTION_PATH:-}" ] || bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh" || true
   rm -rf "$CODEX_HOME/.tmp"
   exit "$code"
 }
