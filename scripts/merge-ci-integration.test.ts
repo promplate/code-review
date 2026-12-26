@@ -7,6 +7,7 @@ const root = resolve(import.meta.dir, "..");
 const head = "24eb6528ef147f36da1f862e52c6d1b001861b29";
 const originalHead = "a".repeat(40);
 const fake = `#!/usr/bin/env bun
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 const env=process.env,args=process.argv.slice(2),path=args.find((arg)=>arg.startsWith("repos/promplate/platform/"))?.split("repos/promplate/platform/")[1];
 const dir=env.RUNNER_TEMP, attempted=existsSync(dir+"/attempted"), policyChecked=existsSync(dir+"/policy-checked");
@@ -44,13 +45,17 @@ if(args[0]==="api"){
 
  }else if(path?.includes("/check-runs?check_name=code-review")){value={check_runs:[]}}
  else if(path==="check-runs"&&args.includes("--input")){writeFileSync(dir+"/autofix-check",await Bun.stdin.text());value={id:160056680149}}
- else if(args[1]==="graphql"){console.log((env.TEST_CASE==="tip-after-policy"&&policyChecked?"e":"d").repeat(40));process.exit(0)}
- else if(path?.startsWith("contents/")){
-  if(["policy-aba","policy-final-aba","policy-env-normal"].includes(env.TEST_CASE))console.log('for x in initial final; do actual=$(gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER | jq -c "[.id,.number,.state,.draft,.head.sha,.head.ref,.head.repo.id,.head.repo.full_name,.base.sha,.base.ref,.base.repo.id,.base.repo.full_name]") || exit 1; if [ -n "$MERGE_GATE_EXPECTED_PR" ] && [ "$actual" != "$MERGE_GATE_EXPECTED_PR" ]; then exit 1; fi; done');
-  else if(env.TEST_CASE==="policy-env-off")console.log('test -z "$MERGE_GATE_EXPECTED_PR"');
-  else if(env.TEST_CASE?.endsWith("-after-policy"))console.log('test "$(gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER --jq .base.ref)" = main || exit 1; : > "$RUNNER_TEMP/policy-checked"');
-  else console.log("exit 0");
-  process.exit(0)
+ else if(args[1]==="graphql"){
+  const oid=(env.TEST_CASE==="tip-after-policy"&&policyChecked?"e":"d").repeat(40);
+  if(!args.includes("path="+env.MERGE_GATE_FILE)){console.log(oid);process.exit(0)}
+  let text;
+  if(["policy-aba","policy-final-aba","policy-env-normal"].includes(env.TEST_CASE))text='for x in initial final; do actual=$(gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER | jq -c "[.id,.number,.state,.draft,.head.sha,.head.ref,.head.repo.id,.head.repo.full_name,.base.sha,.base.ref,.base.repo.id,.base.repo.full_name]") || exit 1; if [ -n "$MERGE_GATE_EXPECTED_PR" ] && [ "$actual" != "$MERGE_GATE_EXPECTED_PR" ]; then exit 1; fi; done';
+  else if(env.TEST_CASE==="policy-env-off")text='test -z "$MERGE_GATE_EXPECTED_PR"';
+  else if(env.TEST_CASE?.endsWith("-after-policy"))text='test "$(gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER --jq .base.ref)" = main || exit 1; : > "$RUNNER_TEMP/policy-checked"';
+  else text="exit 0";
+  const blob=createHash("sha1").update("blob "+Buffer.byteLength(text)+"\\0"+text).digest("hex");
+  const file={path:env.MERGE_GATE_FILE,mode:0o100755,oid:blob,object:{text,isTruncated:false}};
+  value={data:{repository:{defaultBranchRef:{target:{oid,file}}}}};
  }
  else{
   if(env.GH_TOKEN!=="read-only-test")process.exit(90);
