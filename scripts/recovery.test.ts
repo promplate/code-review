@@ -1483,6 +1483,56 @@ esac
   expect(existsSync(join(setup.dir, "posted.json"))).toBe(false);
 });
 
+test.each(["approve", "duplicate", "dismissed", "own", "push", "reconnect", "closed", "deleted", "fork", "renamed", "tag", "partial", "paged", "missing-author", "error"])("publication batches reads but rechecks the live ref before posting (%s)", mode => {
+  const setup = fixture(), path = (name: string) => join(setup.dir, name);
+  const head = "a".repeat(40), other = "b".repeat(40), branch = "feature/batch", repo = "owner/repo";
+  const body = "Reviewed\n\n<!-- code-review:reviewed-head=" + head + " -->";
+  const approval = { id: "R1", state: "APPROVED", body, commit: { oid: head }, author: { __typename: "Bot", login: "reviewer" } };
+  const nodes = mode === "approve" ? [{ ...approval, author: { __typename: "User", login: "reviewer" } }]
+    : mode === "dismissed" ? [approval, { ...approval, id: "R2", state: "DISMISSED" }]
+    : mode === "own" ? [{ ...approval, state: "COMMENTED", body: "Reviewed" }]
+    : mode === "missing-author" ? [{ ...approval, author: null }] : [approval];
+  const reviews = { totalCount: nodes.length + Number(mode === "partial"), pageInfo: { hasPreviousPage: mode === "paged" }, nodes };
+  const response = (initial: boolean) => JSON.stringify({ data: { repository: {
+    nameWithOwner: repo, ref: mode === "deleted" ? null : { prefix: mode === "tag" ? "refs/tags/" : "refs/heads/", name: branch, target: { __typename: "Commit", oid: !initial && mode === "push" ? other : head } },
+    pullRequest: { number: 7, state: !initial && mode === "closed" ? "CLOSED" : "OPEN", headRefOid: other, headRefName: mode === "renamed" ? "renamed" : branch,
+      headRepository: { nameWithOwner: mode === "fork" ? "fork/repo" : repo }, reviews: initial ? reviews : undefined },
+  } }, errors: mode === "error" ? [{ message: "partial data" }] : undefined });
+  executable(setup.dir, "git", "#!/bin/sh\necho " + head + "\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+echo "$2" >> "$RUNNER_TEMP/reads"
+case "$2" in
+  graphql)
+    case "$*" in *'ref=refs/heads/${branch}'*) ;; *) exit 1;; esac
+    case "$*" in
+      *'reviews=true'*) printf '%s\\n' '${response(true)}' ;;
+      *'reviews=false'*)
+        if [ "${mode}" = reconnect ]; then echo gap > "$RUNNER_TEMP/sse-replay.gap"; fi
+        printf '%s\\n' '${response(false)}' ;;
+      *) exit 1 ;;
+    esac ;;
+  */pulls/7) echo '{"state":"${mode === "closed" ? "closed" : "open"}","head":{"sha":"${head}","ref":"${mode === "renamed" ? "renamed" : branch}","repo":{"id":${mode === "fork" ? 2 : 1}}},"base":{"repo":{"id":1}}}' | jq -r "$4" ;;
+  */git/ref/heads/*) [ "${mode}" != deleted ] || exit 1; echo '{"object":{"sha":"${head}"}}' ;;
+  */reviews[?]*) printf '%s\\n' '[]' '[{"state":"APPROVED","commit_id":"${head}","body":${JSON.stringify(body)},"user":{"login":"reviewer[bot]"}}]' ;;
+  */reviews) cp "$4" "$RUNNER_TEMP/posted.json" ;;
+  *) exit 1 ;;
+esac`);
+  writeFileSync(path("review.json"), JSON.stringify({ conclusion: "success", summary: "Reviewed", annotations: [], commits: [{ sha: head, conclusion: "success" }] }));
+  const result = run("Publish PR review", setup, { HEAD_BRANCH: branch, HEAD_SHA: head, PR_AUTHOR: mode === "own" ? "reviewer[bot]" : "writer", REVIEW_HOSTED: mode === "push" ? "true" : "" });
+  const failed = ["deleted", "fork", "reconnect"].includes(mode), post = ["approve", "dismissed"].includes(mode);
+  expect(result.exitCode, result.stderr.toString()).toBe(failed ? 1 : 0);
+  const calls = readFileSync(path("reads"), "utf8").trim().split("\n");
+  expect(calls[0]).toBe("graphql");
+  if (["approve", "duplicate", "dismissed", "own", "push", "reconnect"].includes(mode)) {
+    expect(calls).toEqual(["graphql", "graphql", ...(post ? ["repos/owner/repo/pulls/7/reviews"] : [])]);
+  } else if (!failed && mode !== "closed") expect(calls).toContain("repos/owner/repo/pulls/7/reviews?per_page=100");
+  expect(existsSync(path("posted.json"))).toBe(post);
+  if (post) expect(JSON.parse(readFileSync(path("posted.json"), "utf8"))).toEqual({ event: "APPROVE", body, commit_id: head });
+  if (mode === "push") expect(readFileSync(path("superseded"), "utf8").trim()).toBe(other);
+  expect(existsSync(path("pr-closed"))).toBe(mode === "closed");
+  expect(existsSync(path("published-head"))).toBe(!failed && mode !== "push" && mode !== "closed");
+});
+
 test("an approval publishes only while the live branch head still matches the reviewed commit", () => {
   for (const change of ["none", "push", "reconnect"]) {
     const setup = fixture();

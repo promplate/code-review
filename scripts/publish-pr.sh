@@ -1,8 +1,49 @@
 #!/usr/bin/env bash
 set -eo pipefail
+reviews=
+publication_snapshot() {
+  # Query the live branch separately from the PR's potentially lagging headRefOid.
+  # Only the first checkpoint needs the verdict history. A second request still guards the POST.
+  # shellcheck disable=SC2016 # GraphQL variables are bound by gh.
+  gh api graphql -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" \
+    -f ref="refs/heads/$HEAD_BRANCH" -F reviews="$1" -f query='
+      query($owner: String!, $name: String!, $number: Int!, $ref: String!, $reviews: Boolean!) {
+        repository(owner: $owner, name: $name) {
+          nameWithOwner
+          ref(qualifiedName: $ref) { prefix name target { __typename oid } }
+          pullRequest(number: $number) {
+            number state headRefName headRepository { nameWithOwner }
+            reviews(last: 100) @include(if: $reviews) {
+              totalCount pageInfo { hasPreviousPage }
+              nodes { id author { __typename login } state body commit { oid } }
+            }
+          }
+        }
+      }' </dev/null | jq -ers --argjson reviews "$1" '
+    def oid: type == "string" and test("^[0-9a-f]{40}$");
+    def complete:
+      .pageInfo.hasPreviousPage == false and (.nodes | type == "array") and .totalCount == (.nodes | length)
+      and .totalCount == (.nodes | unique_by(.id) | length) and all(.nodes[];
+        (.id | type == "string" and length > 0) and (.author.__typename | IN("Bot", "User")) and (.author.login | type == "string" and length > 0)
+        and (.state | IN("APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING")) and (.body | type == "string") and (.commit.oid | oid));
+    select(length == 1) | .[0] | select(.errors == null) | .data.repository as $repo | $repo.pullRequest as $pr | $repo.ref as $ref |
+    select($repo.nameWithOwner == env.GITHUB_REPOSITORY and $pr.headRepository.nameWithOwner == $repo.nameWithOwner
+      and ($pr.number | tostring) == env.PR_NUMBER and $pr.state == "OPEN" and $pr.headRefName == env.HEAD_BRANCH
+      and $ref.prefix == "refs/heads/" and $ref.name == $pr.headRefName and $ref.target.__typename == "Commit" and ($ref.target.oid | oid)) |
+    if $reviews then $pr.reviews | select(complete) | [.nodes[] | {state, body, commit_id: .commit.oid,
+      user: {login: (.author | if .__typename == "Bot" then .login | rtrimstr("[bot]") + "[bot]" else .login end)}}]
+    else [] end | "\($ref.target.oid) \(tojson)"'
+}
 refresh_pr() {
   local pr ref
-  pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha + " " + .head.ref' </dev/null) || return 1
+  if [ -n "$HEAD_BRANCH" ] && pr=$(publication_snapshot "$1"); then
+    state=open
+    read -r latest reviews <<< "$pr"
+    return
+  fi
+  # A partial snapshot (including more than 100 reviews) falls back to the original paginated reads.
+  pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha + " " +
+    (if .state == "closed" or (.head.repo.id != null and .head.repo.id == .base.repo.id) then .head.ref else error("Foreign or missing PR head") end)' </dev/null) || return 1
   read -r state latest ref <<< "$pr"
   [[ ( "$state" = open || "$state" = closed ) && -n "$latest" ]] || return 1
   # A push updates the branch ref before the PR API reports the new head; only the live tip can approve the whole PR.
@@ -19,7 +60,7 @@ skip_closed_pr() {
   exit 0
 }
 # A review publishes only onto the checkout it judged: the PR may have moved since, and a failed read must stay retryable.
-refresh_pr || { echo "::error::Could not refresh PR #$PR_NUMBER before publication."; exit 1; }
+refresh_pr true || { echo "::error::Could not refresh PR #$PR_NUMBER before publication."; exit 1; }
 current=$latest
 tree=$(git rev-parse HEAD)
 # A hosted attempt publishes only the head its scheduler selected; an inline run publishes the checkout it judged.
@@ -30,9 +71,11 @@ if { [ "$REVIEW_HOSTED" = true ] && [ "$current" != "$HEAD_SHA" ]; } || [ "$curr
 fi
 skip_closed_pr
 # The review state carries the verdict; its body is optional for approvals. GitHub rejects APPROVE and REQUEST_CHANGES on the App's own PRs.
-REVIEWS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" --paginate </dev/null | jq -cs 'add // []')
+if [ -z "$reviews" ]; then
+  reviews=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" --paginate </dev/null | jq -cs 'add // []')
+fi
 # On the App's own PRs use the last COMMENT review, otherwise use the last formal verdict, including dismissals.
-VERDICT=$(jq -c '[.[] | select(.user.login == env.BOT_LOGIN and ((.state == "COMMENTED") == (env.PR_AUTHOR == env.BOT_LOGIN)))] | last // {}' <<< "$REVIEWS")
+VERDICT=$(jq -c '[.[] | select(.user.login == env.BOT_LOGIN and ((.state == "COMMENTED") == (env.PR_AUTHOR == env.BOT_LOGIN)))] | last // {}' <<< "$reviews")
 with_findings=$(jq -r '.conclusion == "failure" and any(.annotations[]; .level == "failure")' "$RUNNER_TEMP/review.json")
 if [ "$with_findings" = true ]; then
   # Review comments must sit inside diff hunks, so must-fix issues elsewhere go into the body as permalinks, which GitHub renders as snippets.
@@ -92,7 +135,7 @@ if [ "$REVIEW_HOSTED" != true ] && [ "$current" != "$HEAD_SHA" ]; then
 fi
 # Reactions and the checkpoint also depend on this head when the review itself is a duplicate.
 bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
-refresh_pr || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
+refresh_pr false || { echo "::error::Could not re-read PR #$PR_NUMBER before publication."; exit 1; }
 if [ "$latest" != "$current" ]; then bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$latest"; exit 0; fi
 skip_closed_pr
 # Either lookup can retry long enough for the subscription to reconnect after the last Stop scan.
