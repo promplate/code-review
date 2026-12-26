@@ -11,7 +11,9 @@ def changed_text($item):
   {title: (if .action == "opened" or (.action == "edited" and .changes.title != null) then ($item.title | clip(200)) else null end),
    body: (if .action == "opened" or (.action == "edited" and .changes.body != null) then ($item.body // "" | clip(2000)) else null end)};
 
-# Keep webhook names and nesting: sender is the actor, not necessarily the author of the text or the owner of a check.
+# A review can be dismissed or a thread resolved by someone other than the author.
+def message: {body, user: (if .user then .user | {login, type} else null end), html_url: (.html_url | repo_url)};
+
 def event_context($event):
   {event: $event, action, sender: (.sender | {login, type})}
   + (if $event == "check_run" then {check_run: (.check_run | {id, name, app: (.app | {name, slug}), check_suite: {id: .check_suite.id}, conclusion, head_sha, url, details_url: (.details_url | repo_url)})}
@@ -25,11 +27,10 @@ def event_context($event):
       merged: (if .action == "closed" then .pull_request.merged else null end)}),
       changes: (if .changes.base then {base: {ref: {from: .changes.base.ref.from}}} else null end)}
     elif $event == "issues" then {issue: (changed_text(.issue) + (.issue | {number, state, html_url: (.html_url | repo_url)}))}
-    elif $event == "issue_comment" then {issue: (.issue | {number, html_url: (.html_url | repo_url)}), comment: {id: .comment.id,
-      body: (if .action == "deleted" then null else .comment.body end), user: (if .comment.user then .comment.user | {login, type} else null end), html_url: (.comment.html_url | repo_url)}}
-    elif $event == "pull_request_review" then {review: (.review | {state, body, html_url: (.html_url | repo_url)})}
-    elif $event == "pull_request_review_thread" then {thread: {node_id: .thread.node_id, comments: [.thread.comments[]? | {body, path, line, html_url: (.html_url | repo_url)}]}}
-    elif $event | IN("pull_request_review_comment", "commit_comment") then {comment: (.comment | {id, commit_id, body, path, line, html_url: (.html_url | repo_url)})}
+    elif $event == "issue_comment" then {issue: (.issue | {number, html_url: (.html_url | repo_url)}), comment: (.comment | {id} + message)}
+    elif $event == "pull_request_review" then {review: (.review | {state} + message)}
+    elif $event == "pull_request_review_thread" then {thread: {node_id: .thread.node_id, comments: [.thread.comments[]? | {path, line} + message]}}
+    elif $event | IN("pull_request_review_comment", "commit_comment") then {comment: (.comment | {id, commit_id, path, line} + message)}
     else {} end)
   + (if $event | IN("pull_request_review", "pull_request_review_comment", "pull_request_review_thread") then {pull_request: {number: .pull_request.number, head: {sha: .pull_request.head.sha}}} else {} end)
   + (if ($event | IN("pull_request", "issues")) and (.action | IN("labeled", "unlabeled")) then {label: {name: .label.name}}
@@ -39,4 +40,5 @@ def event_context($event):
       elif (.requested_team.slug? // null | type) == "string" then {requested_team: {slug: .requested_team.slug}} else {} end
     elif $event == "pull_request" and (.action | IN("milestoned", "demilestoned")) and (.milestone.number? // null | type) == "number" then {milestone: {number: .milestone.number}}
     else {} end)
+  | if .action == "deleted" then del(.comment.body) else . end
   | prune;

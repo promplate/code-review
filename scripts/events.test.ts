@@ -1196,8 +1196,8 @@ function triggerPrompts(event: string, body: object) {
 
 test("fresh and resumed prompts carry the same review activity as the hook", () => {
   const pull_request = { number: 7, head: { sha: "head" } };
-  const review = { state: "changes_requested", body: "Please check the updated version.\nSecond line.", html_url: "https://github.com/owner/repo/pull/7#pullrequestreview-5" };
-  const comment = { id: 42, commit_id: "head", path: "a.ts", line: 8, body: "Still failing" };
+  const review = { state: "changes_requested", body: "Please check the updated version.\nSecond line.", user: human, html_url: "https://github.com/owner/repo/pull/7#pullrequestreview-5" };
+  const comment = { id: 42, commit_id: "head", path: "a.ts", line: 8, body: "Still failing", user: bot };
   const cases = [
     ["pull_request_review", { action: "edited", pull_request, review, changes: { body: { from: "Old review" } } }],
     ["pull_request_review_comment", { action: "created", pull_request, comment }],
@@ -1207,6 +1207,9 @@ test("fresh and resumed prompts carry the same review activity as the hook", () 
   ] as const;
   const { contexts } = runLoggedHook(cases.map(([event, body]) => frame(event, body)).join(""));
   expect(contexts[0].review).toEqual({ ...review, html_url: "/pull/7#pullrequestreview-5" });
+  expect(contexts[1].comment).toEqual(comment);
+  expect(contexts[2].sender).toEqual(human);
+  expect(contexts[2].thread.comments[0].user).toEqual(bot);
   expect(contexts[3].pull_request).toEqual({ ...pull_request, title: "New title" });
   for (const [i, [event, body]] of cases.entries()) {
     const { prompts } = triggerPrompts(event, body);
