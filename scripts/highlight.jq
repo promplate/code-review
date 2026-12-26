@@ -102,25 +102,3 @@ def looks_like_yaml:
           and (($lines[1] | sub("^[ \\t]+"; "") | test("^(?:-|(?:[\\p{L}\\d_.-]+|\"[^\"]+\"|'[^']+'):)(?:\\s|$)"))
             or (($lines[1] | test("^\\s")) and ($first | test(":\\s*[|>][+-]?$"))))
       end end;
-
-# jq filters: comments grey, strings green, variables and paths cyan, keywords magenta and numbers yellow.
-def jq_filter:
-  trim_lines | scan(
-    "(?<comment>#[^\\n]*)"
-    + "|(?<squote>'[^'\\n]*'?)"
-    + "|(?<str>\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"?)"
-    + "|(?<var>\\$[A-Za-z_][A-Za-z0-9_]*)"
-    + "|(?<path>\\.[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)"
-    + "|(?<keyword>(?<![\\w.])(?:as|def|if|then|elif|else|end|try|catch|reduce|foreach|and|or|label|break|module|import|include|true|false|null)(?![\\w]))"
-    + "|(?<number>-?\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)"
-    + "|(?<operator>[|=<>!+*/%?-]+)"
-    + "|(?<punct>[{}()\\[\\],:;])";
-    {comment: "90", squote: "32", str: "32", var: "36", path: "36", keyword: "35", number: "33", operator: "1", punct: "1"});
-
-def highlight($language):
-  if type != "string" then .
-  elif $language == "shell" then shell
-  elif ($language == "json" or $language == "jsontext") then if utf8bytelength <= 65536 then jsontext else . end
-  elif $language == "jq" and utf8bytelength <= 32768 then
-    split("\n") | [range(0; length; 32) as $i | .[$i:$i + 32] | join("\n") | jq_filter] | join("\n")
-  else . end;
