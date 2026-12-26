@@ -456,9 +456,13 @@ test("a head that moves during hosted review is superseded without publishing a 
 
 test.each(["success", "moved", "publish-fails", "reaction-fails", "missing-eyes"])("hosted reviews try to remove the triggering review's eyes once on %s", mode => {
   const setup = fixture(mode);
-  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "edited", pull_request: { number: 7, head: { sha: setup.head } }, review: { node_id: "PRR_review" }, sender: { login: "author", type: "User" } }));
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "edited", pull_request: { number: 7, head: { sha: setup.head } }, review: { id: 77, node_id: "PRR_review", body: "Updated review" }, sender: { login: "author", type: "User" } }));
   const result = setup.run({ EVENT_NAME: "pull_request_review" });
   expect(result.exitCode === 0).toBe(!mode.endsWith("-fails"));
+  if (mode === "success") {
+    expect(setup.run({ EVENT_NAME: "pull_request_review", ACTIVITY_ID: "redelivery" }).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status).toBe("skipped");
+  }
   const calls = readFileSync(join(setup.temp, "calls"), "utf8");
   const reactions = calls.split("\n").filter(line => line.includes("subject=PRR_review"));
   expect(reactions).toEqual([expect.stringContaining("addReaction("), expect.stringContaining("removeReaction(")]);
