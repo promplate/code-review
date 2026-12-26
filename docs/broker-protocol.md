@@ -29,7 +29,7 @@ Return `200 OK` and `Content-Type: text/event-stream` on `GET`. End each frame w
 
 Verify the webhook signature and repository. Send the [envelope](../scripts/sse-frame.jq) on one `data: ` line. Use the GitHub event name for `event`, Unix milliseconds for `receivedAt` and the webhook JSON **string** for `body`. Set `writer` to `true` only after verifying the sender's repository write access.
 
-Keep `delivery` stable across retries and replay. Prefer `webhook:<X-GitHub-Delivery>` for every event. The [shared activity logic](../scripts/activity.mjs) matches workflow triggers and live events using the original payload, including the full text of edits. Brokers can continue sending the earlier five-field hashes for events with a stable payload identity.
+Keep `delivery` stable across retries and replay. Prefer `webhook:<X-GitHub-Delivery>` for every event. The [shared activity logic](../scripts/activity.mjs) matches workflow triggers and live events using the original payload, including the full text of edits. A delivery ID distinguishes repeated edits within one second. Brokers that reuse five-field hashes for these edits must preserve the original `receivedAt` on replay.
 
 Some transitions can repeat with identical payloads, including check completions and thread resolutions. Give each occurrence a distinct delivery ID. GitHub Actions does not expose the webhook GUID to a workflow, so these events deduplicate within the stream and across retries of the same run. A separate workflow run can still start the agent for them.
 

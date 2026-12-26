@@ -18,8 +18,11 @@ PRICE_PID=$!
 # One record per line: the snapshot stores a JSONL file as one blob per line.
 # A task can share a session key with a branch review without advancing its reviewed range.
 [ -n "$OVERRIDE_INSTRUCTIONS" ] || jq -cn --arg sha "$HEAD_SHA" --arg id "$CHECK_ID" '{sha: $sha, id: $id}' >> "$CODEX_HOME/check-runs.jsonl"
-# Seed the hook receipts from the restored session before processing new activity.
-if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[]' "$CODEX_HOME/sessions/.github-deliveries.json" > "$RUNNER_TEMP/injected-deliveries.log"; else : > "$RUNNER_TEMP/injected-deliveries.log"; fi
+# Seed the hook receipts in delivery order. The trigger follows the restored session and precedes any live edits.
+{
+  if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[] | select(. != env.ACTIVITY_ID)' "$CODEX_HOME/sessions/.github-deliveries.json"; fi
+  [ -z "$ACTIVITY_ID" ] || printf '%s\n' "$ACTIVITY_ID"
+} > "$RUNNER_TEMP/injected-deliveries.log"
 rm -f "$RUNNER_TEMP/injected.size"
 # Codex runs the project's own scripts, and some of those append to the job summary (platform's deploy script does).
 # Keep that file for this review's own lines; the path stays here so the usage line can still reach it.

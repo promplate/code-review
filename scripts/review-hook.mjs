@@ -31,7 +31,6 @@ try {
   const caughtUp = stop ? readReady() : "";
   if (stop && (existsSync(gap) || (replaying() && !caughtUp))) refuseStop();
   const seen = new Set(existsSync(receipts) ? readFileSync(receipts, "utf8").split("\n").filter(Boolean) : []);
-  // The initial prompt already delivered the trigger. It becomes durable only at checkpoint.
   if (process.env.ACTIVITY_ID) seen.add(process.env.ACTIVITY_ID);
   // A child may outlive a killed owner, so it only computes into a captured pipe:
   // only this process can publish context or record its receipt while holding the lock.
@@ -40,12 +39,14 @@ try {
   const candidates = await new Response(child.stdout).json();
   if (await child.exited !== 0) throw new Error("Could not read review activity");
   const fresh = [], events = [];
-  for (const { context, workflow, body, delivery } of candidates) {
-    const id = activityId(context.event, JSON.parse(body), delivery);
-    if (consumed(seen, id)) continue;
+  for (const { context, workflow, body, delivery, receivedAt } of candidates) {
+    if (delivery === process.env.ACTIVITY_ID) continue;
+    const id = activityId(context.event, JSON.parse(body), delivery, receivedAt);
+    if (seen.has(id)) continue;
+    // Remember even a second delivery of the current revision, so rescanning it after the next change cannot undo that change.
+    if (!consumed(seen, id)) events.push({ context, workflow });
     seen.add(id);
     fresh.push(id);
-    events.push({ context, workflow });
   }
   // A fresh reconnect covers earlier disconnects in this batch. A later disconnect still needs a read.
   const restored = events.findLastIndex(({ context }) => context.reason === "connection_restored");

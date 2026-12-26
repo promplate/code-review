@@ -15,7 +15,8 @@ elif [ -n "$PR_NUMBER" ]; then
   fi
 fi
 mkdir -p "$CODEX_HOME/sessions"
-# The trigger was delivered in the initial prompt. Only a successful run can acknowledge it alongside live hook output.
-jq -Rsc 'split("\n") + [env.ACTIVITY_ID // ""] - [""] | reduce .[] as $id ([]; (. - [$id] + [$id])[-200:])' "$RUNNER_TEMP/injected-deliveries.log" > "$CODEX_HOME/sessions/.github-deliveries.json"
+# Keep the trigger even after a long run, without moving it past later edits.
+jq -Rsc 'split("\n") - [""] | reduce .[] as $id ([]; (. - [$id] + [$id])[-200:])
+  | if (env.ACTIVITY_ID // "") == "" or index(env.ACTIVITY_ID) then . else (. + [env.ACTIVITY_ID])[-200:] end' "$RUNNER_TEMP/injected-deliveries.log" > "$CODEX_HOME/sessions/.github-deliveries.json"
 rm -f "$CODEX_HOME/sessions/.github-published-head"
 [ -z "$head" ] || printf '%s\n' "$head" > "$CODEX_HOME/sessions/.github-published-head"

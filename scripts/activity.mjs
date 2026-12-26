@@ -5,7 +5,7 @@ const hash = text => new Bun.CryptoHasher("sha256").update(text).digest("hex").s
 const webhook = event => event === "pull_request_target" ? "pull_request" : event;
 
 // Actions has no X-GitHub-Delivery. Derive the same identity from both payloads before the hook clips or omits fields.
-export function activityId(name, body, fallback) {
+export function activityId(name, body, delivery, receivedAt) {
   const event = webhook(name);
   const { action = "", comment, review, pull_request: pr, issue, workflow_run: run } = body;
   const subject = event === "pull_request" ? pr : event === "issues" ? issue : null;
@@ -13,7 +13,7 @@ export function activityId(name, body, fallback) {
   const id = resource?.id ?? subject?.number ?? (event === "push" && body.after ? "" : null);
   const sha = body.after ?? resource?.head_sha ?? body.sha ?? pr?.head?.sha ?? "";
   // Repeated thread and check transitions can be identical. Only the delivery GUID (or the triggering run) distinguishes them.
-  if (id == null) return fallback;
+  if (id == null) return delivery;
 
   const object = resource ?? subject;
   if (action === "edited" && object) {
@@ -21,14 +21,15 @@ export function activityId(name, body, fallback) {
     const updated = object.updated_at ?? pr?.updated_at ?? review?.submitted_at;
     const { title, body: text, base } = body.changes ?? {};
     const revision = hash(JSON.stringify([event, action, id, sha, updated, body.sender?.login, object.title, object.body, object.base?.ref, title?.from, text?.from, base?.ref?.from]));
-    const time = Date.parse(comment?.updated_at);
-    if (!comment || !Number.isFinite(time)) return revision;
-    return `edit:${hash(JSON.stringify([event, id, body.sender?.login]))}:${time}:${revision}`;
+    // Legacy brokers reuse a five-field hash for same-second edits. Replay preserves the original arrival time.
+    const occurrence = receivedAt && /^[0-9a-f]{40}$/.test(delivery) ? `${delivery}:${receivedAt}` : delivery;
+    const scope = hash(JSON.stringify([event, id, body.sender?.login]));
+    return `edit:${scope}:${Date.parse(comment?.updated_at) || 0}:${revision}` + (occurrence ? ":" + hash(occurrence) : "");
   }
 
   // Metadata transitions can repeat on one head. Only match a versioned change to the same target.
   if (subject && action !== "opened" && action !== "synchronize") {
-    if (!subject.updated_at) return fallback;
+    if (!subject.updated_at) return delivery;
     return hash(JSON.stringify([event, action, id, sha, subject.updated_at, body.sender?.login, body.label?.name, body.assignee?.login, body.requested_reviewer?.login, body.requested_team?.slug, body.milestone?.number]));
   }
   // Preserve the five-field receipts already stored for immutable activity.
@@ -36,21 +37,42 @@ export function activityId(name, body, fallback) {
   return hash([event, action, id, sha, version].join(":"));
 }
 
-export function consumed(receipts, id) {
-  if (receipts.has(id)) return true;
-  // A later version of the same comment can arrive live before the queued workflow for an earlier edit starts.
-  if (id.startsWith("edit:")) {
-    const [, scope, time] = id.split(":");
-    for (const receipt of receipts) if (receipt.startsWith(`edit:${scope}:`) && Number(receipt.split(":")[2]) > Number(time)) return true;
+// A queued workflow has no webhook GUID. If an identical edit preceded a different one, the latest text
+// distinguishes a stale workflow from a return to that text after the live subscription ended.
+function replaced(body) {
+  const target = body.comment ?? body.review ?? body.pull_request ?? body.issue;
+  if (!target?.node_id) return false;
+  const query = "query($id: ID!) { node(id: $id) { ... on Comment { body } ... on Issue { title } ... on PullRequest { title baseRefName } } }";
+  try {
+    const result = Bun.spawnSync(["gh", "api", "graphql", "-f", `id=${target.node_id}`, "-f", `query=${query}`], { stdin: "ignore", timeout: 5000 });
+    if (result.exitCode !== 0) return false;
+    const node = JSON.parse(result.stdout).data?.node;
+    return typeof node?.body === "string" && (node.body !== (target.body ?? "") || node.title !== target.title || node.baseRefName !== target.base?.ref);
+  } catch { return false; } // An inconclusive read must leave the workflow runnable.
+}
+
+export function consumed(receipts, id, body) {
+  if (!id.startsWith("edit:")) return receipts.has(id);
+  const [, scope, time, revision, occurrence] = id.split(":");
+  if (occurrence && receipts.has(id)) return true;
+  let last, matched = false;
+  for (const receipt of receipts) {
+    if (!receipt.startsWith(`edit:${scope}:`)) continue;
+    const [, , when, previous] = receipt.split(":");
+    if (Number(time) && Number(when) > Number(time)) return true;
+    if (when !== time) continue;
+    if (previous === revision) matched = true;
+    last = previous;
   }
-  return false;
+  // A new delivery of A → B after B → A matters even if the first A → B is already in the session.
+  return last === revision || (!occurrence && matched && !!body && replaced(body));
 }
 
 if (import.meta.main) {
   const env = process.env;
   const event = webhook(env.GITHUB_EVENT_NAME);
   const body = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
-  const id = activityId(event, body, env.REVIEW_HOSTED === "true" ? env.ACTIVITY_ID : `trigger:${env.GITHUB_RUN_ID}`);
+  const id = activityId(event, body, env.REVIEW_HOSTED === "true" ? env.ACTIVITY_ID : undefined) ?? `trigger:${env.GITHUB_RUN_ID}`;
   const read = (file, empty) => {
     const path = join(env.CODEX_HOME, "sessions", file);
     return existsSync(path) ? readFileSync(path, "utf8").trim() : empty;
@@ -60,6 +82,6 @@ if (import.meta.main) {
   // Open reviews still owe a verdict on the live head. Closed discussions and issue sessions have no such verdict.
   const ready = env.AGENT === "true" ? !!published : sameHead || (!!env.PR_NUMBER && env.PR_STATE === "closed");
   const synchronized = event === "pull_request" && body.action === "synchronize" && sameHead;
-  const skip = env.TASK_RUN !== "true" && (synchronized || (ready && consumed(new Set(JSON.parse(read(".github-deliveries.json", "[]"))), id)));
+  const skip = env.TASK_RUN !== "true" && (synchronized || (ready && consumed(new Set(JSON.parse(read(".github-deliveries.json", "[]"))), id, body)));
   process.stdout.write(`${event} ${id} ${skip}\n`);
 }
