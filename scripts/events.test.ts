@@ -381,7 +381,7 @@ function holdHook() {
   const setup = fixture();
   writeFileSync(join(setup.dir, "sse.jsonl"), frame("issue_comment", { issue: { number: 7 }, comment: { body: "pending" } }, "pending"));
   executable(setup.dir, "jq", `#!/usr/bin/env bash
-if [ "$1" = -Rrs ]; then
+if [[ "$*" == *review-hook.jq* ]]; then
   printf '%s\\n' "\${HOLD_HOOK:-waiter}" >> "$RUNNER_TEMP/hook-entries"
   if [ "\${HOLD_HOOK:-}" = owner ]; then
     printf '%s\\n' "$$" > "$RUNNER_TEMP/hook-jq-pid"
@@ -1220,13 +1220,20 @@ test("fresh and resumed prompts carry the same review activity as the hook", () 
 
 test("a long review thread stays intact outside the exec argument", () => {
   const comments = [{ body: "字".repeat(50000) }, { body: "Latest reply" }];
-  const { dir, prompts } = triggerPrompts("pull_request_review_thread", { action: "resolved", pull_request: { number: 7 }, thread: { node_id: "thread", comments } });
+  const event = "pull_request_review_thread", body = { action: "resolved", pull_request: { number: 7 }, thread: { node_id: "thread", comments } };
+  const { dir, prompts } = triggerPrompts(event, body);
   const path = join(dir, "trigger-context.json");
   for (const prompt of prompts) {
     expect(prompt).toContain(path);
     expect(prompt).not.toContain("字");
   }
-  expect(JSON.parse(readFileSync(path, "utf8")).thread).toEqual({ node_id: "thread", comments });
+  const trigger = JSON.parse(readFileSync(path, "utf8"));
+  expect(trigger.thread).toEqual(body.thread);
+  // Shift the three-byte characters across jq's read boundaries.
+  for (const prefix of ["", "a", "ab"]) {
+    const { output } = runHook(frame(event, body, prefix + "delivery"));
+    expect(JSON.parse(JSON.parse(output).reason.split("\n")[1])).toEqual(trigger);
+  }
 });
 
 test("issue runs hear only authorized comments on their own issue", () => {

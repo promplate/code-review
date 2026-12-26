@@ -9,7 +9,7 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
       (.ref | ascii_downcase) | . == $bare or . == $qualified);
 # The subscription reports its own end as a frame, so a failure needs no second channel here.
 (if env.AGENT == "true" then env.ISSUE_NUMBER // "" else "" end) as $issue |
-([split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty]) as $frames
+([$stream | split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty]) as $frames
 # Every webhook starts a sibling run of this workflow, and its job check runs describe the review system rather than the CI of the pull request.
 # A check run names no workflow, but it does name its check suite, and a workflow run reports that suite beside the workflow file it came from.
 | ((env.GITHUB_WORKFLOW_REF // "") | split("@")[0] // "" | sub("^[^/]+/[^/]+/"; "")) as $own_path
