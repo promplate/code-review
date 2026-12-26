@@ -34,8 +34,8 @@ try {
   if (process.env.ACTIVITY_ID) seen.add(process.env.ACTIVITY_ID);
   // A child may outlive a killed owner, so it only computes into a captured pipe:
   // only this process can publish context or record its receipt while holding the lock.
-  const child = Bun.spawn(["jq", "-Rrs", "--arg", "pr", process.env.PR_NUMBER || "",
-    "-f", join(import.meta.dir, "review-hook.jq"), join(dir, "sse.jsonl")], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+  const child = Bun.spawn(["jq", "-n", "--arg", "pr", process.env.PR_NUMBER || "",
+    "--rawfile", "activity", join(dir, "sse.jsonl"), "-f", join(import.meta.dir, "review-hook.jq")], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
   const candidates = await new Response(child.stdout).json();
   if (await child.exited !== 0) throw new Error("Could not read review activity");
   const fresh = [], events = [];

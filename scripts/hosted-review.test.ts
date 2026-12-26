@@ -493,6 +493,18 @@ test("hosted review supplies concise current context after subscribing and refre
   expect(published).toBeGreaterThan(head);
 });
 
+test("a large review body reaches the agent without exceeding the argument limit", () => {
+  const setup = fixture(), body = "文".repeat(45_000);
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({
+    action: "submitted", sender: { login: "author", type: "User" }, pull_request: { number: 7, head: { sha: setup.head } },
+    review: { id: 99, state: "commented", body },
+  }));
+  expect(setup.run({ EVENT_NAME: "pull_request_review", ACTIVITY_WRITER: "true" }).exitCode).toBe(0);
+  const path = join(setup.temp, "trigger-activity.json");
+  expect(readFileSync(join(setup.temp, "prompt.txt"), "utf8")).toContain(path);
+  expect(JSON.parse(readFileSync(path, "utf8")).review.body).toBe(body);
+});
+
 test("a forked review receives the triggering comment before acknowledging it", () => {
   const setup = fixture(), fork = join(setup.state, "fork");
   mkdirSync(join(fork, "sessions"), { recursive: true });
@@ -814,6 +826,20 @@ test("a synchronize replay for a published head is skipped, while a new edit sti
   expect(setup.run({ACTIVITY_ID:"redelivery"}).exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8")).status).toBe("skipped");
 });
+
+test("a legacy delivery hash alone cannot suppress a return to earlier text", () => {
+  const setup = fixture(), event = { EVENT_NAME: "issue_comment", ACTIVITY_ID: "f".repeat(40), ACTIVITY_WRITER: "true" };
+  for (const body of ["stop", "go", "stop"]) {
+    writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({
+      action: "edited", sender: { login: "author", type: "User" }, issue: { number: 7, pull_request: {} },
+      comment: { id: 99, node_id: "C1", updated_at: "2026-12-10T00:00:00Z", body }, changes: { body: { from: body === "stop" ? "go" : "stop" } },
+    }));
+    expect(setup.run(event).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status).toBe("completed");
+  }
+  expect(setup.run(event).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status).toBe("skipped");
+}, 15_000);
 
 test("a synchronize without a matching publication checkpoint still reviews", () => {
   const setup=fixture();

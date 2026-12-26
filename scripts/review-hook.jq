@@ -15,9 +15,10 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
       (.ref | ascii_downcase) | . == $bare or . == $qualified);
 # The subscription reports its own end as a frame, so a failure needs no second channel here.
 (if env.AGENT == "true" then env.ISSUE_NUMBER // "" else "" end) as $issue |
+# Read both inputs with --rawfile. jq -Rs can split a UTF-8 character at a buffer boundary and change the activity ID.
 # The workflow already selected its trigger. Only stream frames need the live relevance and writer checks.
 $ARGS.named.trigger as $trigger |
-(if $trigger then [{event: $trigger, body: .}] else [split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty] end) as $frames
+(if $trigger then [{event: $trigger, body: $activity}] else [$activity | split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty] end) as $frames
 # Every webhook starts a sibling run of this workflow, and its job check runs describe the review system rather than the CI of the pull request.
 # A check run names no workflow, but it does name its check suite, and a workflow run reports that suite beside the workflow file it came from.
 | ((env.GITHUB_WORKFLOW_REF // "") | split("@")[0] // "" | sub("^[^/]+/[^/]+/"; "")) as $own_path

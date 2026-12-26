@@ -21,8 +21,9 @@ export function activityId(name, body, delivery, receivedAt) {
     const updated = object.updated_at ?? pr?.updated_at ?? review?.submitted_at;
     const { title, body: text, base } = body.changes ?? {};
     const revision = hash(JSON.stringify([event, action, id, sha, updated, body.sender?.login, object.title, object.body, object.base?.ref, title?.from, text?.from, base?.ref?.from]));
-    // Legacy brokers reuse a five-field hash for same-second edits. Replay preserves the original arrival time.
-    const occurrence = receivedAt && /^[0-9a-f]{40}$/.test(delivery) ? `${delivery}:${receivedAt}` : delivery;
+    // Legacy brokers reuse a five-field hash for same-second edits. Without the stream's arrival time,
+    // a hosted trigger needs the same current-text check as an Actions trigger.
+    const occurrence = /^[0-9a-f]{40}$/.test(delivery) ? receivedAt && `${delivery}:${receivedAt}` : delivery;
     const scope = hash(JSON.stringify([event, id])), editor = hash(body.sender?.login ?? "");
     return `edit:${scope}:${Date.parse(comment?.updated_at) || 0}:${editor}:${revision}` + (occurrence ? ":" + hash(occurrence) : "");
   }

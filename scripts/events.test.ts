@@ -382,7 +382,7 @@ function holdHook() {
   const setup = fixture();
   writeFileSync(join(setup.dir, "sse.jsonl"), frame("issue_comment", { issue: { number: 7 }, comment: { body: "pending" } }, "pending"));
   executable(setup.dir, "jq", `#!/usr/bin/env bash
-if [ "$1" = -Rrs ]; then
+if [[ "$*" == *review-hook.jq* ]]; then
   printf '%s\\n' "\${HOLD_HOOK:-waiter}" >> "$RUNNER_TEMP/hook-entries"
   if [ "\${HOLD_HOOK:-}" = owner ]; then
     printf '%s\\n' "$$" > "$RUNNER_TEMP/hook-jq-pid"
@@ -1296,6 +1296,17 @@ test("live PR review requests and milestones identify each target once per deliv
     { ...base, action: "milestoned" },
     { ...base, action: "review_requested", requested_reviewer: { login: "alice" } },
   ]);
+});
+
+test("multibyte edits keep their text and identity across stream offsets", () => {
+  const comment = { id: 99, updated_at: "2026-12-10T00:00:00Z", body: "文".repeat(3000) };
+  const payload = { action: "edited", sender: human, issue: { number: 7 }, comment };
+  const delivery = "webhook:edit";
+  for (const padding of ["", " ", "  "]) {
+    const { output, dir } = runHook(frame("issue_comment", payload, delivery).replace("data: ", "data: " + padding));
+    expect(JSON.parse(JSON.parse(output).reason.split("\n")[1]).comment.body).toBe(comment.body);
+    expect(readFileSync(join(dir, "injected-deliveries.log"), "utf8").trim()).toBe(activityId("issue_comment", payload, delivery));
+  }
 });
 
 test("initial PR activity carries the same fields as a live delivery", () => {

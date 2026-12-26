@@ -75,7 +75,12 @@ case "$SERVICE_TIER" in
 esac
 # The event is delivered in the shape the hooks inject into a running review, so both paths read the same context.
 # It goes into the prompt, which is why the hook skips this delivery instead of repeating it.
-delivery=$(jq -Rsc --arg pr "${PR_NUMBER:-}" --arg trigger "${EVENT_NAME:-$GITHUB_EVENT_NAME}" -f "$GITHUB_ACTION_PATH/scripts/review-hook.jq" "$GITHUB_EVENT_PATH")
+delivery=$(jq -nc --arg pr "${PR_NUMBER:-}" --arg trigger "${EVENT_NAME:-$GITHUB_EVENT_NAME}" --rawfile activity "$GITHUB_EVENT_PATH" -f "$GITHUB_ACTION_PATH/scripts/review-hook.jq")
+# A review body or thread can exceed the single-argument limit even before we add the instructions.
+if [ "$(printf '%s' "$delivery" | wc -c)" -gt 12000 ]; then
+  printf '%s\n' "$delivery" > "$RUNNER_TEMP/trigger-activity.json"
+  delivery="Read the triggering activity at $RUNNER_TEMP/trigger-activity.json before taking action."
+fi
 # An agent turn ends in the actions it took, so it writes no verdict object to parse.
 SCHEMA=(--output-schema "$GITHUB_ACTION_PATH/review-schema.json" --output-last-message "$RUNNER_TEMP/review.json")
 DIFF_READ="Run \`git diff $RANGE\` and inspect the changed files."
