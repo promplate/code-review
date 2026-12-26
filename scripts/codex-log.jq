@@ -10,8 +10,6 @@ def dim: split("\n") | map("\u001b[90m\(.)\u001b[0m") | join("\n");
 def escape_commands: split("\r") | join("") | split("##[") | join("#\u200b#[")
   | split("[group]") | join("[\u200bgroup]") | split("[endgroup]") | join("[\u200bendgroup]")
   | if test("::") then split("\n") | map(gsub("^(?<prefix>(?:\\s|\u001b\\[[0-9;]*m)*):(?=:)"; "\(.prefix):\u200b")) | join("\n") else . end;
-# Escape before colouring, too: ANSI escapes between punctuation marks can hide group markers until the viewer strips them.
-def highlight_log($language): escape_commands | highlight($language);
 # The dashboard colours YAML itself. In Actions, send the mux just the escaped YAML, without any error message.
 def body_render: (try fromjson catch null) as $j
   | if $j != null then $j | json
@@ -60,9 +58,8 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
         # A bare CR separates GraphQL tokens. Normalize it before escaping workflow commands for log-mux.
         {group: ($tool | group), graphql: ((.query | strings // "") | gsub("\r\n?"; "\n") | escape_commands | trim_lines),
          operationName: (.operationName | strings // null),
-         input: ([(del((.query, .jq) | strings | select(length > 0)) | select(length > 0) | pretty(0)),
-                  (.jq | strings | gsub("\\A\\s+|(?<!\\s)\\s+\\z"; "") | select(length > 0)
-                   | paint("90"; "|") + " " + paint("1;36"; "jq") + " " + highlight_log("jq"))] | join("\n") | escape_commands | trim_lines),
+         input: (del((.query, .jq) | strings | select(length > 0)) | if length > 0 then pretty(0) | escape_commands else "" end),
+         jq: ((.jq | strings // "") | gsub("\\A\\s+|(?<!\\s)\\s+\\z"; "") | escape_commands | trim_lines),
          yaml: $yaml, output: ($out | escape_commands | trim_lines)}
       else
         (if . == null then "" else tojson | gsub("##\\["; "#​#[") end) as $args

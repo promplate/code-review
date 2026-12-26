@@ -1530,7 +1530,7 @@ name: x
 list:
   - item: true
 ::endgroup::\n`);
-  expect(output).toContain("\u001b[90m|\u001b[0m \u001b[1;36mjq\u001b[0m \u001b[36m.a.b\u001b[0m \u001b[1m|\u001b[0m select\u001b[1m(\u001b[0m\u001b[36m.c\u001b[0m\u001b[1m)\u001b[0m\n");
+  expect(output).toContain("\u001b[90m|\u001b[0m \u001b[1;36mjq\u001b[0m \u001b[36m.a.b\u001b[0m \u001b[1m|\u001b[0m \u001b[1;36mselect\u001b[0m\u001b[1m(\u001b[0m\u001b[36m.c\u001b[0m\u001b[1m)\u001b[0m\n");
   expect(output).toContain("\u001b[36mname\u001b[0m\u001b[1m:\u001b[0m x\n\u001b[36mlist\u001b[0m\u001b[1m:\u001b[0m\n  \u001b[1m-\u001b[0m \u001b[36mitem\u001b[0m\u001b[1m:\u001b[0m \u001b[35mtrue\u001b[0m\n");
   // Non-GraphQL MCP results still detect YAML, while plain text stays grey.
   expect(mcpLog({ ...call, tool: "fetch_file" })).toContain("\u001b[36mname\u001b[0m\u001b[1m:\u001b[0m x");
@@ -1549,6 +1549,25 @@ list:
   // A failed call can have a malformed argument beyond the title preview.
   const failed = mcpLog({ ...call, arguments: { query, jq: ["invalid filter"] }, result: null, error: { message: "expected a string" } });
   expect(failed).toContain('"invalid filter"');
+});
+
+test("jq filters distinguish function calls, keys and expressions inside strings", () => {
+  const jq = String.raw`def clean: map(.end) | length;
+{threadId, if: .if, score: (.a-1), label: "字🙂 \(if $x then ("id=\(.id)") else "none" end) ok", literal: "\\(.notCode)"} # end`;
+  const output = mcpLog({ type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query: "{viewer{login}}", jq } });
+  expect(Bun.stripANSI(output)).toContain(`\n| jq ${jq}\n::endgroup::`);
+  for (const [tone, text] of [["1;36", "clean"], ["1;36", "map"], ["1;36", "length"], ["94", "threadId"], ["94", "if"], ["35", "if"], ["36", ".if"], ["36", ".end"], ["36", "$x"], ["36", ".id"],
+    ["1", "-"], ["33", "1"], ["32", '"none"'], ["32", ' ok"'], ["32", String.raw`"\\(.notCode)"`], ["90", "# end"]]) expect(output).toContain(`\x1b[${tone}m${text}\x1b[0m`);
+});
+
+test("jq highlighting preserves unfinished filters, workflow escapes and the UTF-8 limit", async () => {
+  const { highlightJq } = await import("./jq-log.mjs");
+  const limit = ".items # ".padEnd(32768, "x");
+  expect(highlightJq(limit)).toStartWith("\x1b[36m.items\x1b[0m");
+  expect(highlightJq(limit.slice(0, -1) + "字")).toBe(limit.slice(0, -1) + "字");
+  for (const filter of ['"unfinished\\', '"\\(f(\n.g', '.a | "\\(.b)\\(.c)"', '"a\\"b"', '"\\('.repeat(1000)]) expect(Bun.stripANSI(highlightJq(filter))).toBe(filter);
+  const output = mcpLog({ type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query: "{viewer{login}}", jq: ".a\n  ::error::oops\n.items[group] # ##[warning]" } });
+  expect(Bun.stripANSI(output)).toContain(".a\n  :\u200b:error::oops\n.items[\u200bgroup] # #\u200b#[warning]");
 });
 
 test("YAML result colours follow scalar boundaries without swallowing errors or argument previews", () => {

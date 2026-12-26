@@ -64,9 +64,10 @@ export function highlightGraphQL(source, operationName) {
   return { title, code: parts.join("") };
 }
 
-export function graphqlLog({ group, graphql, operationName, input, output }) {
+export function graphqlLog({ group, graphql, operationName, input, jq, output }) {
   const { title, code } = highlightGraphQL(graphql, operationName);
   const heading = title ? `${group} ${paint("1;36", title.slice(0, 160))}` : group;
-  const body = [[code, input].filter(Boolean).join("\n"), output].filter(Boolean).join("\n\n");
+  const filter = jq && `${paint("90", "|")} ${paint("1;36", "jq")} ${require("./jq-log.mjs").highlightJq(jq)}`;
+  const body = [[code, input, filter].filter(Boolean).join("\n"), output].filter(Boolean).join("\n\n");
   return [heading, body, "::endgroup::\n"].filter(Boolean).join("\n");
 }
