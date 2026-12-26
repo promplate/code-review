@@ -1463,7 +1463,7 @@ test("tool group titles preserve literal percent escapes in both log views", () 
       const title = hosted ? header : header.replaceAll("%0D", "\r").replaceAll("%0A", "\n").replaceAll("%25", "%");
       expect(title).toContain(value);
     }
-    expect(lines).toContain("\u001b[1;36msecond\u001b[0m " + value);
+    expect(lines).toContain("\u001b[36msecond\u001b[0m " + value);
   }
 });
 
@@ -1532,10 +1532,10 @@ name: x
 list:
   - item: true
 ::endgroup::\n`);
-  expect(output).toContain("\u001b[90m|\u001b[0m \u001b[1;36mjq\u001b[0m \u001b[36m.a.b\u001b[0m \u001b[1m|\u001b[0m \u001b[1;36mselect\u001b[0m\u001b[1m(\u001b[0m\u001b[36m.c\u001b[0m\u001b[1m)\u001b[0m\n");
-  expect(output).toContain("\u001b[36mname\u001b[0m\u001b[1m:\u001b[0m x\n\u001b[36mlist\u001b[0m\u001b[1m:\u001b[0m\n  \u001b[1m-\u001b[0m \u001b[36mitem\u001b[0m\u001b[1m:\u001b[0m \u001b[35mtrue\u001b[0m\n");
+  expect(output).toContain("\u001b[90m|\u001b[0m \u001b[36mjq\u001b[0m \u001b[36m.a.b\u001b[0m \u001b[90m|\u001b[0m \u001b[36mselect\u001b[0m\u001b[90m(\u001b[0m\u001b[36m.c\u001b[0m\u001b[90m)\u001b[0m\n");
+  expect(output).toContain("\u001b[36mname\u001b[0m\u001b[90m:\u001b[0m x\n\u001b[36mlist\u001b[0m\u001b[90m:\u001b[0m\n  \u001b[90m-\u001b[0m \u001b[36mitem\u001b[0m\u001b[90m:\u001b[0m \u001b[35mtrue\u001b[0m\n");
   // Non-GraphQL MCP results still detect YAML, while plain text stays grey.
-  expect(mcpLog({ ...call, tool: "fetch_file" })).toContain("\u001b[36mname\u001b[0m\u001b[1m:\u001b[0m x");
+  expect(mcpLog({ ...call, tool: "fetch_file" })).toContain("\u001b[36mname\u001b[0m\u001b[90m:\u001b[0m x");
   expect(mcpLog({ ...call, tool: "fetch_file", result: { content: [{ type: "text", text: "plain result" }] } })).toContain("\u001b[90mplain result\u001b[0m");
   // Colouring punctuation must not restore group markers when the viewer strips ANSI escapes.
   const replay = Bun.stripANSI(mcpLog({ ...call, arguments: { query: "query { viewer { login } } # note  \r\n", jq: ".items[group]" },
@@ -1547,7 +1547,7 @@ list:
   const long = "字".repeat(10923);
   const query = "query { viewer { login } } # " + long, jq = ".items # " + long, text = "name: x\nbody: " + long;
   const large = mcpLog({ ...call, arguments: { query, jq }, result: { content: [{ type: "text", text }] } });
-  expect(large).toContain(`\n${query}\n\u001b[90m|\u001b[0m \u001b[1;36mjq\u001b[0m ${jq}\n\n${text}\n`);
+  expect(large).toContain(`\n${query}\n\u001b[90m|\u001b[0m \u001b[36mjq\u001b[0m ${jq}\n\n${text}\n`);
   // A failed call can have a malformed argument beyond the title preview.
   const failed = mcpLog({ ...call, arguments: { query, jq: ["invalid filter"] }, result: null, error: { message: "expected a string" } });
   expect(failed).toContain('"invalid filter"');
@@ -1558,15 +1558,15 @@ test("jq filters distinguish function calls, keys and expressions inside strings
 {threadId, if: .if, score: (.a-1), label: "字🙂 \(if $x then ("id=\(.id)") else "none" end) ok", literal: "\\(.notCode)"} # end`;
   const output = mcpLog({ type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query: "{viewer{login}}", jq } });
   expect(Bun.stripANSI(output)).toContain(`\n| jq ${jq}\n::endgroup::`);
-  for (const [tone, text] of [["1;36", "clean"], ["1;36", "map"], ["1;36", "length"], ["94", "threadId"], ["94", "if"], ["35", "if"], ["36", ".if"], ["36", ".end"], ["36", "$x"], ["36", ".id"],
-    ["1", "-"], ["33", "1"], ["32", '"none"'], ["32", ' ok"'], ["32", String.raw`"\\(.notCode)"`], ["90", "# end"]]) expect(output).toContain(`\x1b[${tone}m${text}\x1b[0m`);
+  for (const [tone, text] of [["36", "clean"], ["36", "map"], ["36", "length"], ["34", "threadId"], ["34", "if"], ["35", "if"], ["36", ".if"], ["36", ".end"], ["36", "$x"], ["36", ".id"],
+    ["90", "-"], ["33", "1"], ["32", '"none"'], ["32", ' ok"'], ["32", String.raw`"\\(.notCode)"`], ["90", "# end"]]) expect(output).toContain(`\x1b[${tone}m${text}\x1b[0m`);
 });
 
 test("jq strings stay green across line breaks after interpolation", () => {
   const jq = '"first \\(1)\n# second" | length';
   const output = mcpLog({ type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query: "{viewer{login}}", jq } });
   expect(Bun.stripANSI(output)).toContain(`\n| jq ${jq}\n::endgroup::`);
-  expect(output).toContain('\n\x1b[32m# second"\x1b[0m \x1b[1m|\x1b[0m \x1b[1;36mlength\x1b[0m');
+  expect(output).toContain('\n\x1b[32m# second"\x1b[0m \x1b[90m|\x1b[0m \x1b[36mlength\x1b[0m');
 });
 
 test("jq highlighting preserves unfinished filters, workflow escapes and the UTF-8 limit", async () => {
@@ -1609,14 +1609,26 @@ test("the YAML byte limit includes workflow command escapes", () => {
   expect(log(limit + "x")).toContain(`\n${limit.replace("::endgroup::", ":\u200b:endgroup::")}x\n`);
 });
 
+test("review logs use regular ANSI colours and grey without bold or bright accents", () => {
+  const items = [
+    { type: "mcp_tool_call", server: "gh", tool: "github_graphql", arguments: { query: "query Read($id: ID!) { node(id: $id) { ... on Commit { __typename } } }", jq: "{data: .data, errors: .errors}" },
+      result: { content: [{ type: "text", text: "data:\n  - ok: true\n  - count: 60" }] } },
+    { type: "command_execution", command: "git diff --stat | rg 'src'", aggregated_output: "" },
+    { type: "agent_message", text: "Review complete" },
+    { type: "agent_message", text: '{"conclusion":"failure"}' },
+  ];
+  const log = toolLog(items.map(item => JSON.stringify({ type: "item.completed", item })).join("\n"));
+  expect(new Set([...log.matchAll(/\x1b\[([0-9;]*)m/g)].map(match => match[1]))).toEqual(new Set(["0", "31", "32", "33", "34", "35", "36", "90"]));
+});
+
 test("GraphQL names follow their role rather than capitalization or spelling", () => {
   const query = `query read($ids:[nodeId!]!){Hits:search(query:"字🙂 # { }",type:ISSUE,first:2) @include(if:true){... on Issue{__typename field2 ...info}}} fragment info on Issue{title}`;
   const rendered = mcpLog({ type: "mcp_tool_call", server: "gh", tool: "github_graphql", arguments: { query } });
-  for (const [text, tone] of Object.entries({ query: "35", read: "1;36", $ids: "95", nodeId: "1;33", "!": "1", Hits: "1;34", search: "36", type: "94", ISSUE: "93", "2": "33",
-    "@include": "1;95", true: "1;35", "...": "1", on: "35", Issue: "1;33", __typename: "1;94", field2: "36", info: "1;32", fragment: "35", '"字🙂 # { }"': "32", "{": "90" })) {
+  for (const [text, tone] of Object.entries({ query: "35", read: "36", $ids: "35", nodeId: "33", "!": "90", Hits: "34", search: "36", type: "34", ISSUE: "33", "2": "33",
+    "@include": "35", true: "35", "...": "90", on: "35", Issue: "33", __typename: "34", field2: "36", info: "32", fragment: "35", '"字🙂 # { }"': "32", "{": "90" })) {
     expect(rendered).toContain(`\u001b[${tone}m${text}\u001b[0m`);
   }
-  expect(rendered).toContain("\u001b[94mquery\u001b[0m");
+  expect(rendered).toContain("\u001b[34mquery\u001b[0m");
   expect(Bun.stripANSI(rendered)).toBe(`::group::gh.github_graphql read
 query read($ids: [nodeId!]!) {
   Hits: search(query: "字🙂 # { }", type: ISSUE, first: 2) @include(if: true) {
@@ -1650,8 +1662,8 @@ test("standalone GraphQL highlighting preserves layout and recognizes schema def
   const { code: rendered } = highlightGraphQL(schema);
   expect(Bun.stripANSI(rendered)).toBe(schema);
   for (const keyword of ["interface", "type", "implements", "enum"]) expect(rendered).toContain(`\u001b[35m${keyword}\u001b[0m`);
-  expect(rendered).toContain("\u001b[1;33mnode\u001b[0m");
-  expect(rendered).toContain("\u001b[93mOPEN\u001b[0m");
+  expect(rendered).toContain("\u001b[33mnode\u001b[0m");
+  expect(rendered).toContain("\u001b[33mOPEN\u001b[0m");
 });
 
 test("GraphQL formatting keeps defaults, comments and operation names without expanding pathological input", async () => {
@@ -1726,10 +1738,10 @@ test("collaboration calls fold their params, or an empty object", () => {
   const spawn = { id: "item_0", type: "collab_tool_call", tool: "spawn_agent", sender_thread_id: "t", receiver_thread_ids: ["r1", "r2"], prompt: "Review the diff",
     agents_states: { r1: { status: "running", message: null } }, status: "completed" };
   // The body keeps the call parameters and agent states. Exec assigns the item ID.
-  expect(log(spawn)).toBe(`::group::\u001b[95mcollaboration\u001b[0m spawn_agent \u001b[90m→ 2 agents\u001b[0m\n{\n  \u001b[36m"receiver_thread_ids"\u001b[0m: [\n    \u001b[32m"r1"\u001b[0m,\n    \u001b[32m"r2"\u001b[0m\n  ],\n  \u001b[36m"prompt"\u001b[0m: \u001b[32m"Review the diff"\u001b[0m,\n  \u001b[36m"agents_states"\u001b[0m: {\n    \u001b[36m"r1"\u001b[0m: {\n      \u001b[36m"status"\u001b[0m: \u001b[32m"running"\u001b[0m,\n      \u001b[36m"message"\u001b[0m: \u001b[90mnull\u001b[0m\n    }\n  }\n}\n::endgroup::\n\n`);
+  expect(log(spawn)).toBe(`::group::\u001b[35mcollaboration\u001b[0m spawn_agent \u001b[90m→ 2 agents\u001b[0m\n{\n  \u001b[36m"receiver_thread_ids"\u001b[0m: [\n    \u001b[32m"r1"\u001b[0m,\n    \u001b[32m"r2"\u001b[0m\n  ],\n  \u001b[36m"prompt"\u001b[0m: \u001b[32m"Review the diff"\u001b[0m,\n  \u001b[36m"agents_states"\u001b[0m: {\n    \u001b[36m"r1"\u001b[0m: {\n      \u001b[36m"status"\u001b[0m: \u001b[32m"running"\u001b[0m,\n      \u001b[36m"message"\u001b[0m: \u001b[90mnull\u001b[0m\n    }\n  }\n}\n::endgroup::\n\n`);
   // A wait carries nothing to show, so the folded body is an empty object rather than no block at all.
-  expect(log({ ...spawn, tool: "wait", receiver_thread_ids: [], prompt: null, agents_states: {} })).toBe(`::group::\u001b[95mcollaboration\u001b[0m wait\n{}\n::endgroup::\n\n`);
-  expect(log({ ...spawn, status: "failed", receiver_thread_ids: ["r1"] })).toContain(`\u001b[95mcollaboration\u001b[0m spawn_agent \u001b[31m[failed]\u001b[0m \u001b[90m→ 1 agent\u001b[0m`);
+  expect(log({ ...spawn, tool: "wait", receiver_thread_ids: [], prompt: null, agents_states: {} })).toBe(`::group::\u001b[35mcollaboration\u001b[0m wait\n{}\n::endgroup::\n\n`);
+  expect(log({ ...spawn, status: "failed", receiver_thread_ids: ["r1"] })).toContain(`\u001b[35mcollaboration\u001b[0m spawn_agent \u001b[31m[failed]\u001b[0m \u001b[90m→ 1 agent\u001b[0m`);
   // An unfamiliar field is folded too: nothing here assumes one version of the exec schema.
   expect(log({ ...spawn, future_field: { a: 1 } })).toContain('  \u001b[36m"future_field"\u001b[0m: {\n    \u001b[36m"a"\u001b[0m: \u001b[33m1\u001b[0m\n  }');
 });
@@ -1778,9 +1790,9 @@ test("Codex tool calls show the operation once on completion and skip bare exec"
   expect(log("item.started", { type: "tool_call", tool: "view_image" })).toBe("");
   expect(log("item.completed", { type: "tool_call", tool: "view_image" })).toBe("view_image\n\n");
   expect(log("item.completed", { type: "tool_call", tool: "tool_search" })).toBe("tool_search\n\n");
-  expect(log("item.completed", { type: "tool_call", tool: "collaborationlist_agents" })).toBe("\u001b[95mcollaboration\u001b[0m list_agents\n\n");
-  expect(log("item.started", { type: "sub_agent_activity", kind: "completed" })).toBe("\u001b[95msub-agent\u001b[0m completed\n\n");
-  expect(log("item.started", { type: "sub_agent_activity" })).toBe("\u001b[95msub-agent\u001b[0m\n\n");
+  expect(log("item.completed", { type: "tool_call", tool: "collaborationlist_agents" })).toBe("\u001b[35mcollaboration\u001b[0m list_agents\n\n");
+  expect(log("item.started", { type: "sub_agent_activity", kind: "completed" })).toBe("\u001b[35msub-agent\u001b[0m completed\n\n");
+  expect(log("item.started", { type: "sub_agent_activity" })).toBe("\u001b[35msub-agent\u001b[0m\n\n");
   // The completion repeats the same kind, so it stays quiet instead of printing the activity twice.
   expect(log("item.completed", { type: "sub_agent_activity", kind: "completed" })).toBe("");
   // A genuinely unknown start still names its tool.
@@ -2021,33 +2033,33 @@ test("tool output is greyed line by line", () => {
   const output = shellLog("bash -lc 'x'", "one\ntwo\n\nthree\n");
   for (const line of ["one", "", "three"]) expect(output).toContain(`\n\u001b[90m${line}\u001b[0m\n`);
   // Only the shell prompt is grey; the command word starts its own shell-highlighted title.
-  expect(output).toContain(`::group::\u001b[90m$\u001b[0m \u001b[1;36mx\u001b[0m\n`);
+  expect(output).toContain(`::group::\u001b[90m$\u001b[0m \u001b[36mx\u001b[0m\n`);
 });
 
 test("shell command titles highlight their syntax", () => {
   const title = (command: string) => shellLog(`bash -lc '${command}'`).split("\n")[0].slice("::group::".length);
   // A wrapped command keeps the highlight on its second line.
   expect(shellLog("bash -lc 'echo first\nfi'").split("\n").slice(0, 2)).toEqual([
-    "::group::\u001b[90m$\u001b[0m \u001b[1;36mecho\u001b[0m first",
+    "::group::\u001b[90m$\u001b[0m \u001b[36mecho\u001b[0m first",
     "\u001b[35mfi\u001b[0m",
   ]);
   expect(title("if [ -f x ]; then FOO=bar echo \"$HOME\" | grep --color -E 'a|b' # note")).toBe(
-    "\u001b[90m$\u001b[0m \u001b[35mif\u001b[0m [ \u001b[33m-f\u001b[0m x ]\u001b[1m;\u001b[0m \u001b[35mthen\u001b[0m"
-    + " \u001b[36mFOO=\u001b[0mbar \u001b[1;36mecho\u001b[0m \u001b[32m\"$HOME\"\u001b[0m \u001b[1m|\u001b[0m"
-    + " \u001b[1;36mgrep\u001b[0m \u001b[33m--color\u001b[0m \u001b[33m-E\u001b[0m \u001b[32m'a|b'\u001b[0m \u001b[90m# note\u001b[0m",
+    "\u001b[90m$\u001b[0m \u001b[35mif\u001b[0m [ \u001b[33m-f\u001b[0m x ]\u001b[90m;\u001b[0m \u001b[35mthen\u001b[0m"
+    + " \u001b[36mFOO=\u001b[0mbar \u001b[36mecho\u001b[0m \u001b[32m\"$HOME\"\u001b[0m \u001b[90m|\u001b[0m"
+    + " \u001b[36mgrep\u001b[0m \u001b[33m--color\u001b[0m \u001b[33m-E\u001b[0m \u001b[32m'a|b'\u001b[0m \u001b[90m# note\u001b[0m",
   );
   // A literal # inside a word or string stays part of it, and a bare word after a command is not colored.
-  expect(title("cat foo#bar 'x # y' # tail")).toBe("\u001b[90m$\u001b[0m \u001b[1;36mcat\u001b[0m foo#bar \u001b[32m'x # y'\u001b[0m \u001b[90m# tail\u001b[0m");
+  expect(title("cat foo#bar 'x # y' # tail")).toBe("\u001b[90m$\u001b[0m \u001b[36mcat\u001b[0m foo#bar \u001b[32m'x # y'\u001b[0m \u001b[90m# tail\u001b[0m");
   for (const assignment of ["CI=1", "EMPTY=", "PATH=$HOME/bin:$PATH"]) {
-    expect(title(`${assignment} git status`)).toEndWith(" \u001b[1;36mgit\u001b[0m status");
+    expect(title(`${assignment} git status`)).toEndWith(" \u001b[36mgit\u001b[0m status");
   }
   expect(title("echo foo=bar baz")).toEndWith("bar baz");
-  expect(title("ls --color=always|head")).toEndWith("\u001b[33m--color=always\u001b[0m\u001b[1m|\u001b[0m\u001b[1;36mhead\u001b[0m");
+  expect(title("ls --color=always|head")).toEndWith("\u001b[33m--color=always\u001b[0m\u001b[90m|\u001b[0m\u001b[36mhead\u001b[0m");
   // Huge inline scripts skip highlighting instead of tokenizing for seconds.
   const long = "echo " + "x".repeat(16384);
   expect(title(long)).toBe(`\u001b[90m$\u001b[0m ${long}`);
   const limit = "echo " + "x".repeat(16376) + "字";
-  expect(title(limit)).toContain("\u001b[1;36mecho\u001b[0m");
+  expect(title(limit)).toContain("\u001b[36mecho\u001b[0m");
   expect(title(limit + "x")).toBe(`\u001b[90m$\u001b[0m ${limit}x`);
 });
 
@@ -2064,7 +2076,7 @@ git status`;
   expect(Bun.stripANSI(output)).toBe(`::group::$ ${command}\n::endgroup::\n\n`);
   for (const line of ["  not-a-command $x", "\t# also data"]) expect(output).toContain(`\x1b[32m${line}\x1b[0m`);
   for (const line of ["ONE", "\tTWO"]) expect(output).toContain(`\x1b[33m${line}\x1b[0m`);
-  for (const name of ["echo", "git"]) expect(output).toContain(`\x1b[1;36m${name}\x1b[0m`);
+  for (const name of ["echo", "git"]) expect(output).toContain(`\x1b[36m${name}\x1b[0m`);
   expect(shellLog("cat <<EOF\nunterminated")).toContain("\x1b[32munterminated\x1b[0m");
 });
 
@@ -2101,11 +2113,11 @@ test("the verdict is coloured by its conclusion", () => {
     return result.stdout.toString();
   };
   const verdict = (conclusion: string) => JSON.stringify({ conclusion, summary: "s", commits: [] });
-  expect(log(verdict("success"))).toContain(`\u001b[1;32m✓\u001b[0m {\u001b[36m"conclusion"\u001b[0m:\u001b[32m"success"\u001b[0m`);
-  expect(log(verdict("failure"))).toContain(`\u001b[1;31m✗\u001b[0m {\u001b[36m"conclusion"\u001b[0m:\u001b[32m"failure"\u001b[0m`);
+  expect(log(verdict("success"))).toContain(`\u001b[32m✓\u001b[0m {\u001b[36m"conclusion"\u001b[0m:\u001b[32m"success"\u001b[0m`);
+  expect(log(verdict("failure"))).toContain(`\u001b[31m✗\u001b[0m {\u001b[36m"conclusion"\u001b[0m:\u001b[32m"failure"\u001b[0m`);
   // Prose and JSON that is not a verdict stay as written, lifted out of the surrounding tool output.
-  for (const text of ["Working through the diff.", '{"hello":"world"}']) expect(log(text)).toContain(`\u001b[1;34m${text}\u001b[0m\n`);
-  expect(log(verdict("success"))).not.toContain("\u001b[1;34m");
+  for (const text of ["Working through the diff.", '{"hello":"world"}']) expect(log(text)).toContain(`\u001b[34m${text}\u001b[0m\n`);
+  expect(log(verdict("success"))).not.toContain("\u001b[34m");
 });
 
 test("the log carries no trailing whitespace", () => {
@@ -2137,7 +2149,7 @@ test("replayed Actions logs stay inside the tool's own group", () => {
     ["deploy\tdone\n::***::\n", "deploy\tdone\n:\u200b:***::"],
   ]) {
     const dimmed = expected.split("\n").map((line) => `\u001b[90m${line}\u001b[0m`).join("\n");
-    expect(shellLog("bash -lc 'test'", output)).toBe(`::group::\u001b[90m$\u001b[0m \u001b[1;36mtest\u001b[0m\n${dimmed}\n::endgroup::\n\n`);
+    expect(shellLog("bash -lc 'test'", output)).toBe(`::group::\u001b[90m$\u001b[0m \u001b[36mtest\u001b[0m\n${dimmed}\n::endgroup::\n\n`);
   }
 });
 
@@ -2160,18 +2172,18 @@ test("injected GitHub activity is logged with a colour per meaning", () => {
   };
   const output = log(input);
   // Cyan: something a person wrote.
-  expect(output).toContain("\u001b[96missue_comment/created\u001b[0m alice https://example.test/c/1");
-  expect(output).toContain("\u001b[96mpull_request_review_thread/resolved\u001b[0m");
+  expect(output).toContain("\u001b[36missue_comment/created\u001b[0m alice https://example.test/c/1");
+  expect(output).toContain("\u001b[36mpull_request_review_thread/resolved\u001b[0m");
   // Green, red and yellow: how CI ended, led by the app that owns the check rather than the run's actor.
-  expect(output).toContain("\u001b[91mcheck_run\u001b[0m blacksmith-sh / CI:failure https://example.test/r/2");
-  expect(output).toContain("\u001b[92mcheck_run\u001b[0m blacksmith-sh / CI:success https://example.test/r/5");
-  expect(output).toContain("\u001b[93mworkflow_run\u001b[0m CI:cancelled https://example.test/r/6");
-  expect(output).toContain("\u001b[91mstatus\u001b[0m external:failure https://example.test/s/7");
+  expect(output).toContain("\u001b[31mcheck_run\u001b[0m blacksmith-sh / CI:failure https://example.test/r/2");
+  expect(output).toContain("\u001b[32mcheck_run\u001b[0m blacksmith-sh / CI:success https://example.test/r/5");
+  expect(output).toContain("\u001b[33mworkflow_run\u001b[0m CI:cancelled https://example.test/r/6");
+  expect(output).toContain("\u001b[31mstatus\u001b[0m external:failure https://example.test/s/7");
   // Blue: the branch or pull request moved.
-  expect(output).toContain("\u001b[94mpush\u001b[0m");
-  expect(output).toContain("\u001b[94mpull_request/synchronize\u001b[0m");
+  expect(output).toContain("\u001b[34mpush\u001b[0m");
+  expect(output).toContain("\u001b[34mpull_request/synchronize\u001b[0m");
   // Magenta: the subscription was interrupted.
-  expect(output).toContain("\u001b[95msubscription_recovery\u001b[0m");
+  expect(output).toContain("\u001b[35msubscription_recovery\u001b[0m");
   // A payload field that carries a workflow command must not run as one, in either form the runner parses.
   const crafted = log([
     JSON.stringify({ event: "check_run", check_run: { name: "ci\n::error::forged", details_url: "https://example.test/r/3" } }),
@@ -2194,7 +2206,7 @@ test("an injected event folds the record the model received", () => {
   expect(result.exitCode).toBe(0);
   const output = result.stdout.toString();
   // The header is what the live view reads; the record folds under it so the payload can be checked in place.
-  expect(output.startsWith("\n::group::\u001b[96missue_comment/created\u001b[0m alice /pull/7#issuecomment-4\n{\n")).toBe(true);
+  expect(output.startsWith("\n::group::\u001b[36missue_comment/created\u001b[0m alice /pull/7#issuecomment-4\n{\n")).toBe(true);
   expect(output).toContain('  \u001b[36m"comment"\u001b[0m: {\n    \u001b[36m"id"\u001b[0m: \u001b[33m4\u001b[0m,');
   expect(output).toContain('\u001b[32m"hi #\\u0023[error]x"\u001b[0m');
   // `workflow` is display-only correlation the model never received.

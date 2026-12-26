@@ -5,15 +5,15 @@
 include "highlight";
 def verdict: if .event == "check_run" then .check_run.conclusion elif .event == "workflow_run" then .workflow_run.conclusion elif .event == "status" then .state elif .event == "deployment_status" then .deployment_status.state else null end;
 def ci_color: (verdict // "")
-  | if . == "success" then 92
-    elif IN("failure", "error", "timed_out", "action_required", "startup_failure") then 91
-    else 93 end;
+  | if . == "success" then 32
+    elif IN("failure", "error", "timed_out", "action_required", "startup_failure") then 31
+    else 33 end;
 def event_color:
-  if .event == "subscription_recovery" then 95
-  elif (.event | IN("issue_comment", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "commit_comment")) then 96
-  elif (.event | IN("push", "pull_request")) then 94
+  if .event == "subscription_recovery" then 35
+  elif (.event | IN("issue_comment", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "commit_comment")) then 36
+  elif (.event | IN("push", "pull_request")) then 34
   elif (.event | IN("check_run", "workflow_run", "status", "deployment_status")) then ci_color
-  else 97 end;
+  else 90 end;
 # The hook has the received head SHA even when GitHub supplied no activity URL.
 def moved: if .event == "push" then .after else .pull_request.head.sha end;
 def nonempty: strings | select(length > 0);

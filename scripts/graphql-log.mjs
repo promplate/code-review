@@ -1,10 +1,10 @@
 import { parse, visit } from "./vendor/graphql.mjs";
 
 const names = {
-  OperationDefinition: "1;36", FragmentDefinition: "1;32", FragmentSpread: "1;32", Variable: "95", Directive: "1;95", DirectiveDefinition: "1;95",
-  Argument: "94", ObjectField: "94", InputValueDefinition: "94", FieldDefinition: "36", EnumValueDefinition: "93",
+  OperationDefinition: "36", FragmentDefinition: "32", FragmentSpread: "32", Variable: "35", Directive: "35", DirectiveDefinition: "35",
+  Argument: "34", ObjectField: "34", InputValueDefinition: "34", FieldDefinition: "36", EnumValueDefinition: "33",
 };
-const tokens = { Name: "35", Int: "33", Float: "33", String: "32", BlockString: "32", "...": "1", "!": "1", "=": "1", "&": "1", "|": "1" };
+const tokens = { Name: "35", Int: "33", Float: "33", String: "32", BlockString: "32" };
 const paint = (tone, text) => `\x1b[${tone}m${text}\x1b[0m`;
 
 // print(ast) drops comments and rewrites strings. Use the AST for roles and layout and the tokens for text.
@@ -21,12 +21,10 @@ export function highlightGraphQL(source, operationName) {
   const tones = new Map(), braces = new Set(), selections = new Set();
   visit(doc, {
     Name(node, key, parent) {
-      const tone = parent.kind === "Field" ? (key === "alias" ? "1;34" : node.value.startsWith("__") ? "1;94" : "36") : names[parent.kind] ?? "1;33";
+      const tone = parent.kind === "Field" ? (key === "alias" || node.value.startsWith("__") ? "34" : "36") : names[parent.kind] ?? "33";
       tones.set(node.loc.startToken, tone);
     },
-    EnumValue(node) { tones.set(node.loc.startToken, "93"); },
-    BooleanValue(node) { tones.set(node.loc.startToken, "1;35"); },
-    NullValue(node) { tones.set(node.loc.startToken, "1;35"); },
+    EnumValue(node) { tones.set(node.loc.startToken, "33"); },
     SelectionSet(node) {
       braces.add(node.loc.startToken);
       braces.add(node.loc.endToken);
@@ -66,8 +64,8 @@ export function highlightGraphQL(source, operationName) {
 
 export function graphqlLog({ group, graphql, operationName, input, jq, output }) {
   const { title, code } = highlightGraphQL(graphql, operationName);
-  const heading = title ? `${group} ${paint("1;36", title.slice(0, 160))}` : group;
-  const filter = jq && `${paint("90", "|")} ${paint("1;36", "jq")} ${require("./jq-log.mjs").highlightJq(jq)}`;
+  const heading = title ? `${group} ${paint("36", title.slice(0, 160))}` : group;
+  const filter = jq && `${paint("90", "|")} ${paint("36", "jq")} ${require("./jq-log.mjs").highlightJq(jq)}`;
   const body = [[code, input, filter].filter(Boolean).join("\n"), output].filter(Boolean).join("\n\n");
   return [heading, body, "::endgroup::\n"].filter(Boolean).join("\n");
 }
