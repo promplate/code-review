@@ -1591,6 +1591,15 @@ test("only gh GraphQL and content search route text to YAML, including a single 
   expect(mcpLog(diagnostic)).toEndWith("\n\x1b[90mError: failed\x1b[0m\n\x1b[90mNote: retry\x1b[0m\n::endgroup::\n");
 });
 
+test("MCP calls choose text before trimming it for display", () => {
+  const call = { type: "mcp_tool_call", server: "gh", tool: "github_graphql", arguments: { query: "{ viewer { login } }" } };
+  for (const hosted of [false, true]) {
+    const log = (text: string) => mcpLog({ ...call, result: { content: [{ type: "text", text }], structured_content: { login: "demo" } } }, hosted);
+    expect(log("")).toContain("demo");
+    for (const text of [" ", "\r\n"]) expect(log(text)).not.toContain("demo");
+  }
+});
+
 test("YAML result colours follow scalar boundaries without swallowing errors or argument previews", () => {
   const text = `name: Q&A
 notes: |-
