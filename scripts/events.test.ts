@@ -1560,6 +1560,13 @@ test("jq filters distinguish function calls, keys and expressions inside strings
     ["1", "-"], ["33", "1"], ["32", '"none"'], ["32", ' ok"'], ["32", String.raw`"\\(.notCode)"`], ["90", "# end"]]) expect(output).toContain(`\x1b[${tone}m${text}\x1b[0m`);
 });
 
+test("jq strings stay green across line breaks after interpolation", () => {
+  const jq = '"first \\(1)\n# second" | length';
+  const output = mcpLog({ type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query: "{viewer{login}}", jq } });
+  expect(Bun.stripANSI(output)).toContain(`\n| jq ${jq}\n::endgroup::`);
+  expect(output).toContain('\n\x1b[32m# second"\x1b[0m \x1b[1m|\x1b[0m \x1b[1;36mlength\x1b[0m');
+});
+
 test("jq highlighting preserves unfinished filters, workflow escapes and the UTF-8 limit", async () => {
   const { highlightJq } = await import("./jq-log.mjs");
   const limit = ".items # ".padEnd(32768, "x");

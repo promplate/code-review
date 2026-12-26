@@ -9,9 +9,9 @@ export function highlightJq(source) {
     if (quoted || source[at] === '"') {
       const start = at;
       if (!quoted) at++;
-      // 只有与插值起点配对的右括号才返回字符串，内部仍可嵌套函数和字符串。
+      // Only the matching ) resumes the string. Interpolations can nest calls and strings.
       let interpolation = false;
-      while (at < source.length && source[at] !== "\n") {
+      while (at < source.length) {
         const c = source[at++];
         if (c === '"') break;
         if (c === "\\" && at < source.length) {
@@ -19,7 +19,7 @@ export function highlightJq(source) {
         }
       }
       const text = source.slice(start, interpolation ? at - 2 : at);
-      if (text) output += `\x1b[32m${text}\x1b[0m`;
+      output += text.replace(/[^\n]+/g, "\x1b[32m$&\x1b[0m");
       if (interpolation) {
         output += "\x1b[1m\\(\x1b[0m";
         stack.push("\\(");
