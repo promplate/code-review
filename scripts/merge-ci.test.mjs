@@ -151,6 +151,24 @@ describe("exact-head inventory", () => {
     expect(result().state).toBe("pending");
     expect(calls.map(([path]) => path).filter((path) => [list, before, format].includes(path))).toEqual([list, list]);
   });
+  test("a rerun queued during the review job recheck invalidates later batched results", () => {
+    const checks = green().map((c) => c.name === "dispatch" ? { ...c, conclusion: "success" } : c);
+    const siblings = [...both, { ...required[0], name: "dispatch" }];
+    const auth = { name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" };
+    for (const [required, target] of [[[auth, ...siblings], before], [[...siblings, auth], format]]) {
+      let reads = 0;
+      const { result } = fixture({ checks, required, pull, mutate: (path, data) => {
+        if (path === "actions/runs/51773582102") return { ...data, pull_requests: [pull] };
+        if (path.startsWith("actions/runs/51773582102/jobs?")) reads++;
+        if (reads < 2) return data;
+        const rerun = (run) => "actions/runs/" + run.id === target ? { ...run, status: "queued", conclusion: null } : run;
+        if (path === list) return { ...data, workflow_runs: data.workflow_runs.map(rerun) };
+        if (path === target) return rerun(data);
+        return data;
+      } });
+      expect(result().state).toBe("pending");
+    }
+  });
   test("a missing final row needs a fresh direct read with the same PR association", () => {
     let reads = 0;
     const { result } = fixture({ checks: green(), required: both, pull, mutate: (path, data) => {

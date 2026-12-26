@@ -217,9 +217,17 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
   require(statusPages.every((p) => p.state === (statuses.length ? "success" : "pending")), "Inconsistent combined status");
   // A rerun can queue while we read another workflow's jobs, before its own
   // jobs change. Recheck even listed runs used by just one required check.
-  const latest = listedRuns.size > 1 ? listRuns() : new Map();
+  let latest;
   for (const path of new Set([...sharedRuns, ...listedRuns.keys()])) {
-    const seen = inventory.get(path), current = (listedRuns.has(path) && latest.get(path)) || api("actions/" + path);
+    const seen = inventory.get(path);
+    let current;
+    if (listedRuns.size > 1 && listedRuns.has(path)) current = (latest ??= listRuns()).get(path);
+    if (!current) {
+      // A rerun can queue during a direct check (including the active review's jobs).
+      // Keep the original check order and never reuse an earlier list across that read.
+      latest?.clear();
+      current = api("actions/" + path);
+    }
     require(current.id === seen.id && current.head_sha === head && current.check_suite_id === seen.check_suite_id &&
       current.repository?.full_name === repository && current.head_repository?.full_name === repository &&
       (!listedRuns.has(path) || matchesPull(current)) &&
