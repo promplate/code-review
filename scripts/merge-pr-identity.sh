@@ -4,6 +4,29 @@
 set -eo pipefail
 if [ "${2:-}" = --stdin ]; then
   pr=$(cat)
+elif [ "${2:-}" = --policy-tip ]; then
+  # The trusted policy tip and the PR's recorded base can differ. Check the tip
+  # separately and pass the same PR fields through the existing identity check.
+  # shellcheck disable=SC2016 # GraphQL variables are bound by gh.
+  pr=$(gh api graphql -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" -f query='
+    query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        databaseId nameWithOwner
+        defaultBranchRef { prefix target { __typename oid } }
+        pullRequest(number: $number) {
+          fullDatabaseId number state isDraft
+          headRefOid headRefName headRepository { id: databaseId full_name: nameWithOwner }
+          baseRefOid baseRefName baseRepository { id: databaseId full_name: nameWithOwner }
+        }
+      }
+    }' </dev/null | jq -sce --arg tip "$3" --arg repo "$GITHUB_REPOSITORY" '
+    select(length == 1 and .[0].errors == null) | .[0].data.repository
+    | select(.nameWithOwner == $repo and .databaseId == .pullRequest.baseRepository.id)
+    | .defaultBranchRef as $ref | select($ref.prefix == "refs/heads/" and $ref.target.__typename == "Commit" and $ref.target.oid == $tip)
+    | .pullRequest | select(.state == "OPEN" and (.fullDatabaseId | type == "string" and test("^[1-9][0-9]*$")))
+    | {id: (.fullDatabaseId | tonumber), number, state: "open", draft: .isDraft,
+       head: {sha: .headRefOid, ref: .headRefName, repo: .headRepository},
+       base: {sha: .baseRefOid, ref: .baseRefName, repo: .baseRepository}}')
 else
   pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" </dev/null)
 fi

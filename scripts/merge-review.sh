@@ -63,12 +63,17 @@ if [ -n "$gate_file" ]; then
         live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq ".state + \" \" + .head.sha" </dev/null) && [ "$live" = "open $1" ]
       fi
     }
+    matches_policy() {
+      if [ "${REQUIRE_GREEN_CI:-false}" = true ]; then
+        after=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$2" --policy-tip "$1") && [ "$after" = "$3" ]
+      else
+        current=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh") && [ "$current" = "$1" ]
+      fi
+    }
     if ! matches_pr "$3" "$4" ||
        ! MERGE_GATE_EXPECTED_PR="$4" bash "$2" "$PR_NUMBER" "$3" "$1" </dev/null ||
        { [ "${REQUIRE_GREEN_CI:-false}" = true ] && ! bun "$GITHUB_ACTION_PATH/scripts/merge-ci.mjs" "$3" "$4" </dev/null; } ||
-       { [ "${REQUIRE_GREEN_CI:-false}" = true ] &&
-         { ! after=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$3") || [ "$after" != "$4" ]; }; } ||
-       ! current=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh") || [ "$current" != "$1" ]; then
+       ! matches_policy "$1" "$3" "$4"; then
       echo "::notice::Not merging: configured repository merge gate has not passed."
       exit 0
     fi 2>&4
