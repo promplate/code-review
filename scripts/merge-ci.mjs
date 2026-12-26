@@ -88,6 +88,13 @@ export function evaluateCI({ head, review, ownJob, required = [], repository, se
     return selected;
   }
 
+  // Sibling checks share a run, but a retry can observe a new attempt even on the same head.
+  const inventory = new Map();
+  function readActions(path, paginated = false) {
+    if (!inventory.has(path)) inventory.set(path, api("actions/" + path, paginated));
+    return inventory.get(path);
+  }
+
   const ownCheck = ownJob && checks.find((c) => c.id === ownJob.id && c.app.id === 15368 &&
     c.app.slug === "github-actions" && c.details_url === ownJob.detailsURL && c.status === "in_progress");
   const ownSuite = ownCheck && suiteById.get(ownCheck.check_suite.id);
@@ -107,8 +114,8 @@ export function evaluateCI({ head, review, ownJob, required = [], repository, se
   }
   let ownProven = false;
   if (ownMatch && ownSuite.status === "in_progress" && positive(ownJob.runAttempt)) {
-    const run = api("actions/runs/" + ownMatch[1]);
-    const jobs = pageRows(api("actions/runs/" + ownMatch[1] + "/jobs?filter=all&per_page=100", true), "jobs");
+    const run = readActions("runs/" + ownMatch[1]);
+    const jobs = pageRows(readActions("runs/" + ownMatch[1] + "/jobs?filter=all&per_page=100", true), "jobs");
     ownProven = ownOnly(run, jobs);
   }
   for (const suite of suites) {
@@ -141,11 +148,11 @@ export function evaluateCI({ head, review, ownJob, required = [], repository, se
       if (!String(c.details_url || "").startsWith(prefix)) return false;
       const match = /^([1-9]\d*)\/job\/([1-9]\d*)$/.exec(c.details_url.slice(prefix.length));
       if (!match || match[2] !== String(c.id) || c.app.id !== 15368 || c.app.slug !== "github-actions") return false;
-      const run = api("actions/runs/" + match[1]);
+      const run = readActions("runs/" + match[1]);
       require(String(run.id) === match[1] && run.repository?.full_name === repository && run.head_repository?.full_name === repository &&
         run.head_sha === head, "Uncertain required workflow association");
       if (run.path !== r.workflow || run.event !== (r.event || "pull_request")) return false;
-      const workflow = api("actions/workflows/" + r.workflow.split("/").at(-1));
+      const workflow = readActions("workflows/" + r.workflow.split("/").at(-1));
       require(positive(workflow.id) && workflow.id === run.workflow_id && workflow.path === r.workflow &&
         (r.workflow_id === undefined || r.workflow_id === workflow.id), "Uncertain required workflow identity");
       if (pull && run.event === "pull_request") require(run.pull_requests?.some((entry) =>
@@ -153,7 +160,7 @@ export function evaluateCI({ head, review, ownJob, required = [], repository, se
         entry.head.ref === pull.head.ref && entry.head.repo?.id === pull.head.repo.id &&
         entry.base?.sha === pull.base.sha && entry.base.ref === pull.base.ref &&
         entry.base.repo?.id === pull.base.repo.id), "Uncertain required workflow PR association");
-      const jobs = pageRows(api("actions/runs/" + run.id + "/jobs?filter=all&per_page=100", true), "jobs");
+      const jobs = pageRows(readActions("runs/" + run.id + "/jobs?filter=all&per_page=100", true), "jobs");
       require(run.check_suite_id === c.check_suite.id, "Required workflow belongs to a different suite");
       require(effectiveJobs(run, jobs).some((j) => j.id === c.id), "Uncertain required workflow job");
       if (run.status !== "completed") {
