@@ -46,14 +46,3 @@ def pretty($depth):
         "[\n" + (map($pad + "  " + pretty($depth + 1)) | join(",\n")) + "\n" + $pad + "]"
       end
     else scalar end;
-
-# A YAML detection heuristic for untagged tool results: block structure, not just a colon in a diagnostic.
-def looks_like_yaml:
-  if type != "string" then false else
-    ([limit(2; split("\n")[] | select(test("^[ \\t]*[^# \\t]")))]) as $lines
-    | if ($lines[0] == null or $lines[1] == null) then false else
-        ($lines[0] | sub("^[ \\t]+"; "")) as $first
-        | ($first == "---" or ($first | test("^(?:-|(?:[\\p{L}\\d_.-]+|\"[^\"]+\"|'[^']+'):)(?:\\s|$)")))
-          and (($lines[1] | sub("^[ \\t]+"; "") | test("^(?:-|(?:[\\p{L}\\d_.-]+|\"[^\"]+\"|'[^']+'):)(?:\\s|$)"))
-            or (($lines[1] | test("^\\s")) and ($first | test(":\\s*[|>][+-]?$"))))
-      end end;
