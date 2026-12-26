@@ -15,7 +15,9 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
       (.ref | ascii_downcase) | . == $bare or . == $qualified);
 # The subscription reports its own end as a frame, so a failure needs no second channel here.
 (if env.AGENT == "true" then env.ISSUE_NUMBER // "" else "" end) as $issue |
-([split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty]) as $frames
+# The workflow already selected its trigger. Only stream frames need the live relevance and writer checks.
+$ARGS.named.trigger as $trigger |
+(if $trigger then [{event: $trigger, body: .}] else [split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty] end) as $frames
 # Every webhook starts a sibling run of this workflow, and its job check runs describe the review system rather than the CI of the pull request.
 # A check run names no workflow, but it does name its check suite, and a workflow run reports that suite beside the workflow file it came from.
 | ((env.GITHUB_WORKFLOW_REF // "") | split("@")[0] // "" | sub("^[^/]+/[^/]+/"; "")) as $own_path
@@ -31,7 +33,7 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
     | {key: .check_run_url, value: .workflow_name}] | from_entries) as $jobs
 | [$frames[]
   | . as $frame | ($frame.body | fromjson) as $body
-  | select(
+  | if $trigger then . else select(
       ($frame.event == "subscription_recovery")
       or (if $issue != "" then ($frame.event == "issue_comment" and ($body.issue.number | tostring) == $issue)
       else ($frame.event == "check_run" and $body.action == "completed" and $body.check_run.head_sha == env.HEAD_SHA
@@ -63,7 +65,7 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
       or ($frame.writer == true and $body.sender.type != "Bot")
       or (($frame.event | IN("pull_request_review", "pull_request_review_comment", "pull_request_review_thread")) and $body.sender.type == "Bot"))
   | select(($frame.event | IN("check_run", "status") | not) or (env.GITHUB_RUN_ID // "") == ""
-      or (($body.check_run.details_url // $body.target_url // "") | test("/actions/runs/" + env.GITHUB_RUN_ID + "(/|[?#]|$)") | not))
+      or (($body.check_run.details_url // $body.target_url // "") | test("/actions/runs/" + env.GITHUB_RUN_ID + "(/|[?#]|$)") | not)) end
   # A faithful subset of the webhook parameters: names and nesting match the payload, because `sender` is
   # whoever triggered the event — the run actor for CI, never the owner of the check — and a remapped vocabulary hides that.
   | {delivery: $frame.delivery, receivedAt: $frame.receivedAt, body: $frame.body, context: ({event: $frame.event, action: $body.action, sender: {login: $body.sender.login, type: $body.sender.type}}
@@ -89,17 +91,17 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
           # What an edit changed: a new base means a different diff, which the new title and body alone cannot say.
           # Previous title/body text may belong to someone other than the editor, even when the editor has write access.
           changes: (if $body.changes.base then {base: {ref: {from: $body.changes.base.ref.from}}} else null end)} else {} end)
-      + (if $frame.event == "pull_request" and ($body.action | IN("labeled", "unlabeled")) then {label: {name: $body.label.name}} else {} end)
-      + (if $frame.event == "pull_request" and ($body.action | IN("assigned", "unassigned")) then {assignee: {login: $body.assignee.login}} else {} end)
+      + (if ($frame.event | IN("pull_request", "issues")) and ($body.action | IN("labeled", "unlabeled")) then {label: {name: $body.label.name}} else {} end)
+      + (if ($frame.event | IN("pull_request", "issues")) and ($body.action | IN("assigned", "unassigned")) then {assignee: {login: $body.assignee.login}} else {} end)
       + (if $frame.event == "pull_request" and ($body.action | IN("review_requested", "review_request_removed")) then
           if ($body.requested_reviewer.login? // null | type) == "string" then {requested_reviewer: {login: $body.requested_reviewer.login}}
           elif ($body.requested_team.slug? // null | type) == "string" then {requested_team: {slug: $body.requested_team.slug}} else {} end
         else {} end)
-      + (if $frame.event == "pull_request" and ($body.action | IN("milestoned", "demilestoned")) and ($body.milestone.number? // null | type) == "number" then {milestone: {number: $body.milestone.number}} else {} end)
+      + (if ($frame.event | IN("pull_request", "issues")) and ($body.action | IN("milestoned", "demilestoned")) and ($body.milestone.number? // null | type) == "number" then {milestone: {number: $body.milestone.number}} else {} end)
       + (if $frame.event == "issues" then {issue: {number: $body.issue.number, state: $body.issue.state,
           title: ($body.issue.title | clip(200)), body: (($body.issue.body // "") | clip(2000)), html_url: ($body.issue.html_url | repo_url)}} else {} end)
       # The writer who deleted a comment is not necessarily the author of its text.
-      + (if $frame.event == "issue_comment" then {issue: {number: $body.issue.number}, comment: {id: $body.comment.id,
+      + (if $frame.event == "issue_comment" then {issue: {number: $body.issue.number, html_url: ($body.issue.html_url | repo_url)}, comment: {id: $body.comment.id,
           body: (if $body.action == "deleted" then null else $body.comment.body end),
           user: (if $body.comment.user then $body.comment.user | {login, type} else null end), html_url: ($body.comment.html_url | repo_url)}} else {} end)
       + (if $frame.event == "pull_request_review" then {pull_request: {number: $body.pull_request.number, head: {sha: $body.pull_request.head.sha}}, review: {state: $body.review.state, body: $body.review.body, html_url: ($body.review.html_url | repo_url)}} else {} end)
@@ -110,4 +112,4 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
       # Correlated workflow names enrich the display only; they are not parameters of this webhook.
       workflow: (if $frame.event == "check_run" and $body.check_run.app.slug == "github-actions"
         then $jobs[$body.check_run.url // ""] // ($workflows[$body.check_run.check_suite.id | tostring] as $run | if $run.head_sha == $body.check_run.head_sha then $run.name else null end) else null end)}
-]
+] | if $trigger then .[0].context else . end

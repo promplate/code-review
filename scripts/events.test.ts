@@ -1172,7 +1172,8 @@ test.each([["issues", "labeled"], ["issue_comment", "created"], ["issue_comment"
   const out = result.stdout.toString();
   expect(out).toContain("New GitHub activity on issue #7:");
   const details = event === "issues" ? { label: { name: "triage" } } : { comment: action === "deleted" ? { id: 12, user } : comment };
-  expect(JSON.parse(out.split("\n")[1])).toEqual({ event, ...activity, ...details });
+  const issue = { number: 7, html_url: "/issues/7", ...(event === "issues" ? { body: "" } : {}) };
+  expect(JSON.parse(out.split("\n")[1])).toEqual({ event, ...activity, ...details, issue });
   if (action === "deleted") expect(out).not.toContain(comment.body);
   expect(existsSync(join(dir, "injected-deliveries.log"))).toBe(false);
   expect(out).toContain("gh issue view 7 --comments");
@@ -1295,6 +1296,25 @@ test("live PR review requests and milestones identify each target once per deliv
     { ...base, action: "milestoned" },
     { ...base, action: "review_requested", requested_reviewer: { login: "alice" } },
   ]);
+});
+
+test("initial PR activity carries the same fields as a live delivery", () => {
+  const script = step("Run codex review").run;
+  const project = script.slice(script.indexOf("delivery=$(jq"), script.indexOf("# An agent turn ends"));
+  const pull_request = { number: 7, head: { sha: "head" }, body: "unchanged description" };
+  for (const [event, change, expected] of [
+    ["pull_request", { action: "review_requested", requested_reviewer: { login: "alice", id: 1 } }, { requested_reviewer: { login: "alice" } }],
+    ["pull_request", { action: "review_requested", requested_team: { slug: "core", description: "private" } }, { requested_team: { slug: "core" } }],
+    ["pull_request_review", { action: "submitted", review: { state: "approved", body: "LGTM" } }, { review: { state: "approved", body: "LGTM" } }],
+  ] as const) {
+    const payload = { ...change, sender: human, pull_request };
+    const { env, contexts } = runLoggedHook(frame(event, payload));
+    writeFileSync(join(env.RUNNER_TEMP, "event.json"), JSON.stringify(payload));
+    const result = Bun.spawnSync(["bash", "-ec", project + 'printf %s "$delivery"'], { env: { ...env, EVENT_NAME: event, GITHUB_EVENT_NAME: event === "pull_request" ? "pull_request_target" : event } });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toMatchObject(expected);
+    expect(JSON.parse(result.stdout.toString())).toEqual(contexts[0]);
+  }
 });
 
 test("issue runs propagate Codex failures without requiring a verdict", () => {
