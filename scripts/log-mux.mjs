@@ -78,7 +78,8 @@ try {
           const yaml = require("./yaml-log.mjs").highlightYAML(record.yaml);
           record.output = [yaml, record.output].filter(Boolean).join("\n");
         }
-        if (typeof record.graphql === "string") record = require("./graphql-log.mjs").graphqlLog(record);
+        if (typeof record.shell === "string") record = require("./shell-log.mjs").shellLog(record);
+        else if (typeof record.graphql === "string") record = require("./graphql-log.mjs").graphqlLog(record);
         else if (typeof record.yaml === "string") record = [record.group, record.input, record.output, "::endgroup::\n"].filter(Boolean).join("\n");
       }
       writeRecord(record);

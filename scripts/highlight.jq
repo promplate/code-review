@@ -47,51 +47,6 @@ def pretty($depth):
       end
     else scalar end;
 
-# Shell commands: the first word of each command is bold cyan; strings green, variables and
-# assignments cyan, comments grey, flags yellow, keywords magenta and operators bold.
-def shell_language:
-  "(?<space>[ \\t]+)"
-  + "|(?<newline>\\n)"
-  + "|(?<squote>'[^'\\n]*'?)"
-  + "|(?<dquote>\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"?)"
-  + "|(?<comment>(?:^|(?<=[ \\t\\n;|&(]))#[^\\n]*)"
-  + "|(?<var>\\$(?:\\{[^}\\n]*\\}|[A-Za-z_][A-Za-z0-9_]*|[0-9@#?*$!-]))"
-  + "|(?<assign>[A-Za-z_][A-Za-z0-9_]*=)"
-  + "|(?<keyword>(?<![\\w./-])(?:if|then|elif|else|fi|for|while|until|do|done|case|esac|in|function|select|time)(?![\\w./-]))"
-  + "|(?<flag>(?<![\\w./-])(?:--[A-Za-z0-9][\\w-]*(?:=[^\\s'\"`$|;&<>()]*)?|-[A-Za-z0-9][\\w-]*))"
-  + "|(?<operator>\\d*>&\\d+-?|\\d*>>?|\\d*<<?|\\|\\||&&|;;|[|;&<>()!{}])"
-  + "|(?<word>[A-Za-z_./~][\\w./~%+@-]*)"
-  + "|(?<other>.)";
-def shell:
-  reduce (match(shell_language; "g")) as $token
-    ({ parts: [], expect: true, assign: false };
-      ($token | [.captures[] | select(.name != null and .string != null) | .name][0]) as $kind
-      | $token.string as $text
-      | (if $kind == "comment" then "90"
-         elif $kind == "squote" or $kind == "dquote" then "32"
-         elif $kind == "var" or $kind == "assign" then "36"
-         elif $kind == "keyword" then
-           if .expect or ($text | IN("then", "elif", "else", "fi", "do", "done", "esac", "in")) then "35" else null end
-         elif $kind == "flag" then "33"
-         elif $kind == "operator" then "1"
-         elif $kind == "word" then (if .assign then null elif .expect then "1;36" else null end)
-         else null end) as $tone
-      | .parts += [paint($tone; $text)]
-      | if $kind == "newline" then .expect = true | .assign = false
-        elif $kind == "space" or $kind == "comment" then .assign = false
-        elif $kind == "operator" then
-          .expect = ($text | IN("|", "||", "&&", ";", ";;", "&", "(", "{")) | .assign = false
-        # An assignment can have an empty or multi-token value. Only a leading assignment precedes a command.
-        elif $kind == "assign" then .assign = true
-        elif .assign then .
-        elif $kind == "keyword" then
-          .expect = ($tone != null and ($text | IN("if", "then", "elif", "else", "do", "while", "until", "time")))
-        else .expect = false end
-    )
-  | .parts | join("");
-# Long command titles stay plain: highlighting a huge inline script costs more than the title is worth.
-def shell_title: if utf8bytelength <= 16384 then gsub("\r"; "") | trim_lines | shell else . end;
-
 # A YAML detection heuristic for untagged tool results: block structure, not just a colon in a diagnostic.
 def looks_like_yaml:
   if type != "string" then false else

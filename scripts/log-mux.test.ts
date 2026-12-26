@@ -27,11 +27,18 @@ function formatter(name: "codex" | "injected", framed = true) {
 }
 
 function render(name: "codex" | "injected", records: object[], framed = false, hosted = "") {
-  const result = Bun.spawnSync(formatter(name, framed), {
+  const result = Bun.spawnSync(formatter(name, framed || name === "codex"), {
     env: { ...process.env, REVIEW_HOSTED: hosted }, stdin: input(records),
   });
   expect(result.exitCode).toBe(0);
   expect(result.stderr.toString()).toBe("");
+  if (name === "codex" && !framed) {
+    const single = Bun.spawnSync([process.execPath, "--no-install", `--config=${join(scripts, "review-bun.toml")}`, join(scripts, "log-mux.mjs")], {
+      env: { ...process.env, RUNNER_TEMP: fixture(), REVIEW_HOSTED: hosted }, stdin: result.stdout,
+    });
+    expect(single.exitCode).toBe(0);
+    return single.stdout;
+  }
   return result.stdout;
 }
 
