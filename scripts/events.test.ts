@@ -333,6 +333,31 @@ test("the activity that started the run is not injected a second time", () => {
   expect(payload.hookSpecificOutput.additionalContext).not.toContain("the trigger comment");
 });
 
+test.each([
+  ["pull_request_target", "ready_for_review", "converted_to_draft", "f".repeat(40)],
+  ["pull_request_review_thread", "resolved", "unresolved", "webhook:first"],
+])("the first live copy of a %s trigger is already in the prompt", (event, action, reverse, delivery) => {
+  const { dir, env } = fixture();
+  executable(dir, "gh", "#!/bin/sh\necho write\n");
+  const payload = { action, sender: human, pull_request: { number: 7, updated_at: "2026-12-10T00:00:01Z" }, ...(event.endsWith("thread") && { thread: { node_id: "T", comments: [] } }) };
+  writeFileSync(join(dir, "event.json"), JSON.stringify(payload));
+  const gate = runGate(dir, { ...env, GITHUB_EVENT_NAME: event });
+  const name = /EVENT_NAME=(.*)/.exec(gate)![1], id = /ACTIVITY_ID=(.*)/.exec(gate)![1];
+  const seed = frame(name, payload, id), copy = frame(name, { installation: { id: 1 }, ...payload }, delivery);
+  const vars = { EVENT_NAME: name, ACTIVITY_ID: id, GITHUB_EVENT_PATH: join(dir, "event.json") };
+  const { output, run, dir: temp } = runHook(seed + copy, vars);
+  expect(output).toBe("");
+  expect(readFileSync(join(temp, "injected-deliveries.log"), "utf8").trim()).toBe(delivery);
+  const repeat = frame(name, { ...payload, action: reverse }, "webhook:reverse") + frame(name, payload, "webhook:again");
+  writeFileSync(join(temp, "sse.jsonl"), seed + copy + repeat);
+  const actions = (output: string) => JSON.parse(output).reason.split("\n").slice(1, -1).map((s: string) => JSON.parse(s).action);
+  expect(actions(run().stdout.toString())).toEqual([reverse, action]);
+  expect(run().stdout.toString()).toBe("");
+  expect(actions(runHook(seed + repeat, vars).output)).toEqual([reverse, action]);
+  expect(actions(runHook(seed + copy + frame(name, payload, "webhook:distinct"), vars).output)).toEqual([action]);
+  expect(actions(runHook(seed + copy.replace("00:00:01", "00:00:02"), vars).output)).toEqual([action]);
+});
+
 test("the prompt carries queued activity before the first model call", () => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "sse.jsonl"), frame("issue_comment", { action: "created", issue: { number: 7 }, comment: { body: "the trigger comment" } }, "trigger"));
