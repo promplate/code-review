@@ -33,14 +33,18 @@ skip_closed_pr
 REVIEWS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" --paginate </dev/null | jq -cs 'add // []')
 # On the App's own PRs use the last COMMENT review, otherwise use the last formal verdict, including dismissals.
 VERDICT=$(jq -c '[.[] | select(.user.login == env.BOT_LOGIN and ((.state == "COMMENTED") == (env.PR_AUTHOR == env.BOT_LOGIN)))] | last // {}' <<< "$REVIEWS")
-# A comment rarely changes the verdict, and repeating a change request would duplicate its threads.
-# Review comments must sit inside diff hunks, so must-fix issues elsewhere go into the body as permalinks, which GitHub renders as snippets.
-HUNKS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
-  --jq '.[] | {(.filename): [.patch // "" | scan("@@ -\\d+(?:,\\d+)? \\+(\\d+)(?:,(\\d+))? @@") | (.[0] | tonumber) as $start | [$start, $start + (.[1] // "1" | tonumber)]]}' </dev/null | jq -cs add)
-# A finding an earlier review posted and nobody resolved is already on the pull request; posting it again would open a second thread for one root cause.
-# GraphQL bot logins omit the [bot] suffix used by REST.
-THREADS=$(bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null \
-  | jq -c --arg bot "$BOT_LOGIN" '[.[] | select(.isResolved == false) | {threadId, path, line, body: .firstComment.body, own: (.firstComment.author == ($bot | rtrimstr("[bot]")))}]')
+with_findings=$(jq -r '.conclusion == "failure" and any(.annotations[]; .level == "failure")' "$RUNNER_TEMP/review.json")
+if [ "$with_findings" = true ]; then
+  # Review comments must sit inside diff hunks, so must-fix issues elsewhere go into the body as permalinks, which GitHub renders as snippets.
+  HUNKS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
+    --jq '.[] | {(.filename): [.patch // "" | scan("@@ -\\d+(?:,\\d+)? \\+(\\d+)(?:,(\\d+))? @@") | (.[0] | tonumber) as $start | [$start, $start + (.[1] // "1" | tonumber)]]}' </dev/null | jq -cs add)
+  # A finding an earlier review posted and nobody resolved is already on the pull request; posting it again would open a second thread for one root cause.
+  # GraphQL bot logins omit the [bot] suffix used by REST.
+  THREADS=$(bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null \
+    | jq -c --arg bot "$BOT_LOGIN" '[.[] | select(.isResolved == false) | {threadId, path, line, body: .firstComment.body, own: (.firstComment.author == ($bot | rtrimstr("[bot]")))}]')
+else
+  HUNKS='{}' THREADS='[]'
+fi
 jq -n -L "$GITHUB_ACTION_PATH/scripts" --rawfile document "$RUNNER_TEMP/review.json" \
   --arg blob "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob" \
   --arg author "$PR_AUTHOR" --arg commit "$current" '
