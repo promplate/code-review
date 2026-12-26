@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { activityId, consumed } from "./activity.mjs";
 
 const [event, size] = process.argv.slice(2);
 const dir = process.env.RUNNER_TEMP;
@@ -29,36 +30,49 @@ try {
   // Read readiness under the delivery lock: the transport can disconnect while Stop is queued for the lock.
   const caughtUp = stop ? readReady() : "";
   if (stop && (existsSync(gap) || (replaying() && !caughtUp))) refuseStop();
-  const seen = existsSync(receipts) ? readFileSync(receipts, "utf8").split("\n").filter(Boolean) : [];
+  const seen = new Set(existsSync(receipts) ? readFileSync(receipts, "utf8").split("\n").filter(Boolean) : []);
+  // The initial prompt already delivered the trigger. It becomes durable only at checkpoint.
+  if (process.env.ACTIVITY_ID) seen.add(process.env.ACTIVITY_ID);
   // A child may outlive a killed owner, so it only computes into a captured pipe:
   // only this process can publish context or record its receipt while holding the lock.
-  const child = Bun.spawn(["jq", "-Rrs", "--arg", "pr", process.env.PR_NUMBER || "", "--argjson", "seen", JSON.stringify(seen),
+  const child = Bun.spawn(["jq", "-Rrs", "--arg", "pr", process.env.PR_NUMBER || "",
     "-f", join(import.meta.dir, "review-hook.jq"), join(dir, "sse.jsonl")], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
-  const result = await new Response(child.stdout).json();
+  const candidates = await new Response(child.stdout).json();
   if (await child.exited !== 0) throw new Error("Could not read review activity");
+  const fresh = [], events = [];
+  for (const { context, workflow, body, delivery } of candidates) {
+    const id = activityId(context.event, JSON.parse(body), delivery);
+    if (consumed(seen, id)) continue;
+    seen.add(id);
+    fresh.push(id);
+    events.push({ context, workflow });
+  }
+  // A fresh reconnect covers earlier disconnects in this batch. A later disconnect still needs a read.
+  const restored = events.findLastIndex(({ context }) => context.reason === "connection_restored");
+  const delivered = events.filter(({ context }, i) => i >= restored || context.reason !== "connection_failed");
   if (stop && (existsSync(gap) || readReady() !== caughtUp || (replaying() && !caughtUp))) refuseStop();
   const lines = values => values.length ? values.join("\n") + "\n" : "";
   // The live log is best effort and is not a delivery receipt.
   const log = join(dir, "injected.log");
   if (existsSync(log)) {
-    try { appendFileSync(log, lines(result.delivered.map(value => JSON.stringify(value)))); } catch {}
+    try { appendFileSync(log, lines(delivered.map(({ context, workflow }) => JSON.stringify({ ...context, workflow: workflow ?? undefined })))); } catch {}
   }
-  if (result.context) {
+  if (delivered.length) {
     const issue = process.env.AGENT === "true" && process.env.ISSUE_NUMBER;
     const subject = issue ? `issue #${issue}` : process.env.PR_NUMBER ? `PR #${process.env.PR_NUMBER}` : `branch ${process.env.HEAD_BRANCH}`;
     const instruction = issue ? "Continue working on the issue and reply there when useful."
       : "Take it into account, answer each message where it was posted when useful, and output the JSON review covering what this run saw.";
-    const message = `New GitHub activity on ${subject}:\n${result.context}\n${instruction}`;
+    const message = `New GitHub activity on ${subject}:\n${lines(delivered.map(({ context }) => JSON.stringify(context)))}${instruction}`;
     const output = Buffer.from(JSON.stringify(event === "Stop" ? { decision: "block", reason: message }
       : { hookSpecificOutput: { hookEventName: event, additionalContext: message } }, null, 2) + "\n");
     // Complete stdout before acknowledging delivery, including partial writes.
     for (let offset = 0; offset < output.length;) offset += writeSync(1, output, offset, output.length - offset);
   }
   // A crash after output may repeat an event, but cannot suppress an undelivered one.
-  appendFileSync(receipts, lines(result.fresh));
+  appendFileSync(receipts, lines(fresh));
   writeFileSync(join(dir, "injected.size"), size + "\n");
   // Only a quiet Stop can authorize publication; a Stop with new context asks for another turn.
-  if (stop && caughtUp && !result.context) writeFileSync(join(dir, "sse-replay.scanned"), caughtUp);
+  if (stop && caughtUp && !delivered.length) writeFileSync(join(dir, "sse-replay.scanned"), caughtUp);
 } finally {
   lock.close();
 }

@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { activityId } from "./activity.mjs";
 
 const root = resolve(import.meta.dir, "..");
 const scripts = process.env.REVIEW_SCRIPTS_PATH || import.meta.dir;
@@ -1191,7 +1192,8 @@ test("issue runs hear only authorized comments on their own issue", () => {
   const event = comment(7, "trigger") + comment(8, "unrelated") + comment(7, "untrusted", false) + comment(7, "automated", true, bot)
     + frame("status", { sha: "head", state: "failure" }, "unrelated-ci") + comment(7, "follow-up") + removed + side + self
     + frame("subscription_recovery", { reason: "connection_restored" }, "reconnect", false);
-  const { output, contexts, run } = runLoggedHook(event, { AGENT: "true", PR_NUMBER: "", ISSUE_NUMBER: "7", ACTIVITY_ID: "trigger" });
+  const trigger = activityId("issue_comment", { action: "created", comment: { id: "trigger" } }, "trigger");
+  const { output, contexts, run } = runLoggedHook(event, { AGENT: "true", PR_NUMBER: "", ISSUE_NUMBER: "7", ACTIVITY_ID: trigger });
   expect(JSON.parse(output).reason).toStartWith("New GitHub activity on issue #7:\n");
   expect(output).not.toContain("JSON review");
   expect(contexts.map(context => context.event)).toEqual(["issue_comment", "issue_comment", "pull_request", "subscription_recovery"]);
@@ -2327,7 +2329,7 @@ test.each([
     "subscription_recovery",
   ]);
   expect(run().stdout.toString()).toBe("");
-  expect(readFileSync(join(dir, "injected-deliveries.log"), "utf8").trim().split("\n")).toEqual(cases.map(({ event }) => event));
+  expect(readFileSync(join(dir, "injected-deliveries.log"), "utf8").trim().split("\n")).toEqual(cases.map(({ event, body }) => activityId(event, body, event)));
   // Run the same records through the actual shared worker used by both entry points.
   const path = join(dir, "injected.log");
   writeFileSync(path, readFileSync(path, "utf8") + '{"review_log_end":true}\n');
@@ -2835,6 +2837,8 @@ test("a repeated thread transition is not skipped as an older trigger", () => {
   const vars = { ...env, GITHUB_EVENT_NAME: "pull_request_review_thread", GITHUB_EVENT_PATH: join(dir, "event.json") };
   const first = /ACTIVITY_ID=(.*)/.exec(runGate(dir, vars))![1];
   writeFileSync(join(dir, "sessions/.github-deliveries.json"), JSON.stringify([first]));
+  writeFileSync(join(dir, "sessions/.github-published-head"), "head\n");
+  expect(runGate(dir, { ...vars, GITHUB_RUN_ATTEMPT: "2" })).toContain("SKIP=true");
   expect(runGate(dir, { ...vars, GITHUB_RUN_ID: "13" })).not.toContain("SKIP=true");
 });
 
@@ -2878,6 +2882,7 @@ test("a run skips activity another review consumed, and strangers, but never a n
   expect(runGate(setup.dir, env)).not.toContain("SKIP=true");
   writeFileSync(join(setup.dir, "sessions/.github-published-head"), "head\n");
   expect(runGate(setup.dir, { ...env, HEAD_SHA: "head" })).toContain("SKIP=true");
+  expect(runGate(setup.dir, { ...env, HEAD_SHA: "head", TASK_RUN: "true" })).not.toContain("SKIP=true");
   expect(runGate(setup.dir, { ...env, HEAD_SHA: "new" })).not.toContain("SKIP=true");
   writeFileSync(join(setup.dir, "sessions/.github-deliveries.json"), "[]");
   executable(setup.dir, "gh", "#!/usr/bin/env bash\nprintf 'read\\n'\n");

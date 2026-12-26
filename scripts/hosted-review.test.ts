@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { activityId } from "./activity.mjs";
 
 const root = resolve(import.meta.dir, ".."), dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -412,6 +413,8 @@ exec '${process.execPath}' --config="$RUNNER_TEMP/mock-bun.toml" "$RUNNER_TEMP/d
       AGENT: "true", ISSUE_NUMBER: "7", PR_NUMBER: "", GITHUB_ENV: githubEnv,
       GITHUB_STEP_SUMMARY: join(setup.temp, "summary.md"),
     };
+    const gate = runStep("Skip activity another review already handled", { ...stepEnv, GITHUB_EVENT_NAME: "pull_request" });
+    expect({ exitCode: gate.exitCode, preload: existsSync(marker) }).toEqual({ exitCode: 0, preload: false });
     const configured = runStep("Configure codex", stepEnv);
     expect({ exitCode: configured.exitCode, preload: existsSync(marker) }).toEqual({ exitCode: 0, preload: false });
     const output = Object.fromEntries(readFileSync(githubEnv, "utf8").trimEnd().split("\n").map(line => {
@@ -437,7 +440,7 @@ exec '${process.execPath}' --config="$RUNNER_TEMP/mock-bun.toml" "$RUNNER_TEMP/d
   expect(calls.filter(call => call[2] === patches)).toEqual([args(patches)]);
   expect(calls.filter(call => call[2] === mux)).toEqual([args(mux), args(mux)]);
   expect(calls.filter(call => call[2] !== patches && call[2] !== mux)).toEqual([
-    ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "--no-env-file", ...(entry === "hosted" ? ["-e", "--no-env-file"] : []), ...launch,
+    "--no-env-file", ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "--no-env-file", ...(entry === "hosted" ? ["-e", "--no-env-file"] : []), ...launch,
   ].map(args));
 });
 
@@ -734,7 +737,8 @@ test("a consumed delivery preserves the existing published check", () => {
   const setup=fixture();
   mkdirSync(join(setup.state,"sessions"));
   writeFileSync(join(setup.state,"sessions/.github-published-head"),setup.head+"\n");
-  writeFileSync(join(setup.state,"sessions/.github-deliveries.json"),'["delivery"]');
+  const id = activityId("pull_request_target", JSON.parse(readFileSync(setup.env.GITHUB_EVENT_PATH, "utf8")), "other");
+  writeFileSync(join(setup.state,"sessions/.github-deliveries.json"), JSON.stringify([id]));
   const result=setup.run({CHECK_ID:"42"});
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"skipped",checkId:"42"});
@@ -772,7 +776,7 @@ test.each(["opened", "reopened"])("a published %s delivery is skipped when repla
   const setup=fixture();
   writeFileSync(setup.env.GITHUB_EVENT_PATH,JSON.stringify({action,sender:{login:"author",type:"User"},pull_request:{number:7,head:{sha:setup.head}}}));
   expect(setup.run().exitCode).toBe(0);
-  expect(JSON.parse(readFileSync(join(setup.state,"sessions/.github-deliveries.json"),"utf8"))).toContain("delivery");
+  expect(JSON.parse(readFileSync(join(setup.state,"sessions/.github-deliveries.json"),"utf8"))).toHaveLength(1);
   expect(setup.run().exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"skipped"});
 });
@@ -787,9 +791,11 @@ test("a synchronize replay for a published head is skipped, while a new edit sti
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"skipped"});
   writeFileSync(setup.env.GITHUB_EVENT_PATH,JSON.stringify({action:"edited",sender:{login:"author",type:"User"},pull_request:{number:7,head:{sha:setup.head},title:"Title",body:"Body",updated_at:"2026-12-10T00:00:00Z"}}));
-  result=setup.run({ACTIVITY_ID:"new-edit"});
+  result=setup.run({ACTIVITY_ID:"old-delivery"});
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed"});
+  expect(setup.run({ACTIVITY_ID:"redelivery"}).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8")).status).toBe("skipped");
 });
 
 test("a synchronize without a matching publication checkpoint still reviews", () => {
@@ -814,8 +820,8 @@ test.each(["open", "closed"])("a new comment on a published head still runs when
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed"});
   expect(existsSync(join(setup.temp,"reviews"))).toBe(state==="open");
   expect(JSON.parse(readFileSync(join(setup.temp,"check.json"),"utf8")).output.summary.includes("Approved")).toBe(state==="open");
-  expect(JSON.parse(readFileSync(join(setup.state,"sessions/.github-deliveries.json"),"utf8"))).toContain("new-comment");
-  expect(setup.run(event).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.state,"sessions/.github-deliveries.json"),"utf8"))).toHaveLength(2);
+  expect(setup.run({ ...event, ACTIVITY_ID: "redelivery" }).exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8")).status).toBe("skipped");
   if (state==="closed") {
     writeFileSync(setup.env.GITHUB_EVENT_PATH,JSON.stringify({action:"reopened",sender:{login:"author",type:"User"},pull_request:{number:7,head:{sha:setup.head}}}));

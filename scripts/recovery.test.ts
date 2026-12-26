@@ -753,6 +753,44 @@ test("hook receipts survive publication and restore from the cached JSON format"
   expect(hook().stdout.toString()).toBe("");
 });
 
+test("live activity and queued workflows agree across delivery IDs and an artifact round trip", () => {
+  const setup = fixture(), path = (file: string) => join(setup.dir, file);
+  executable(setup.dir, "gh", "#!/bin/sh\necho write\n");
+  const updated_at = "2026-12-10T00:00:00Z", pull_request = { number: 7, head: { sha: "head" }, updated_at };
+  const edit = { action: "edited", pull_request, changes: { body: { from: "previous" } } };
+  const events = [
+    ["pull_request", { ...edit, pull_request: { ...pull_request, body: "x".repeat(2000) + "A" } }],
+    ["pull_request", { action: "ready_for_review", pull_request }],
+    ["pull_request_review", { ...edit, review: { id: 5, submitted_at: updated_at, body: "review" } }],
+    ["pull_request_review_comment", { ...edit, comment: { id: 5, updated_at, body: "inline" } }],
+    ["issue_comment", { ...comment, action: "deleted" }],
+    ["status", { id: 5, state: "success", sha: "head" }],
+    ["workflow_run", { action: "completed", workflow_run: { id: 5, head_sha: "head", run_attempt: 2 } }],
+    ["deployment_status", { action: "created", deployment: { sha: "head" }, deployment_status: { id: 5, state: "success" } }],
+  ] as const;
+  const frames = (prefix: string) => events.map(([event, data], i) => "data: " + JSON.stringify({
+    event, delivery: prefix + i, writer: true, body: JSON.stringify({ sender: writer, ...data }),
+  }) + "\n\n").join("");
+  writeFileSync(path("sse.jsonl"), frames("webhook:") + frames("replay:"));
+  const hook = Bun.spawnSync(["bash", join(root, "scripts/review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"Stop"}') });
+  expect(hook.exitCode, hook.stderr.toString()).toBe(0);
+  expect(JSON.parse(hook.stdout.toString()).reason.split("\n").slice(1, -1).map((line: string) => JSON.parse(line).event)).toEqual(events.map(([event]) => event));
+  expect(hook.stdout.toString()).not.toContain("previous");
+  writeFileSync(path("published-head"), "head\n");
+  expect(run("Checkpoint published review", setup).exitCode).toBe(0);
+  expect(run("Archive codex session", setup, { ENCRYPT_SNAPSHOTS: "false" }).exitCode).toBe(0);
+  rmSync(path("sessions"), { recursive: true });
+  expect(run("Extract codex session", setup, { ENCRYPT_SNAPSHOTS: "false" }).exitCode).toBe(0);
+  for (const [event, data] of events) {
+    writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ ...data, sender: writer }, null, 2));
+    const env = { GITHUB_EVENT_NAME: event === "pull_request" ? "pull_request_target" : event, FORCE_COLOR: "1" };
+    expect(gate(setup, env), event).toContain("SKIP=true");
+    expect(gate(setup, { ...env, HEAD_SHA: "new" }), event).not.toContain("SKIP=true");
+  }
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ ...edit, sender: writer, pull_request: { ...pull_request, body: "x".repeat(2000) + "B" } }));
+  expect(gate(setup, { GITHUB_EVENT_NAME: "pull_request_target" })).not.toContain("SKIP=true");
+});
+
 test("the checkpoint keeps the trigger among the last 200 distinct receipts", () => {
   const setup = fixture(), ids = Array.from({ length: 200 }, (_, i) => String(i));
   writeFileSync(join(setup.dir, "injected-deliveries.log"), [delivery, ...ids, ids[1], ""].join("\n"));
@@ -774,10 +812,10 @@ test("consumed issue comments do not restart the agent after the default branch 
   writeFileSync(path, JSON.stringify({ ...event, comment: { id: 2 } }));
   expect(gate(setup, env)).not.toContain("SKIP=true");
 
-  writeFileSync(path, JSON.stringify({ ...event, action: "edited", comment: { id: 1, updated_at: "2026-12-10T00:00:00Z" } }));
+  writeFileSync(path, JSON.stringify({ ...event, action: "edited", comment: { id: 1, updated_at: "2026-12-10T00:00:00Z", body: "Edited" } }));
   const edited = gate(setup, env).match(/ACTIVITY_ID=(.+)/)![1];
   writeFileSync(receipts, JSON.stringify([edited]));
-  expect(gate(setup, env)).not.toContain("SKIP=true");
+  expect(gate(setup, env)).toContain("SKIP=true");
 });
 
 for (const failed of ["Publish check run", "Publish other commit verdicts", "Publish PR review", ""]) {
@@ -1696,19 +1734,27 @@ esac`);
   expect(gate(setup, { PR_STATE: "closed" })).not.toContain("SKIP=true");
 });
 
-test("a receipt on a closed PR cannot suppress another edit in the same second", () => {
+test("a closed discussion absorbs older queued edits but keeps distinct edits within one second", () => {
   const setup = fixture(), env = { PR_STATE: "closed" };
   executable(setup.dir, "gh", "#!/bin/sh\necho write\n");
-  const edit = (body: string) => ({ ...comment, action: "edited", comment: { id: 1, updated_at: "2026-12-10T00:00:00Z", body } });
-  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify(edit("first")));
-  const id = gate(setup, env).match(/ACTIVITY_ID=(.+)/)![1];
-  writeFileSync(join(setup.dir, "sse.jsonl"), "data: " + JSON.stringify({ event: "issue_comment", delivery: id, writer: true, body: JSON.stringify(edit("first")) }) + "\n\n");
-  const hook = Bun.spawnSync(["bash", join(root, "scripts/review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"Stop"}') });
-  expect(hook.stdout.toString()).toContain("first");
+  const edit = (body: string, second = 2, id = 1) => ({ ...comment, action: "edited", comment: { id, updated_at: `2026-12-10T00:00:0${second}Z`, body } });
+  const queued = (payload: object) => {
+    writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify(payload));
+    return gate(setup, env);
+  };
+  const trigger = queued(edit("first")).match(/ACTIVITY_ID=(.+)/)![1];
+  const frame = (body: string) => "data: " + JSON.stringify({ event: "issue_comment", delivery: "same-second", writer: true, body: JSON.stringify(edit(body)) }) + "\n\n";
+  writeFileSync(join(setup.dir, "sse.jsonl"), frame("first") + frame("second") + frame("third") + frame("second"));
+  const hook = Bun.spawnSync(["bash", join(root, "scripts/review-hook.sh")], { env: { ...setup.env, ACTIVITY_ID: trigger }, stdin: Buffer.from('{"hook_event_name":"Stop"}') });
+  const messages = JSON.parse(hook.stdout.toString()).reason.split("\n").slice(1, -1);
+  expect(messages.map((line: string) => JSON.parse(line).comment.body)).toEqual(["second", "third"]);
+  expect(queued(edit("second"))).not.toContain("SKIP=true");
   writeFileSync(join(setup.dir, "pr-closed"), "");
-  expect(run("Checkpoint published review", setup).exitCode).toBe(0);
-  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify(edit("second")));
-  expect(gate(setup, env)).not.toContain("SKIP=true");
+  expect(run("Checkpoint published review", setup, { ACTIVITY_ID: trigger }).exitCode).toBe(0);
+  for (const payload of [edit("first"), edit("second"), edit("third"), edit("older", 1)]) expect(queued(payload)).toContain("SKIP=true");
+  for (const payload of [edit("fourth"), edit("first", 3), edit("other comment", 1, 2), { ...edit("older", 1), sender: { ...writer, login: "other" } }]) {
+    expect(queued(payload)).not.toContain("SKIP=true");
+  }
 });
 
 test("a failed PR head read stays retryable instead of superseding", () => {
