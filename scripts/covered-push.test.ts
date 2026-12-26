@@ -78,7 +78,7 @@ fi
   chmodSync(join(bin, "gh"), 0o755);
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir, CODEX_HOME: join(dir, "session"),
     GITHUB_ACTION_PATH: root, GITHUB_REPOSITORY: "owner/repo", BOT_LOGIN: "reviewer[bot]",
-    GITHUB_ENV: join(dir, "github-env"), BEFORE: base, HEAD_SHA: head, FAIL_API: "" };
+    GITHUB_ENV: join(dir, "github-env"), BEFORE: base, HEAD_SHA: head, HEAD_BRANCH: "", FAIL_API: "" };
   const run = (from = base, to = head, extra: Record<string, string> = {}) => Bun.spawnSync(
     ["bash", join(root, "scripts/covered-push.sh"), from, to], { cwd: repo, env: { ...env, ...extra }, timeout: 3000 });
   const action = () => Bun.spawnSync(["bash", "-eo", "pipefail", "-c", skipStep], { cwd: repo, env, timeout: 3000 });
