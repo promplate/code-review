@@ -41,7 +41,8 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
   # Parallel commands overlap, so each is printed once it finishes, titled by its first line.
   elif .type == "item.completed" and .item.type == "command_execution" then
     (.item.aggregated_output | gsub("\r"; "") | rtrimstr("\n") | trim_lines) as $out
-    | fold("\u001b[90m$\u001b[0m \(.item.command | script | shell_title)"; if $out == "" then "" else ($out | dim) end)
+    | {group: ("\u001b[90m$\u001b[0m" | group), shell: (.item.command | script | escape_commands | trim_lines),
+       output: (if $out == "" then "" else $out | dim | escape_commands end)}
   # MCP calls fold like commands do: the title names the call and its input, the block holds the result.
   # Actions highlights GraphQL inputs. The hosted dashboard reads the original JSON arguments.
   elif .type == "item.completed" and .item.type == "mcp_tool_call" then

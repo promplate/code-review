@@ -1456,11 +1456,7 @@ test("tool group titles preserve literal percent escapes in both log views", () 
       { type: "mcp_tool_call", server: "github", tool: "search", arguments: { q: value }, result: {} },
     ];
     const input = items.map(item => JSON.stringify({ type: "item.completed", item })).join("\n");
-    const result = Bun.spawnSync(["jq", "-Rr", "-L", join(root, "scripts"), "-f", join(root, "scripts/codex-log.jq")], {
-      stdin: Buffer.from(input), env: { ...process.env, REVIEW_HOSTED: hosted },
-    });
-    expect(result.exitCode).toBe(0);
-    const lines = result.stdout.toString().split("\n");
+    const lines = toolLog(input, hosted === "true").split("\n");
     const headers = lines.filter(line => line.startsWith("::group::"));
     expect(headers).toHaveLength(items.length);
     for (const header of headers) {
@@ -1501,16 +1497,22 @@ test("MCP calls fold input and result into one block", () => {
   expect(started.stdout.toString()).toBe("");
 });
 
-function mcpLog(item: object, hosted = false) {
+function toolLog(input: string, hosted = false) {
   const env = { ...fixture().env, REVIEW_HOSTED: String(hosted) };
-  const result = Bun.spawnSync(["jq", "--unbuffered", "-c", "-L", scripts, "-f", join(scripts, "codex-log.jq")], {
-    stdin: Buffer.from(JSON.stringify({ type: "item.completed", item }) + "\n"), env,
-  });
+  const result = Bun.spawnSync(["jq", "--unbuffered", "-c", "-L", scripts, "-f", join(scripts, "codex-log.jq")], { stdin: Buffer.from(input), env });
   expect(result.exitCode).toBe(0);
   const mux = Bun.spawnSync([process.execPath, "--no-install", `--config=${join(scripts, "review-bun.toml")}`, join(scripts, "log-mux.mjs")], { env, stdin: result.stdout });
   expect(mux.stderr.toString()).toBe("");
   expect(mux.exitCode).toBe(0);
-  return mux.stdout.toString().slice(0, -1);
+  return mux.stdout.toString();
+}
+
+function mcpLog(item: object, hosted = false) {
+  return toolLog(JSON.stringify({ type: "item.completed", item }), hosted).slice(0, -1);
+}
+
+function shellLog(command: string, aggregated_output = "") {
+  return toolLog(JSON.stringify({ type: "item.completed", item: { type: "command_execution", command, aggregated_output } }));
 }
 
 test("GraphQL MCP calls highlight their query and jq filter before the YAML result", () => {
@@ -2016,24 +2018,16 @@ else console.log("303");
 
 test("tool output is greyed line by line", () => {
   // The log viewer styles each line on its own, so one escape around a block would leave every later line undimmed.
-  const input = JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "bash -lc 'x'", aggregated_output: "one\ntwo\n\nthree\n" } });
-  const result = Bun.spawnSync(["jq", "-Rr", "-L", join(root, "scripts"), "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
-  expect(result.exitCode).toBe(0);
-  for (const line of ["one", "", "three"]) expect(result.stdout.toString()).toContain(`\n\u001b[90m${line}\u001b[0m\n`);
+  const output = shellLog("bash -lc 'x'", "one\ntwo\n\nthree\n");
+  for (const line of ["one", "", "three"]) expect(output).toContain(`\n\u001b[90m${line}\u001b[0m\n`);
   // Only the shell prompt is grey; the command word starts its own shell-highlighted title.
-  expect(result.stdout.toString()).toContain(`::group::\u001b[90m$\u001b[0m \u001b[1;36mx\u001b[0m\n`);
+  expect(output).toContain(`::group::\u001b[90m$\u001b[0m \u001b[1;36mx\u001b[0m\n`);
 });
 
 test("shell command titles highlight their syntax", () => {
-  const log = (command: string) => {
-    const input = JSON.stringify({ type: "item.completed", item: { type: "command_execution", command, aggregated_output: "" } });
-    const result = Bun.spawnSync(["jq", "-Rr", "-L", join(root, "scripts"), "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
-    expect(result.exitCode).toBe(0);
-    return result.stdout.toString();
-  };
-  const title = (command: string) => log(`bash -lc '${command}'`).split("\n")[0].slice("::group::".length);
+  const title = (command: string) => shellLog(`bash -lc '${command}'`).split("\n")[0].slice("::group::".length);
   // A wrapped command keeps the highlight on its second line.
-  expect(log("bash -lc 'echo first\nfi'").split("\n").slice(0, 2)).toEqual([
+  expect(shellLog("bash -lc 'echo first\nfi'").split("\n").slice(0, 2)).toEqual([
     "::group::\u001b[90m$\u001b[0m \u001b[1;36mecho\u001b[0m first",
     "\u001b[35mfi\u001b[0m",
   ]);
@@ -2057,14 +2051,26 @@ test("shell command titles highlight their syntax", () => {
   expect(title(limit + "x")).toBe(`\u001b[90m$\u001b[0m ${limit}x`);
 });
 
+test("shell heredocs keep their bodies out of command highlighting", () => {
+  const command = `cat <<'ONE' <<-"TWO"
+  not-a-command $x
+ONE
+\t# also data
+\tTWO
+echo "<<NOT_A_HEREDOC"
+cat <<< literal
+git status`;
+  const output = shellLog(command);
+  expect(Bun.stripANSI(output)).toBe(`::group::$ ${command}\n::endgroup::\n\n`);
+  for (const line of ["  not-a-command $x", "\t# also data"]) expect(output).toContain(`\x1b[32m${line}\x1b[0m`);
+  for (const line of ["ONE", "\tTWO"]) expect(output).toContain(`\x1b[33m${line}\x1b[0m`);
+  for (const name of ["echo", "git"]) expect(output).toContain(`\x1b[1;36m${name}\x1b[0m`);
+  expect(shellLog("cat <<EOF\nunterminated")).toContain("\x1b[32munterminated\x1b[0m");
+});
+
 test("highlighting keeps multibyte text and trims trailing whitespace before colouring", () => {
-  const log = (command: string) => {
-    const result = Bun.spawnSync(["jq", "-Rr", "-L", join(root, "scripts"), "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(JSON.stringify({ type: "item.completed", item: { type: "command_execution", command, aggregated_output: "" } }) + "\n") });
-    expect(result.exitCode).toBe(0);
-    return result.stdout.toString();
-  };
   // Multibyte characters between matches survive intact, and trailing spaces never stay outside or inside a colour.
-  const title = log("bash -lc 'echo \"字🙂x\" | grep foo # 中文注释   '").split("\n")[0];
+  const title = shellLog("bash -lc 'echo \"字🙂x\" | grep foo # 中文注释   '").split("\n")[0];
   expect(title.replace(/\u001b\[[0-9;]*m/g, "")).toBe(`::group::$ echo "字🙂x" | grep foo # 中文注释`);
   expect(title).not.toMatch(/[ \t]+\n/);
   expect(title).toContain("\u001b[32m\"字🙂x\"\u001b[0m");
@@ -2075,11 +2081,9 @@ test("shell command titles cannot run workflow commands", () => {
     // A heredoc can carry workflow commands without executing or printing them.
     const command = `bash -lc 'cat > /dev/null <<EOF\n${payload}\nEOF'`;
     for (const aggregated_output of ["", "done\n", "::warning::output\n"]) {
-      const input = JSON.stringify({ type: "item.completed", item: { type: "command_execution", command, aggregated_output } });
-      const result = Bun.spawnSync(["jq", "--unbuffered", "-rR", "-L", join(root, "scripts"), "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
-      expect(result.exitCode).toBe(0);
+      const output = shellLog(command, aggregated_output);
       const commands: string[] = [];
-      for (const line of result.stdout.toString().split("\n")) {
+      for (const line of Bun.stripANSI(output).split("\n")) {
         const command = line.replace(/^[\s\u0085]+/, "").match(/^::([^ :]+).*?::/)?.[1]
           ?? line.match(/##\[([^ \]]+)[^\]]*\]/)?.[1];
         if (command) commands.push(command);
@@ -2108,11 +2112,9 @@ test("the log carries no trailing whitespace", () => {
   const input = [
     JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "first line  \n\n   \nsecond line\t" } }),
     JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "bash -lc 'x  \r\n   \nnext\t\n# note  \r\n'", aggregated_output: "out  \r\n\n  \n" } }),
-    "raw stderr line with trailing spaces   ",
+    JSON.stringify("raw stderr line with trailing spaces   "),
   ].join("\n") + "\n";
-  const result = Bun.spawnSync(["jq", "-Rr", "-L", join(root, "scripts"), "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
-  expect(result.exitCode).toBe(0);
-  const output = result.stdout.toString();
+  const output = toolLog(input);
   expect(output.replace(/\u001b\[[0-9;]*m/g, "")).toContain("first line\n\n\nsecond line");
   expect(output).toContain("raw stderr line with trailing spaces\n");
   expect(output).not.toMatch(/[ \t]+\n/);
@@ -2133,11 +2135,8 @@ test("replayed Actions logs stay inside the tool's own group", () => {
     ["deploy\tRun actions/checkout@v7\t##[group]Getting Git version info\n##[endgroup]\n", "deploy\tRun actions/checkout@v7\t#\u200b#[\u200bgroup]Getting Git version info\n#\u200b#[\u200bendgroup]"],
     ["deploy\tdone\n::***::\n", "deploy\tdone\n:\u200b:***::"],
   ]) {
-    const input = JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "bash -lc 'test'", aggregated_output: output } });
-    const result = Bun.spawnSync(["jq", "-Rr", "-L", join(root, "scripts"), "-f", join(root, "scripts/codex-log.jq")], { stdin: Buffer.from(input) });
-    expect(result.exitCode).toBe(0);
     const dimmed = expected.split("\n").map((line) => `\u001b[90m${line}\u001b[0m`).join("\n");
-    expect(result.stdout.toString()).toBe(`::group::\u001b[90m$\u001b[0m \u001b[1;36mtest\u001b[0m\n${dimmed}\n::endgroup::\n\n`);
+    expect(shellLog("bash -lc 'test'", output)).toBe(`::group::\u001b[90m$\u001b[0m \u001b[1;36mtest\u001b[0m\n${dimmed}\n::endgroup::\n\n`);
   }
 });
 
