@@ -16,7 +16,7 @@ export function highlightShell(source) {
       output += text;
       command = true;
       assignment = false;
-      // 同行的多个 heredoc 按重定向顺序读取；正文和结束符都不是命令。
+      // Read heredocs in redirection order. Resume scanning commands after the last delimiter.
       for (const { end, tabs } of pending) {
         while (at < source.length) {
           const next = source.indexOf("\n", at);
@@ -62,7 +62,8 @@ export function highlightShell(source) {
 
 export function shellLog({ group, shell, output }) {
   let title = highlightShell(shell);
-  // Actions 只对折叠标题的第一行解码百分号，hosted 直接读取文字。
+  // Actions decodes percent escapes only on the first line. The hosted viewer reads the text literally.
   if (process.env.REVIEW_HOSTED !== "true") title = title.replace(/^[^\n]*/, line => line.replaceAll("%", "%25"));
-  return [title ? `${group} ${title}` : group, output, "::endgroup::\n"].filter(Boolean).join("\n");
+  if (title && !title.startsWith("\n")) title = " " + title;
+  return [group + title, output, "::endgroup::\n"].filter(Boolean).join("\n");
 }

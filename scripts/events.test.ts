@@ -2109,6 +2109,7 @@ test("the verdict is coloured by its conclusion", () => {
 });
 
 test("the log carries no trailing whitespace", () => {
+  expect(Bun.stripANSI(shellLog("bash -lc '  \ngit status'"))).toStartWith("::group::$\ngit status\n");
   const input = [
     JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "first line  \n\n   \nsecond line\t" } }),
     JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "bash -lc 'x  \r\n   \nnext\t\n# note  \r\n'", aggregated_output: "out  \r\n\n  \n" } }),
