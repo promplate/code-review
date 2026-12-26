@@ -31,7 +31,7 @@ Verify the webhook signature and repository. Send the [envelope](../scripts/sse-
 
 Keep `delivery` stable across retries and replay. Prefer `webhook:<X-GitHub-Delivery>` for every event. The [shared activity logic](../scripts/activity.mjs) matches workflow triggers and live events using the original payload, including the full text of edits. A delivery ID distinguishes repeated edits within one second. Brokers that reuse five-field hashes for these edits must preserve the original `receivedAt` on replay.
 
-Some transitions can repeat with identical payloads, including PR and issue metadata changes, check completions and thread resolutions. Give each occurrence a distinct delivery ID. GitHub Actions does not expose the webhook GUID to a workflow, so these events deduplicate within the stream and across retries of the same run. A separate workflow run can still start the agent for them.
+Some transitions can repeat with identical payloads, including PR and issue metadata changes, check completions and thread resolutions. Give each occurrence a distinct delivery ID. GitHub Actions does not expose the webhook GUID to a workflow, so these events deduplicate within the stream and across retries of the same run. The hook treats the first live event of the trigger's type as a copy of the prompt if their payloads match apart from the app installation. Later deliveries with distinct IDs still reach the agent. A separate workflow run can still start the agent for them.
 
 ## Replay on reconnect
 

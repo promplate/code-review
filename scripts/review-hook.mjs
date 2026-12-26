@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { activityId, consumed } from "./activity.mjs";
+import { activityId, consumed, recorded } from "./activity.mjs";
 
 const [event, size] = process.argv.slice(2);
 const dir = process.env.RUNNER_TEMP;
@@ -39,13 +39,20 @@ try {
     "--rawfile", "stream", join(dir, "sse.jsonl"), "-L", import.meta.dir, "-f", join(import.meta.dir, "review-hook.jq")], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
   const candidates = await new Response(child.stdout).json();
   if (await child.exited !== 0) throw new Error("Could not read review activity");
+  // Actions has no delivery GUID for repeatable transitions. Compare only the first event of this type
+  // before filtering receipts, or a rescan could swallow a later return to the same state.
+  const first = process.env.ACTIVITY_ID?.startsWith("trigger:") && candidates.find(({ context }) => context.event === process.env.EVENT_NAME);
+  if (first && !seen.has(first.delivery)) {
+    const payload = ({ installation, ...data }) => data; // The App webhook can also include its installation.
+    first.echo = Bun.deepEquals(payload(JSON.parse(first.body)), payload(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"))));
+  }
   const fresh = [], events = [];
-  for (const { context, workflow, body, delivery, receivedAt } of candidates) {
+  for (const { context, workflow, body, delivery, receivedAt, echo } of candidates) {
     if (delivery === process.env.ACTIVITY_ID) continue;
     const id = activityId(context.event, JSON.parse(body), delivery, receivedAt);
-    if (seen.has(id)) continue;
+    if (recorded(seen, id)) continue;
     // Remember even a second delivery of the current revision, so rescanning it after the next change cannot undo that change.
-    if (!consumed(seen, id)) events.push({ context, workflow });
+    if (!echo && !consumed(seen, id)) events.push({ context, workflow });
     seen.add(id);
     fresh.push(id);
   }

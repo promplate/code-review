@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { activityId } from "./activity.mjs";
+import { activityId, consumed } from "./activity.mjs";
 
 const root = resolve(import.meta.dir, "..");
 const scripts = process.env.REVIEW_SCRIPTS_PATH || import.meta.dir;
@@ -331,6 +331,31 @@ test("the activity that started the run is not injected a second time", () => {
   const payload = JSON.parse(hook.stdout.toString());
   expect(payload.hookSpecificOutput.additionalContext).toContain("newer comment");
   expect(payload.hookSpecificOutput.additionalContext).not.toContain("the trigger comment");
+});
+
+test.each([
+  ["pull_request_target", "ready_for_review", "converted_to_draft", "f".repeat(40)],
+  ["pull_request_review_thread", "resolved", "unresolved", "webhook:first"],
+])("the first live copy of a %s trigger is already in the prompt", (event, action, reverse, delivery) => {
+  const { dir, env } = fixture();
+  executable(dir, "gh", "#!/bin/sh\necho write\n");
+  const payload = { action, sender: human, pull_request: { number: 7, updated_at: "2026-12-10T00:00:01Z" }, ...(event.endsWith("thread") && { thread: { node_id: "T", comments: [] } }) };
+  writeFileSync(join(dir, "event.json"), JSON.stringify(payload));
+  const gate = runGate(dir, { ...env, GITHUB_EVENT_NAME: event });
+  const name = /EVENT_NAME=(.*)/.exec(gate)![1], id = /ACTIVITY_ID=(.*)/.exec(gate)![1];
+  const seed = frame(name, payload, id), copy = frame(name, { installation: { id: 1 }, ...payload }, delivery);
+  const vars = { EVENT_NAME: name, ACTIVITY_ID: id, GITHUB_EVENT_PATH: join(dir, "event.json") };
+  const { output, run, dir: temp } = runHook(seed + copy, vars);
+  expect(output).toBe("");
+  expect(readFileSync(join(temp, "injected-deliveries.log"), "utf8").trim()).toBe(delivery);
+  const repeat = frame(name, { ...payload, action: reverse }, "webhook:reverse") + frame(name, payload, "webhook:again");
+  writeFileSync(join(temp, "sse.jsonl"), seed + copy + repeat);
+  const actions = (output: string) => JSON.parse(output).reason.split("\n").slice(1, -1).map((s: string) => JSON.parse(s).action);
+  expect(actions(run().stdout.toString())).toEqual([reverse, action]);
+  expect(run().stdout.toString()).toBe("");
+  expect(actions(runHook(seed + repeat, vars).output)).toEqual([reverse, action]);
+  expect(actions(runHook(seed + copy + frame(name, payload, "webhook:distinct"), vars).output)).toEqual([action]);
+  expect(actions(runHook(seed + copy.replace("00:00:01", "00:00:02"), vars).output)).toEqual([action]);
 });
 
 test("the prompt carries queued activity before the first model call", () => {
@@ -2946,6 +2971,57 @@ test.each([
   writeFileSync(join(dir, "sessions/.github-published-head"), "head\n");
   expect(runGate(dir, { ...vars, GITHUB_RUN_ATTEMPT: "2" })).toContain("SKIP=true");
   expect(runGate(dir, { ...vars, GITHUB_RUN_ID: "13" })).not.toContain("SKIP=true");
+});
+
+test("hosted reruns of the same comment are distinct, but retries of one rerun are not", () => {
+  const payload = { action: "manual_run", comment: { id: 9 }, sender: human };
+  const run = (id: string) => activityId("issue_comment", payload, `manual:${id}`);
+  const seen = new Set([run("one")]);
+  expect(consumed(seen, run("one"))).toBe(true);
+  expect(consumed(seen, run("two"))).toBe(false);
+});
+
+function legacyEdit(id: string) {
+  const fields = id.split(":");
+  fields.splice(2, 2, "0", "a".repeat(40));
+  return fields.join(":");
+}
+
+test("replaying a legacy receipt keeps the order of same-second edits", () => {
+  const edit = (from: string, body: string) => ({
+    action: "edited", sender: human, changes: { body: { from } },
+    pull_request: { number: 7, body, updated_at: "2026-12-10T00:00:01Z" },
+  });
+  const stop = edit("go", "stop"), go = edit("stop", "go");
+  const { dir, run } = runHook("");
+  const saved = [stop, go].map((payload, i) => legacyEdit(activityId("pull_request", payload, `webhook:${i}`)));
+  writeFileSync(join(dir, "injected-deliveries.log"), saved.join("\n") + "\n");
+  writeFileSync(join(dir, "sse.jsonl"), frame("pull_request", stop, "webhook:0") + frame("pull_request", stop, "webhook:2"));
+  const result = run();
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("stop");
+  expect(readFileSync(join(dir, "injected-deliveries.log"), "utf8").trim().split("\n")).toEqual([...saved, activityId("pull_request", stop, "webhook:2")]);
+});
+
+test.each(["pull_request", "issues", "pull_request_review"])("queued %s edits only need a tie-breaker within the same second", event => {
+  const edit = (from: string, body: string, second: number) => {
+    const item = { number: 7, body, updated_at: `2026-12-10T00:00:0${second}Z` };
+    const target = event === "issues" ? { issue: item } : event === "pull_request" ? { pull_request: item }
+      : { pull_request: { number: 7, updated_at: item.updated_at }, review: { id: 12, body, submitted_at: "2026-12-09T00:00:00Z" } };
+    return { action: "edited", sender: human, changes: { body: { from } }, ...target };
+  };
+  const edits = [edit("old", "A", 1), edit("A", "B", 2), edit("B", "A", 3)];
+  const seen = new Set(edits.map((payload, i) => activityId(event, payload, `webhook:${i}`)));
+  for (const payload of edits) expect(consumed(seen, activityId(event, payload), payload)).toBe(true);
+  const [first] = seen;
+  const restored = new Set([legacyEdit(first)]);
+  expect(consumed(restored, activityId(event, edits[0]), edits[0])).toBe(true);
+  // Later edits need not carry the same fields. Their timestamps alone cannot acknowledge an unseen edit.
+  const unseen = edit("before", "old", 0);
+  expect(consumed(seen, activityId(event, unseen), unseen)).toBe(false);
+  restored.add(activityId(event, edit("A", "B", 1), "webhook:other"));
+  expect(consumed(restored, first)).toBe(true);
+  expect(consumed(restored, activityId(event, edits[0]), edits[0])).toBe(false);
 });
 
 test("review thread context derives resolution from the webhook action", () => {
