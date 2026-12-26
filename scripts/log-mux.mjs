@@ -73,7 +73,14 @@ try {
     }, 50);
     const tools = frames(record => {
       drain();
-      if (typeof record?.graphql === "string" && record.group?.startsWith("::group::")) record = require("./graphql-log.mjs").graphqlLog(record);
+      if (record?.group?.startsWith("::group::")) {
+        if (typeof record.yaml === "string") {
+          const yaml = require("./yaml-log.mjs").highlightYAML(record.yaml);
+          record.output = [yaml, record.output].filter(Boolean).join("\n");
+        }
+        if (typeof record.graphql === "string") record = require("./graphql-log.mjs").graphqlLog(record);
+        else if (typeof record.yaml === "string") record = [record.group, record.input, record.output, "::endgroup::\n"].filter(Boolean).join("\n");
+      }
       writeRecord(record);
     });
     for await (const chunk of Bun.stdin.stream()) tools.push(Buffer.from(chunk));

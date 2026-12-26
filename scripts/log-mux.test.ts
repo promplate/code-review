@@ -225,7 +225,7 @@ test("a truncated final activity is reported without emitting or consuming it", 
   expect(await mux(dir, true).finish() === render("injected", [last]).toString()).toBe(true);
 });
 
-test("only Actions GraphQL tool frames defer rendering to the mux", async () => {
+test("only Actions GraphQL calls defer query rendering to the mux", async () => {
   const call = (query: string) => ({ type: "item.completed", item: { type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query } } });
   const valid = call('fragment fields on User { login } query Read { me: viewer { ...fields } } # 字🙂');
   const broken = call('query Bad { viewer( }');

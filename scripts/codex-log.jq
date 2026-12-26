@@ -12,8 +12,11 @@ def escape_commands: split("\r") | join("") | split("##[") | join("#\u200b#[")
   | if test("::") then split("\n") | map(gsub("^(?<prefix>(?:\\s|\u001b\\[[0-9;]*m)*):(?=:)"; "\(.prefix):\u200b")) | join("\n") else . end;
 # Escape before colouring, too: ANSI escapes between punctuation marks can hide group markers until the viewer strips them.
 def highlight_log($language): escape_commands | highlight($language);
-# Colour JSON and YAML results and keep plain text grey.
-def body_render: (try fromjson catch null) as $j | if $j != null then $j | json elif looks_like_yaml then highlight_log("yaml") else dim end;
+# Dashboard 自行高亮。Actions 只把已识别且未超限的 YAML 交给 mux，解析时不混入错误消息。
+def body_render: (try fromjson catch null) as $j
+  | if $j != null then $j | json
+    elif looks_like_yaml then if env.REVIEW_HOSTED == "true" or utf8bytelength > 32768 then . else {yaml: escape_commands} end
+    else dim end;
 # Keep each operation recognizable when the viewer strips ANSI colours.
 def edit_mark: ({add: "\u001b[32m+\u001b[0m", update: "\u001b[33m~\u001b[0m", delete: "\u001b[31m-\u001b[0m"}[. // ""] // . // "?");
 def edit_path: "\(.kind | edit_mark) \(.path)" + (if .patch.move_path then " → \(.patch.move_path)" else "" end);
@@ -48,8 +51,9 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
     | ([$call.result.content[]? | select(.type == "text") | .text] | join("\n")) as $text
     | (if $text != "" then $text elif $call.result.structured_content != null then ($call.result.structured_content | tojson) else "" end | gsub("\r"; "") | trim_lines) as $body
     | (env.REVIEW_HOSTED != "true" and ($call.tool // "" | test("graphql")) and ($call.arguments | type == "object")) as $graphql
-    | ([(($body | if $graphql then rtrimstr("\n") else . end) | select(length > 0) | body_render),
-        ($call.error | select(.) | .message | gsub("\r"; "") | trim_lines | paint("31"; .))] | join("\n")) as $out
+    | ($body | if $graphql then rtrimstr("\n") else . end | if length > 0 then body_render else "" end) as $result
+    | ($result.yaml? // null) as $yaml
+    | ([($result | strings | select(length > 0)), ($call.error | select(.) | .message | gsub("\r"; "") | trim_lines | paint("31"; .))] | join("\n")) as $out
     | "\($call.server).\($call.tool)" as $tool
     | $call.arguments
     | if $graphql then
@@ -59,12 +63,14 @@ if type == "string" then fromjson? // {type: "error", message: .} else . end
          input: ([(del((.query, .jq) | strings | select(length > 0)) | select(length > 0) | pretty(0)),
                   (.jq | strings | gsub("\\A\\s+|(?<!\\s)\\s+\\z"; "") | select(length > 0)
                    | paint("90"; "|") + " " + paint("1;36"; "jq") + " " + highlight_log("jq"))] | join("\n") | escape_commands | trim_lines),
-         output: ($out | escape_commands | trim_lines)}
+         yaml: $yaml, output: ($out | escape_commands | trim_lines)}
       else
         (if . == null then "" else tojson | gsub("##\\["; "#​#[") end) as $args
         | (($args | length) > 160) as $long
         | ($tool + (if $args == "" then "" else " " + ($args[:160] | jsontext) + (if $long then paint("90"; "…") else "" end) end)) as $title
-        | fold($title; [(if $long then json else empty end), $out] | map(select(length > 0)) | join("\n"))
+        | (if $long then json else "" end) as $input
+        | if $yaml then {group: ($title | group), input: ($input | escape_commands), yaml: $yaml, output: ($out | escape_commands | trim_lines)}
+          else fold($title; [$input, $out] | map(select(length > 0)) | join("\n")) end
       end
   # The transcript supplies patch contents for successful edits when they can be paired with the exec stream.
   elif .type == "item.completed" and .item.type == "file_change" then
