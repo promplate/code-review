@@ -487,7 +487,7 @@ test("a hosted review publishes the scheduled live tip even if the PR API still 
   expect(JSON.parse(readFileSync(join(setup.temp, "reviews"), "utf8")).commit_id).toBe(setup.head);
 });
 
-test("hosted review supplies concise current context after subscribing and refreshes threads and head before publishing", () => {
+test("hosted approval refreshes reviews and head after prefetching context without fetching files or threads again", () => {
   const setup = fixture("prefetched-context");
   // The checkout's developer-local Git settings must not alter the reviewer's diff.
   writeFileSync(join(setup.checkout, ".env"), "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=diff.orderFile\nGIT_CONFIG_VALUE_0=developer-orderfile\n");
@@ -507,11 +507,12 @@ test("hosted review supplies concise current context after subscribing and refre
   });
   const calls: string[][] = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
   expect(calls.filter(args => args.some(arg => arg.includes("statusCheckRollup")))).toHaveLength(1);
-  const threads = calls.findIndex(args => args.some(arg => arg.includes("resolvedBy")));
+  expect(calls.some(args => args.some(arg => arg.includes("resolvedBy") || arg.includes("/pulls/7/files?")))).toBe(false);
+  const reviews = calls.findIndex(args => args.some(arg => arg.includes("/pulls/7/reviews?")));
   const head = calls.findLastIndex(args => args.some(arg => arg.includes('.state') && arg.includes('.head.sha')));
   const published = calls.findIndex(args => args.includes("repos/owner/repo/pulls/7/reviews") && args.includes("--input"));
-  expect(threads).toBeGreaterThan(0);
-  expect(head).toBeGreaterThan(threads);
+  expect(reviews).toBeGreaterThan(0);
+  expect(head).toBeGreaterThan(reviews);
   expect(published).toBeGreaterThan(head);
 });
 

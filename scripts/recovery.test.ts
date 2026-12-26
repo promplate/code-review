@@ -859,8 +859,7 @@ test("both publishers accept one large verdict and reject a second verdict in th
 case "$*" in
   *'/pulls/7 --jq .state'*) echo open head ;;
   *'/check-runs/10 -X PATCH --input -'*) cat > "$RUNNER_TEMP/check.json" ;;
-  *'/reviews?'*|*'/files?'*) echo '[]' ;;
-  *'api graphql'*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
+  *'/reviews?'*) echo '[]' ;;
   *'/reviews --input '*) cp "$4" "$RUNNER_TEMP/submitted.json" ;;
   *) exit 2 ;;
 esac`);
@@ -880,6 +879,11 @@ esac`);
   expect(existsSync(join(setup.dir, "check.json"))).toBe(false);
   expect(run("Publish PR review", setup).exitCode).not.toBe(0);
   expect(existsSync(join(setup.dir, "submitted.json"))).toBe(false);
+
+  // A summary-only change request has no findings to place or deduplicate.
+  writeFileSync(join(setup.dir, "review.json"), JSON.stringify(blocking));
+  expect(run("Publish PR review", setup).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.dir, "submitted.json"), "utf8"))).toMatchObject({ event: "REQUEST_CHANGES", comments: [] });
 });
 
 test("success reviews keep useful text and omit empty comments", () => {
