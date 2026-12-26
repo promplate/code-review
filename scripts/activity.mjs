@@ -54,21 +54,31 @@ function replaced(body) {
   } catch { return false; } // An inconclusive read must leave the workflow runnable.
 }
 
+// A replay must not move an old edit past later edits when the receipt format changes.
+export function recorded(receipts, id) {
+  if (receipts.has(id)) return true;
+  if (!id.startsWith("edit:")) return false;
+  const [, scope, , editor, revision, occurrence] = id.split(":");
+  if (editor || !occurrence) return false;
+  for (const receipt of receipts) {
+    if (receipt.startsWith(`edit:${scope}:`) && receipt.endsWith(`:${revision}:${occurrence}`)) return true;
+  }
+  return false;
+}
+
 export function consumed(receipts, id, body) {
   if (!id.startsWith("edit:")) return receipts.has(id);
   const [, scope, time, editor, revision, occurrence] = id.split(":");
+  if (occurrence && recorded(receipts, id)) return true;
   let last, matched = false;
   for (const receipt of receipts) {
     if (!receipt.startsWith(`edit:${scope}:`)) continue;
-    const [, , when, author, previous, delivery] = receipt.split(":");
+    const [, , when, author, previous] = receipt.split(":");
     // Only the same editor can supersede a queued edit, but anyone can change the text in between.
     if (editor && author === editor && Number(time) && Number(when) > Number(time)) return true;
     // Older snapshots put all non-comment edits in one bucket. Their revision still includes the timestamp.
     if (when !== time && when !== "0") continue;
-    if (previous === revision) {
-      if (occurrence && occurrence === delivery) return true;
-      matched = true;
-    }
+    if (previous === revision) matched = true;
     last = previous;
   }
   // A new delivery of A → B after B → A matters even if the first A → B is already in the session.

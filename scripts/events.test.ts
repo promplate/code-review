@@ -2956,6 +2956,28 @@ test("hosted reruns of the same comment are distinct, but retries of one rerun a
   expect(consumed(seen, run("two"))).toBe(false);
 });
 
+function legacyEdit(id: string) {
+  const fields = id.split(":");
+  fields.splice(2, 2, "0", "a".repeat(40));
+  return fields.join(":");
+}
+
+test("replaying a legacy receipt keeps the order of same-second edits", () => {
+  const edit = (from: string, body: string) => ({
+    action: "edited", sender: human, changes: { body: { from } },
+    pull_request: { number: 7, body, updated_at: "2026-12-10T00:00:01Z" },
+  });
+  const stop = edit("go", "stop"), go = edit("stop", "go");
+  const { dir, run } = runHook("");
+  const saved = [stop, go].map((payload, i) => legacyEdit(activityId("pull_request", payload, `webhook:${i}`)));
+  writeFileSync(join(dir, "injected-deliveries.log"), saved.join("\n") + "\n");
+  writeFileSync(join(dir, "sse.jsonl"), frame("pull_request", stop, "webhook:0") + frame("pull_request", stop, "webhook:2"));
+  const result = run();
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("stop");
+  expect(readFileSync(join(dir, "injected-deliveries.log"), "utf8").trim().split("\n")).toEqual([...saved, activityId("pull_request", stop, "webhook:2")]);
+});
+
 test.each(["pull_request", "issues", "pull_request_review"])("queued %s edits only need a tie-breaker within the same second", event => {
   const edit = (from: string, body: string, second: number) => {
     const item = { number: 7, body, updated_at: `2026-12-10T00:00:0${second}Z` };
@@ -2967,9 +2989,7 @@ test.each(["pull_request", "issues", "pull_request_review"])("queued %s edits on
   const seen = new Set(edits.map((payload, i) => activityId(event, payload, `webhook:${i}`)));
   for (const payload of edits) expect(consumed(seen, activityId(event, payload), payload)).toBe(true);
   const [first] = seen;
-  const legacy = first.split(":");
-  legacy.splice(2, 2, "0", "a".repeat(40));
-  const restored = new Set([legacy.join(":")]);
+  const restored = new Set([legacyEdit(first)]);
   expect(consumed(restored, activityId(event, edits[0]), edits[0])).toBe(true);
   // Later edits need not carry the same fields. Their timestamps alone cannot acknowledge an unseen edit.
   const unseen = edit("before", "old", 0);

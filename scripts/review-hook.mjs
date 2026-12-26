@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { activityId, consumed } from "./activity.mjs";
+import { activityId, consumed, recorded } from "./activity.mjs";
 
 const [event, size] = process.argv.slice(2);
 const dir = process.env.RUNNER_TEMP;
@@ -43,7 +43,7 @@ try {
   for (const { context, workflow, body, delivery, receivedAt } of candidates) {
     if (delivery === process.env.ACTIVITY_ID) continue;
     const id = activityId(context.event, JSON.parse(body), delivery, receivedAt);
-    if (seen.has(id)) continue;
+    if (recorded(seen, id)) continue;
     // Remember even a second delivery of the current revision, so rescanning it after the next change cannot undo that change.
     if (!consumed(seen, id)) events.push({ context, workflow });
     seen.add(id);
