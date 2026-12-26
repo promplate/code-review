@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -6,7 +7,7 @@ import { join, resolve } from "node:path";
 const root = resolve(import.meta.dir, "..");
 const denied = "GraphQL: refusing to allow a GitHub App to create or update workflow .github/workflows/llm-gateway-rs-deploy.yml without workflows permission (mergePullRequest)";
 
-function run(error: string, { published = true, head = "reviewed", gate = "", gateScript = "exit 0", gateFetchFails = false, moveAfter = "", closedAfter = false } = {}) {
+function run(error: string, { published = true, head = "reviewed", gate = "", gateScript = "exit 0", gateFetchFails = false, gateFile = {}, gateErrors = false, moveAfter = "", closedAfter = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "review-merge-"));
   try {
     const summary = join(dir, "summary");
@@ -18,12 +19,13 @@ printf '%s\\n' "$*" >> "$RUNNER_TEMP/calls"
 if [ "$1" = api ]; then
   case "$*" in
     *"/pulls/"*) if [ "$CLOSED_AFTER" = true ] && [ -e "$RUNNER_TEMP/attempted" ]; then printf 'closed %s\\n' "$PR_HEAD"; else printf 'open %s\\n' "$PR_HEAD"; fi;;
+    *"file(path:"*)
+      touch "$RUNNER_TEMP/base-read"
+      printf '%s' "$GATE_DATA"
+      [ "$GATE_FETCH_FAILS" = false ] || exit 1;;
     *"defaultBranchRef"*)
       if [ -f "$RUNNER_TEMP/$MOVE_AFTER" ]; then printf '%040d\\n' 2; else printf '%040d\\n' 1; fi
       touch "$RUNNER_TEMP/base-read";;
-    *"/contents/"*)
-      [ "$GATE_FETCH_FAILS" = false ] || exit 1
-      printf '%s' "$GATE_SCRIPT";;
     *) exit 1;;
   esac
   exit 0
@@ -36,11 +38,15 @@ fi
 `, { mode: 0o755 });
     writeFileSync(join(dir, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     writeFileSync(join(dir, "calls"), "");
+    const oid = createHash("sha1").update("blob " + Buffer.byteLength(gateScript) + "\0" + gateScript).digest("hex");
+    const file = { path: gate, mode: 0o100644, oid, object: { text: gateScript, isTruncated: false }, ...gateFile };
+    const target = { oid: "1".padStart(40, "0"), file };
     const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_ACTION_PATH: root,
       // Cleanup must leave this caller-owned file intact even when no gate script was created.
       script: summary,
       GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "2245", GITHUB_STEP_SUMMARY: summary, PR_HEAD: head, MERGE_ERROR: error,
-      MERGE_GATE_FILE: gate, GATE_SCRIPT: gateScript, GATE_FETCH_FAILS: String(gateFetchFails), MOVE_AFTER: moveAfter, CLOSED_AFTER: String(closedAfter) };
+      GATE_DATA: JSON.stringify({ data: { repository: { defaultBranchRef: { target } } }, errors: gateErrors ? [{}] : undefined }),
+      MERGE_GATE_FILE: gate, GATE_FETCH_FAILS: String(gateFetchFails), MOVE_AFTER: moveAfter, CLOSED_AFTER: String(closedAfter) };
     const result = Bun.spawnSync(["bash", join(root, "scripts/merge-review.sh")], { env, timeout: 3000 });
     return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString(),
       summary: readFileSync(summary, "utf8"), calls: readFileSync(join(dir, "calls"), "utf8") };
@@ -91,7 +97,13 @@ test("runs the opted-in gate from the default branch's exact SHA", () => {
   const result = run("", { gate: ".github/scripts/ui-gate.sh", gateScript: 'test "$1" = 2245 && test "$2" = reviewed && test "$3" = 0000000000000000000000000000000000000001' });
   expect(result.code).toBe(0);
   expect(result.calls.match(/^api graphql /gm)).toHaveLength(2);
-  expect(result.calls).toContain("contents/.github/scripts/ui-gate.sh -f ref=0000000000000000000000000000000000000001");
+  expect(result.calls.match(/path=\.github\/scripts\/ui-gate\.sh/g)).toHaveLength(1);
+  expect(result.calls).not.toContain("/contents/");
+  expect(result.calls).toContain("pr merge 2245");
+});
+
+test("preserves the exact bytes of an executable policy", () => {
+  const result = run("", { gate: ".github/scripts/ui-gate.sh", gateScript: "# policy ✓\nexit 0\n\n", gateFile: { mode: 0o100755 } });
   expect(result.calls).toContain("pr merge 2245");
 });
 
@@ -114,6 +126,11 @@ test("defers merge for an unavailable, failing, invalid or stale policy", () => 
     { gateScript: "exit 1" },
     { gateScript: "" },
     { gateFetchFails: true },
+    { gateErrors: true },
+    { gateFile: { path: ".github/scripts/other.sh" } },
+    { gateFile: { mode: 0o120000 } },
+    { gateFile: { oid: "a".repeat(40) } },
+    { gateFile: { object: { text: "exit 0", isTruncated: true } } },
     { moveAfter: "base-read" },
     { gate: "../untrusted.sh" },
     { gate: ".github/scripts/../../untrusted.sh" },

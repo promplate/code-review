@@ -35,11 +35,9 @@ merge_command=(gh pr merge)
 if [ -n "$gate_file" ]; then
   gate_ready() {
     [[ "$gate_file" =~ ^\.github/scripts/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.sh$ ]] || return 1
-    base=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh") || return 1
-    [[ "$base" =~ ^[0-9a-f]{40}$ ]] || return 1
     script=$(mktemp) || return 1
-    gh api -X GET "repos/$GITHUB_REPOSITORY/contents/$gate_file" -f ref="$base" -H "Accept: application/vnd.github.raw+json" </dev/null > "$script" &&
-      [ -s "$script" ]
+    base=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh" "$gate_file" "$script") || return 1
+    [[ "$base" =~ ^[0-9a-f]{40}$ ]] && [ -s "$script" ]
   }
   if ! gate_ready; then
     [ -z "$script" ] || rm -f "$script"
