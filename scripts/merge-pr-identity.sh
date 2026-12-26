@@ -2,7 +2,11 @@
 # Bind both independent merge gates to one exact PR identity. Use the existing
 # App authorization, not the workflow inventory token.
 set -eo pipefail
-pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" </dev/null) || exit 1
+if [ "${2:-}" = --stdin ]; then
+  pr=$(cat)
+else
+  pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" </dev/null)
+fi
 jq -sce --arg head "$1" --arg repo "$GITHUB_REPOSITORY" --arg number "$PR_NUMBER" '
   (if length == 1 then .[0] else empty end)
   | select(.state == "open" and .draft == false and (.number | tostring) == $number
