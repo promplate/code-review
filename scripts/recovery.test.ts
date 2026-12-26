@@ -760,7 +760,7 @@ test("live activity and queued workflows agree across delivery IDs and an artifa
   const edit = { action: "edited", pull_request, changes: { body: { from: "previous" } } };
   const events = [
     ["pull_request", { ...edit, pull_request: { ...pull_request, body: "x".repeat(2000) + "A" } }],
-    ["pull_request", { action: "ready_for_review", pull_request }],
+    ["pull_request_review", { action: "submitted", pull_request, review: { id: 5, submitted_at: updated_at, body: "original review" } }],
     ["pull_request_review", { ...edit, review: { id: 5, submitted_at: updated_at, body: "review" } }],
     ["pull_request_review_comment", { ...edit, comment: { id: 5, updated_at, body: "inline" } }],
     ["issue_comment", { ...comment, action: "deleted" }],

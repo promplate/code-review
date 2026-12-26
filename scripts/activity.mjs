@@ -27,11 +27,8 @@ export function activityId(name, body, delivery, receivedAt) {
     return `edit:${scope}:${Date.parse(comment?.updated_at) || 0}:${revision}` + (occurrence ? ":" + hash(occurrence) : "");
   }
 
-  // Metadata transitions can repeat on one head. Only match a versioned change to the same target.
-  if (subject && action !== "opened" && action !== "synchronize") {
-    if (!subject.updated_at) return delivery;
-    return hash(JSON.stringify([event, action, id, sha, subject.updated_at, body.sender?.login, body.label?.name, body.assignee?.login, body.requested_reviewer?.login, body.requested_team?.slug, body.milestone?.number]));
-  }
+  // PR and issue transitions can repeat with the same target and timestamp, just like thread resolutions.
+  if (subject && action !== "opened" && action !== "synchronize") return delivery;
   // Preserve the five-field receipts already stored for immutable activity.
   const version = comment?.updated_at ?? review?.submitted_at ?? body.check_suite?.updated_at ?? (run?.run_attempt > 1 ? run.run_attempt : "");
   return hash([event, action, id, sha, version].join(":"));

@@ -1274,7 +1274,7 @@ test("live PR label and assignee changes name what changed", () => {
 
 test("live PR review requests and milestones identify each target once per delivery", () => {
   const pull_request = { number: 7, head: { sha: "head" } };
-  const change = (action: string, target: object, guid: string) => frame("pull_request", { action, number: 7, pull_request, ...target }, `webhook:${guid}`);
+  const change = (action: string, target: object, guid: string) => frame("pull_request", { action, number: 7, pull_request: { ...pull_request, updated_at: "2026-12-10T00:00:00Z" }, ...target }, `webhook:${guid}`);
   const first = change("review_requested", { requested_reviewer: { login: "alice", id: 1 } }, "one");
   const second = change("review_requested", { requested_reviewer: { login: "bob", id: 2 } }, "two");
   const team = change("review_request_removed", { requested_team: { slug: "core", description: "private" } }, "three");
@@ -1282,7 +1282,7 @@ test("live PR review requests and milestones identify each target once per deliv
   const removed = change("demilestoned", { milestone: { number: 3, description: "private" } }, "five");
   const invalid = change("milestoned", { milestone: { number: "private" } }, "six");
   const malformed = change("review_requested", { requested_reviewer: 1, requested_team: [] }, "seven") + change("milestoned", { milestone: false }, "eight");
-  const { contexts } = runLoggedHook(first + second + first + team + malformed + added + removed + invalid);
+  const { contexts } = runLoggedHook(first + second + first + team + malformed + added + removed + invalid + first.replaceAll("webhook:one", "webhook:nine"));
   const base = { event: "pull_request", sender: human, pull_request };
   expect(contexts).toEqual([
     { ...base, action: "review_requested", requested_reviewer: { login: "alice" } },
@@ -1293,6 +1293,7 @@ test("live PR review requests and milestones identify each target once per deliv
     { ...base, action: "milestoned", milestone: { number: 3 } },
     { ...base, action: "demilestoned", milestone: { number: 3 } },
     { ...base, action: "milestoned" },
+    { ...base, action: "review_requested", requested_reviewer: { login: "alice" } },
   ]);
 });
 
@@ -2829,12 +2830,16 @@ test("the action distinguishes workflow attempts on the same SHA", () => {
   }
 });
 
-test("a repeated thread transition is not skipped as an older trigger", () => {
+test.each([
+  ["pull_request_review_thread", { action: "resolved", thread: { node_id: "thread", comments: [] } }],
+  ["pull_request_target", { action: "review_requested", requested_team: { slug: "core" } }],
+  ["issues", { action: "labeled", issue: { number: 7, updated_at: "2026-12-10T00:00:00Z" }, label: { name: "triage" } }],
+] as const)("a repeated %s transition is not skipped as an older trigger", (event, change) => {
   const { dir, env } = fixture();
   mkdirSync(join(dir, "sessions"), { recursive: true });
-  writeFileSync(join(dir, "event.json"), JSON.stringify({ action: "resolved", sender: human, pull_request: { number: 7 }, thread: { node_id: "thread", comments: [] } }));
+  writeFileSync(join(dir, "event.json"), JSON.stringify({ ...change, sender: human, pull_request: event === "issues" ? undefined : { number: 7, updated_at: "2026-12-10T00:00:00Z" } }));
   executable(dir, "gh", "#!/usr/bin/env bash\nprintf 'write\\n'\n");
-  const vars = { ...env, GITHUB_EVENT_NAME: "pull_request_review_thread", GITHUB_EVENT_PATH: join(dir, "event.json") };
+  const vars = { ...env, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: join(dir, "event.json") };
   const first = /ACTIVITY_ID=(.*)/.exec(runGate(dir, vars))![1];
   writeFileSync(join(dir, "sessions/.github-deliveries.json"), JSON.stringify([first]));
   writeFileSync(join(dir, "sessions/.github-published-head"), "head\n");
