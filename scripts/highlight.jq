@@ -3,7 +3,7 @@
 def paint($tone; $text):
   if $tone == null or $tone == "" then $text else "\u001b[\($tone)m\($text)\u001b[0m" end;
 
-# Colour the named capture, leaving prefixes such as YAML indentation outside it.
+# Colour only the named capture, leaving any prefix uncoloured.
 def scan($pattern; $tones):
   . as $text
   | (reduce (match($pattern; "g") | .captures[] | select(.name != null and .string != null)) as $token

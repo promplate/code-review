@@ -12,10 +12,10 @@ def escape_commands: split("\r") | join("") | split("##[") | join("#\u200b#[")
   | if test("::") then split("\n") | map(gsub("^(?<prefix>(?:\\s|\u001b\\[[0-9;]*m)*):(?=:)"; "\(.prefix):\u200b")) | join("\n") else . end;
 # Escape before colouring, too: ANSI escapes between punctuation marks can hide group markers until the viewer strips them.
 def highlight_log($language): escape_commands | highlight($language);
-# Dashboard 自行高亮。Actions 只把已识别且未超限的 YAML 交给 mux，解析时不混入错误消息。
+# The dashboard colours YAML itself. In Actions, send the mux just the escaped YAML, without any error message.
 def body_render: (try fromjson catch null) as $j
   | if $j != null then $j | json
-    elif looks_like_yaml then if env.REVIEW_HOSTED == "true" or utf8bytelength > 32768 then . else {yaml: escape_commands} end
+    elif looks_like_yaml then escape_commands | if env.REVIEW_HOSTED == "true" or utf8bytelength > 32768 then . else {yaml: .} end
     else dim end;
 # Keep each operation recognizable when the viewer strips ANSI colours.
 def edit_mark: ({add: "\u001b[32m+\u001b[0m", update: "\u001b[33m~\u001b[0m", delete: "\u001b[31m-\u001b[0m"}[. // ""] // . // "?");

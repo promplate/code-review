@@ -11,11 +11,13 @@ function scalar(value) {
   if (/^(?:0x[\da-fA-F]+|0o[0-7]+|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)$/.test(value)) return "33";
 }
 
-// 只在原文的区间上加色，不反序列化、不展开别名，也不重新拼写键值。
+// Colour spans in the original text without resolving aliases or rewriting keys and values.
 export function highlightYAML(source) {
   let output = "", cursor = 0;
   function paint(start, text, tone) {
     if (!tone || !text) return;
+    // On malformed input the parser may return tokens out of order without an error node.
+    if (start < cursor) throw new Error("Overlapping YAML spans");
     const end = start + text.length;
     output += source.slice(cursor, start) + source.slice(start, end).replace(/[^\n]+/g, `\x1b[${tone}m$&\x1b[0m`);
     cursor = end;

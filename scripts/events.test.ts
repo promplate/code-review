@@ -1568,6 +1568,19 @@ copy: *opts`;
   expect(Bun.stripANSI(mcpLog(item, true))).toBe(Bun.stripANSI(output));
 });
 
+test("out-of-order YAML tokens cannot duplicate tool output", () => {
+  const text = "name: x\nitems: [- !int]";
+  const output = mcpLog({ type: "mcp_tool_call", server: "files", tool: "read", result: { content: [{ type: "text", text }] } });
+  expect(Bun.stripANSI(output)).toBe(`::group::files.read\n${text}\n::endgroup::\n`);
+});
+
+test("the YAML byte limit includes workflow command escapes", () => {
+  const log = (text: string) => mcpLog({ type: "mcp_tool_call", server: "files", tool: "read", result: { content: [{ type: "text", text }] } });
+  const limit = "name: x\nbody: |\n  ::endgroup:: ".padEnd(32768 - Buffer.byteLength("\u200b"), "x");
+  expect(log(limit)).toContain("\x1b[36mname\x1b[0m");
+  expect(log(limit + "x")).toContain(`\n${limit.replace("::endgroup::", ":\u200b:endgroup::")}x\n`);
+});
+
 test("GraphQL names follow their role rather than capitalization or spelling", () => {
   const query = `query read($ids:[nodeId!]!){Hits:search(query:"字🙂 # { }",type:ISSUE,first:2) @include(if:true){... on Issue{__typename field2 ...info}}} fragment info on Issue{title}`;
   const rendered = mcpLog({ type: "mcp_tool_call", server: "gh", tool: "github_graphql", arguments: { query } });

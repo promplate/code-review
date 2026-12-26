@@ -1,4 +1,4 @@
-// jq emits one JSON record per line. Only GraphQL calls in Actions need formatting here.
+// jq emits one JSON record per line. In Actions, the mux formats GraphQL queries and YAML results.
 import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 

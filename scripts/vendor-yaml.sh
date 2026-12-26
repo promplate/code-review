@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 只打包不读取进程环境、不向 stdout 打印调试信息的浏览器版 CST 解析器。
+# The browser parser skips environment checks and debug output on stdout.
 version=2.9.1
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
