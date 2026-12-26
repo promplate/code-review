@@ -49,6 +49,19 @@ if(args[0]==="api"){
  else if(path==="check-runs"&&args.includes("--input")){writeFileSync(dir+"/autofix-check",await Bun.stdin.text());value={id:160056680149}}
  else if(args[1]==="graphql"){
   const oid=(env.TEST_CASE==="tip-after-policy"&&policyChecked?"e":"d").repeat(40);
+  if(args.some((arg)=>arg.includes("pullRequest(number:"))){
+   if(env.GH_TOKEN==="read-only-test"||!args.includes("number=3184")||!args.includes("name=platform")||!args.includes("owner=promplate")||!args.some((arg)=>arg.includes("defaultBranchRef")))process.exit(90);
+   if(env.TEST_CASE==="final-identity-unavailable")process.exit(1);
+   const repo={id:repository.id,full_name:repository.full_name};
+   const pullRequest={fullDatabaseId:String(pull.id),number:pull.number,state:"OPEN",isDraft:false,headRefOid:h,headRefName:pull.head.ref,headRepository:repo,baseRefOid:base,baseRefName:pull.base.ref,baseRepository:repo};
+   if(env.TEST_CASE==="final-identity-changed")pullRequest.fullDatabaseId="101";
+   if(env.TEST_CASE==="final-retarget")pullRequest.baseRefName="release";
+   if(env.TEST_CASE==="final-draft")pullRequest.isDraft=true;
+   if(env.TEST_CASE==="final-missing")delete pullRequest.headRepository;
+   const target={__typename:"Commit",oid:attempted&&env.TEST_CASE==="retry-tip"?"e".repeat(40):oid};
+   const data={repository:{databaseId:repository.id,nameWithOwner:repository.full_name,defaultBranchRef:{prefix:"refs/heads/",name:"main",target},pullRequest}};
+   console.log(JSON.stringify({data,errors:env.TEST_CASE==="final-partial"?[{}]:undefined}));process.exit(0)
+  }
   if(!args.includes("path="+env.MERGE_GATE_FILE)){console.log(oid);process.exit(0)}
   let text;
   if(["policy-aba","policy-final-aba","policy-env-normal"].includes(env.TEST_CASE))text='for x in initial final; do actual=$(gh api repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER | jq -c "[.id,.number,.state,.draft,.head.sha,.head.ref,.head.repo.id,.head.repo.full_name,.base.sha,.base.ref,.base.repo.id,.base.repo.full_name]") || exit 1; if [ -n "$MERGE_GATE_EXPECTED_PR" ] && [ "$actual" != "$MERGE_GATE_EXPECTED_PR" ]; then exit 1; fi; done';
@@ -104,7 +117,7 @@ if(args[0]==="api"){
  console.log(JSON.stringify(value));process.exit(0);
 }
 if(args[0]==="pr"&&args[1]==="merge"){
- if(["retry","retarget-after-retry"].includes(env.TEST_CASE)&&!attempted){writeFileSync(dir+"/attempted","");console.error("Bad Gateway (HTTP 502)");process.exit(1)}
+ if(["retry","retry-tip","retarget-after-retry"].includes(env.TEST_CASE)&&!attempted){writeFileSync(dir+"/attempted","");console.error("Bad Gateway (HTTP 502)");process.exit(1)}
  process.exit(0)
 }
 process.exit(99);
@@ -150,6 +163,7 @@ function run(scenario: string, strict = true, policy = true) {
     const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
     return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
       pulls: calls.filter((args) => args[1] === "repos/promplate/platform/pulls/3184"),
+      queries: calls.filter((args) => args[1] === "graphql"),
       merges: calls.filter((args) => args[0] === "pr" && args[1] === "merge"),
       checkReads: calls.filter((args) => args[1] === "repos/promplate/platform/check-runs/160056680148"),
       inventories: calls.filter((args) => args[1]?.includes("/check-runs?")) };
@@ -167,14 +181,16 @@ test("actual trusted merge command does not execute while exact #3184 check is i
     expect(green.merges).toHaveLength(1);
     expect(green.merges[0]).toContain("--match-head-commit");
     // Freeze once, check before and after the gates, and keep merge-ci's own two independent reads.
-    expect(green.pulls).toHaveLength(5);
+    expect(green.pulls).toHaveLength(policy ? 4 : 5);
+    expect(green.queries).toHaveLength(policy ? 2 : 0);
+    if (policy) expect(green.queries[1].join(" ")).toContain("pullRequest(number:");
     expect(green.pulls.some((args) => args.includes("--jq"))).toBe(false);
   }
 });
 test("the initial identity retries transport failures and rejects closed or moved PRs before CI", () => {
   const retry = run("initial-retry");
   expect(retry.merges).toHaveLength(1);
-  expect(retry.pulls).toHaveLength(6);
+  expect(retry.pulls).toHaveLength(5);
   const exhausted = run("initial-exhausted");
   expect(exhausted.pulls).toHaveLength(8);
   expect(exhausted.code).toBe(1);
@@ -231,7 +247,7 @@ test("strict hosted merges bind the author to the initial PR read", () => {
     expect(held.merges).toHaveLength(0);
   }
   const other = run("hosted-other");
-  expect(other.pulls).toHaveLength(5);
+  expect(other.pulls).toHaveLength(4);
   expect(other.merges).toHaveLength(1);
 });
 test("private repository PR metadata uses existing App authorization, not the inventory-only token", () => {
@@ -296,8 +312,8 @@ test("same-head retarget between trusted policy and generic inventory cannot rea
   // Consumers without the opt-in still use their original repository policy.
   expect(run("retarget-after-policy", false, true).merges).toHaveLength(1);
 });
-test("final PR identity read uncertainty prevents merge even after both gates pass", () => {
-  const result = run("final-identity-unavailable", true, true);
+test.each(["final-identity-unavailable", "final-identity-changed", "final-retarget", "final-draft", "final-missing", "final-partial"])("the final policy and PR check fails closed after green CI: %s", (scenario) => {
+  const result = run(scenario, true, true);
   expect(result.code).toBe(0);
   expect(result.inventories).toHaveLength(1);
   expect(result.merges).toHaveLength(0);
@@ -331,6 +347,12 @@ test("trusted repository policy receives the same frozen identity and rejects in
   expect(run("policy-env-off", false, true).merges).toHaveLength(1);
 });
 
+test("a retry reads the policy tip and PR again after CI", () => {
+  const retry = run("retry-tip");
+  expect(retry.inventories).toHaveLength(2);
+  expect(retry.queries).toHaveLength(3);
+  expect(retry.merges).toHaveLength(1);
+});
 test("generic-only opt-in cannot retarget between a rejected merge and retry", () => {
   const result = run("retarget-after-retry", true, false);
   expect(result.code).toBe(0);
