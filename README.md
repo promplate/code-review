@@ -192,7 +192,7 @@ on:
 
 A plain issue is not a review: the agent works on the default branch, keeps one session per issue, and decides for itself whether to check the claim, answer in the thread, open a PR, or leave it alone; labelling and classifying the issue is its work too, so the trigger delivers every issue event rather than filtering out the ones a run might act on. Such a run posts no check run and no verdict. Only issues from users with write access start a session: anyone else's activity still runs the authorization step, which skips the review job. On a closed issue, the reusable workflow skips `issues` events. A writer's `issue_comment` can still start the agent.
 
-An active issue agent receives writer comments on its own issue. A queued run skips activity acknowledged by the session even when the default branch has advanced. On both issues and PRs, a newer edit covers older edits by the same sender to the same comment. Within a single second, different edits remain distinct even if the broker reuses a delivery ID.
+An active issue agent receives writer comments on its own issue. A queued run skips activity acknowledged by the session even when the default branch has advanced. On both issues and PRs, a newer edit covers older edits by the same sender to the same comment. If a queued edit matches an earlier revision followed by a different one in the same second, the action checks the current text on GitHub. It runs the agent if the text matches again or the read fails.
 
 ## Custom tasks
 

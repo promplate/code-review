@@ -23,8 +23,8 @@ export function activityId(name, body, delivery, receivedAt) {
     const revision = hash(JSON.stringify([event, action, id, sha, updated, body.sender?.login, object.title, object.body, object.base?.ref, title?.from, text?.from, base?.ref?.from]));
     // Legacy brokers reuse a five-field hash for same-second edits. Replay preserves the original arrival time.
     const occurrence = receivedAt && /^[0-9a-f]{40}$/.test(delivery) ? `${delivery}:${receivedAt}` : delivery;
-    const scope = hash(JSON.stringify([event, id, body.sender?.login]));
-    return `edit:${scope}:${Date.parse(comment?.updated_at) || 0}:${revision}` + (occurrence ? ":" + hash(occurrence) : "");
+    const scope = hash(JSON.stringify([event, id])), editor = hash(body.sender?.login ?? "");
+    return `edit:${scope}:${Date.parse(comment?.updated_at) || 0}:${editor}:${revision}` + (occurrence ? ":" + hash(occurrence) : "");
   }
 
   // PR and issue transitions can repeat with the same target and timestamp, just like thread resolutions.
@@ -44,19 +44,21 @@ function replaced(body) {
     const result = Bun.spawnSync(["gh", "api", "graphql", "-f", `id=${target.node_id}`, "-f", `query=${query}`], { stdin: "ignore", timeout: 5000 });
     if (result.exitCode !== 0) return false;
     const node = JSON.parse(result.stdout).data?.node;
-    return typeof node?.body === "string" && (node.body !== (target.body ?? "") || node.title !== target.title || node.baseRefName !== target.base?.ref);
+    if (typeof node?.body !== "string") return false;
+    return node.body !== (target.body ?? "") || (typeof node.title === "string" && node.title !== target.title) || (typeof node.baseRefName === "string" && node.baseRefName !== target.base?.ref);
   } catch { return false; } // An inconclusive read must leave the workflow runnable.
 }
 
 export function consumed(receipts, id, body) {
   if (!id.startsWith("edit:")) return receipts.has(id);
-  const [, scope, time, revision, occurrence] = id.split(":");
+  const [, scope, time, editor, revision, occurrence] = id.split(":");
   if (occurrence && receipts.has(id)) return true;
   let last, matched = false;
   for (const receipt of receipts) {
     if (!receipt.startsWith(`edit:${scope}:`)) continue;
-    const [, , when, previous] = receipt.split(":");
-    if (Number(time) && Number(when) > Number(time)) return true;
+    const [, , when, author, previous] = receipt.split(":");
+    // Only the same editor can supersede a queued edit, but anyone can change the text in between.
+    if (author === editor && Number(time) && Number(when) > Number(time)) return true;
     if (when !== time) continue;
     if (previous === revision) matched = true;
     last = previous;

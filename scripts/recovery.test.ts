@@ -795,7 +795,7 @@ test("the checkpoint keeps the trigger among the last 200 distinct receipts", ()
   const setup = fixture(), ids = Array.from({ length: 200 }, (_, i) => String(i));
   writeFileSync(join(setup.dir, "injected-deliveries.log"), [delivery, ...ids, ids[1], ""].join("\n"));
   expect(run("Checkpoint published review", setup, { AGENT: "true", PR_NUMBER: "", ACTIVITY_ID: delivery }).exitCode).toBe(0);
-  expect(JSON.parse(readFileSync(join(setup.dir, "sessions/.github-deliveries.json"), "utf8"))).toEqual([...ids.slice(2), ids[1], delivery]);
+  expect(JSON.parse(readFileSync(join(setup.dir, "sessions/.github-deliveries.json"), "utf8"))).toEqual([delivery, ...ids.slice(2), ids[1]]);
 });
 
 test("consumed issue comments do not restart the agent after the default branch moves", () => {
@@ -1765,13 +1765,14 @@ test("a closed discussion absorbs older queued edits but keeps distinct edits wi
   }
 });
 
-test.each(["GUID", "legacy"])("a repeated edit after an intervening change reaches the agent once per occurrence (%s)", broker => {
+test.each(["GUID", "legacy", "different editor"])("a repeated edit after an intervening change reaches the agent once per occurrence (%s)", broker => {
   const setup = fixture(), path = (file: string) => join(setup.dir, file);
   commentApi(setup.dir, "stop");
   const edit = (from: string, body: string) => ({ ...comment, action: "edited", comment: { id: 1, node_id: "C1", updated_at: "2026-12-10T00:00:00Z", body }, changes: { body: { from } } });
   const stop = edit("go", "stop"), go = edit("stop", "go");
+  if (broker === "different editor") go.sender = { ...writer, login: "other" };
   const inject = (payload: typeof stop, sequence: number) => {
-    const delivery = broker === "GUID" ? "webhook:" + sequence : "f".repeat(40);
+    const delivery = broker === "legacy" ? "f".repeat(40) : "webhook:" + sequence;
     writeFileSync(path("sse.jsonl"), "data: " + JSON.stringify({ event: "issue_comment", delivery, receivedAt: sequence, writer: true, body: JSON.stringify(payload) }) + "\n\n", { flag: "a" });
     const hook = Bun.spawnSync(["bash", join(root, "scripts/review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"Stop"}') });
     expect(hook.exitCode, hook.stderr.toString()).toBe(0);
