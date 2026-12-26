@@ -344,10 +344,10 @@ test("the prompt carries queued activity before the first model call", () => {
   expect(payload.hookSpecificOutput.additionalContext).toContain("the trigger comment");
 });
 
-test("a subagent tool round leaves shared activity for the main review", () => {
+test.each(["PostToolUse", "UserPromptSubmit", "Stop"])("a subagent %s leaves shared activity for the main review", hook_event_name => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "sse.jsonl"), frame("issue_comment", { action: "created", issue: { number: 7 }, comment: { body: "parent-only" } }, "parent-only"));
-  const sub = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"PostToolUse","agent_id":"child","tool_name":"Bash","tool_input":{"command":"ls"}}'), timeout: 3000 });
+  const sub = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { env: setup.env, stdin: Buffer.from(JSON.stringify({ hook_event_name, agent_id: "child", tool_name: "Bash", tool_input: { command: "ls" } })), timeout: 3000 });
   expect(sub.exitCode).toBe(0);
   expect(sub.stdout.toString()).toBe("");
   expect(existsSync(join(setup.dir, "injected-deliveries.log"))).toBe(false);
@@ -1173,9 +1173,7 @@ test.each([["issues", "labeled"], ["issue_comment", "created"], ["issue_comment"
   const details = event === "issues" ? { label: { name: "triage" } } : { comment: action === "deleted" ? { id: 12, user } : comment };
   expect(JSON.parse(out.split("\n")[1])).toEqual({ event, ...activity, ...details });
   if (action === "deleted") expect(out).not.toContain(comment.body);
-  const receipts = join(dir, "injected-deliveries.log");
-  expect(existsSync(receipts)).toBe(event === "issue_comment");
-  if (event === "issue_comment") expect(readFileSync(receipts, "utf8")).toBe("trigger\n");
+  expect(existsSync(join(dir, "injected-deliveries.log"))).toBe(false);
   expect(out).toContain("gh issue view 7 --comments");
   expect(out).toContain("never invent work");
   expect(out).not.toContain("JSON review");

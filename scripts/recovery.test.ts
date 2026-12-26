@@ -753,6 +753,13 @@ test("hook receipts survive publication and restore from the cached JSON format"
   expect(hook().stdout.toString()).toBe("");
 });
 
+test("the checkpoint keeps the trigger among the last 200 distinct receipts", () => {
+  const setup = fixture(), ids = Array.from({ length: 200 }, (_, i) => String(i));
+  writeFileSync(join(setup.dir, "injected-deliveries.log"), [delivery, ...ids, ids[1], ""].join("\n"));
+  expect(run("Checkpoint published review", setup, { AGENT: "true", PR_NUMBER: "", ACTIVITY_ID: delivery }).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.dir, "sessions/.github-deliveries.json"), "utf8"))).toEqual([...ids.slice(2), ids[1], delivery]);
+});
+
 test("consumed issue comments do not restart the agent after the default branch moves", () => {
   const setup = fixture();
   const env = { AGENT: "true", PR_NUMBER: "", ISSUE_NUMBER: "7" };
@@ -1036,8 +1043,10 @@ test("snapshot upload failure restores the previous checkpoint and replays newer
 test("a handoff cannot checkpoint an intermediate verdict as the successor's annotated review", () => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "sessions/.github-published-head"), "old\n");
-  writeFileSync(join(setup.dir, "injected-deliveries.log"), "");
-  expect(run("Checkpoint published review", setup, { SUPERSEDED: "true" }).exitCode).toBe(0);
+  writeFileSync(join(setup.dir, "sessions/.github-deliveries.json"), '["old"]');
+  writeFileSync(join(setup.dir, "injected-deliveries.log"), "old\nlive\n");
+  expect(run("Checkpoint published review", setup, { SUPERSEDED: "true", ACTIVITY_ID: delivery }).exitCode).toBe(0);
+  expect(readFileSync(join(setup.dir, "sessions/.github-deliveries.json"), "utf8")).toBe('["old"]');
   expect(existsSync(join(setup.dir, "sessions/.github-published-head"))).toBe(false);
 });
 
@@ -1670,7 +1679,7 @@ case "$*" in
 esac`);
   writeFileSync(path("review.json"), JSON.stringify({ conclusion, summary: "Opened a follow-up PR.", annotations: [], commits: [{ sha: "head", conclusion }], reactions: ["+1"] }));
   writeFileSync(path("injected-deliveries.log"), "");
-  expect(run("Publish PR review", setup, { PR_AUTHOR: author, ACTIVITY_ID: delivery }).exitCode).toBe(0);
+  expect(run("Publish PR review", setup, { PR_AUTHOR: author }).exitCode).toBe(0);
   expect(existsSync(path("prepared"))).toBe(initial === "open");
   expect(existsSync(path("posted"))).toBe(false);
   expect(existsSync(path("published-head"))).toBe(false);
@@ -1678,7 +1687,7 @@ esac`);
   expect(existsSync(path("cleaned"))).toBe(true);
   expect(run("Write review summary", setup, { GITHUB_STEP_SUMMARY: path("summary") }).exitCode).toBe(0);
   expect(readFileSync(path("summary"), "utf8")).toContain("No review submitted");
-  expect(run("Checkpoint published review", setup).exitCode).toBe(0);
+  expect(run("Checkpoint published review", setup, { ACTIVITY_ID: delivery }).exitCode).toBe(0);
   expect(JSON.parse(readFileSync(path("sessions/.github-deliveries.json"), "utf8"))).toEqual([delivery]);
   expect(existsSync(path("sessions/.github-published-head"))).toBe(false);
   expect(gate(setup, { PR_STATE: "closed" })).toContain("SKIP=true");

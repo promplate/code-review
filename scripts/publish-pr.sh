@@ -15,10 +15,6 @@ refresh_pr() {
 skip_closed_pr() {
   [ "$state" = closed ] || return 0
   bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
-  # The trigger was in the prompt, so the live hook never records it. Same-second edits can share an ID.
-  if [ "$GITHUB_EVENT_NAME" = issue_comment ] && [ -n "$ACTIVITY_ID" ] && [ "$(jq -r .action "$GITHUB_EVENT_PATH")" = created ]; then
-    printf '%s\n' "$ACTIVITY_ID" >> "$RUNNER_TEMP/injected-deliveries.log"
-  fi
   : > "$RUNNER_TEMP/pr-closed"
   exit 0
 }
