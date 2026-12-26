@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { activityId } from "./activity.mjs";
 
 const root = resolve(import.meta.dir, "..");
 const scripts = process.env.REVIEW_SCRIPTS_PATH || import.meta.dir;
@@ -344,10 +345,10 @@ test("the prompt carries queued activity before the first model call", () => {
   expect(payload.hookSpecificOutput.additionalContext).toContain("the trigger comment");
 });
 
-test("a subagent tool round leaves shared activity for the main review", () => {
+test.each(["PostToolUse", "UserPromptSubmit", "Stop"])("a subagent %s leaves shared activity for the main review", hook_event_name => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "sse.jsonl"), frame("issue_comment", { action: "created", issue: { number: 7 }, comment: { body: "parent-only" } }, "parent-only"));
-  const sub = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"PostToolUse","agent_id":"child","tool_name":"Bash","tool_input":{"command":"ls"}}'), timeout: 3000 });
+  const sub = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { env: setup.env, stdin: Buffer.from(JSON.stringify({ hook_event_name, agent_id: "child", tool_name: "Bash", tool_input: { command: "ls" } })), timeout: 3000 });
   expect(sub.exitCode).toBe(0);
   expect(sub.stdout.toString()).toBe("");
   expect(existsSync(join(setup.dir, "injected-deliveries.log"))).toBe(false);
@@ -1174,9 +1175,7 @@ test.each([["issues", "labeled"], ["issue_comment", "created"], ["issue_comment"
   const details = event === "issues" ? { label: { name: "triage" } } : { comment: action === "deleted" ? { id: 12, user } : comment };
   expect(JSON.parse(out.split("\n")[1])).toEqual({ event, ...activity, ...details, issue: { number: 7, html_url: "/issues/7" } });
   if (action === "deleted") expect(out).not.toContain(comment.body);
-  const receipts = join(dir, "injected-deliveries.log");
-  expect(existsSync(receipts)).toBe(event === "issue_comment");
-  if (event === "issue_comment") expect(readFileSync(receipts, "utf8")).toBe("trigger\n");
+  expect(existsSync(join(dir, "injected-deliveries.log"))).toBe(false);
   expect(out).toContain("gh issue view 7 --comments");
   expect(out).toContain("never invent work");
   expect(out).not.toContain("JSON review");
@@ -1205,13 +1204,17 @@ test("fresh and resumed prompts carry the same review activity as the hook", () 
     ["pull_request_review_thread", { action: "resolved", pull_request, thread: { node_id: "thread", comments: [comment] } }],
     ["pull_request", { action: "edited", pull_request: { ...pull_request, title: "New title", body: "Unchanged" }, changes: { title: { from: "Old" } } }],
     ["issues", { action: "opened", issue: { number: 8, state: "open", title: "Follow-up", body: "Related to #7" } }],
+    ["pull_request", { action: "review_requested", pull_request, requested_reviewer: { login: "alice", id: 1 } }],
+    ["pull_request", { action: "review_requested", pull_request, requested_team: { slug: "core", description: "private" } }],
   ] as const;
-  const { contexts } = runLoggedHook(cases.map(([event, body]) => frame(event, body)).join(""));
+  const { contexts } = runLoggedHook(cases.map(([event, body], i) => frame(event, body, `webhook:${i}`)).join(""));
   expect(contexts[0].review).toEqual({ ...review, html_url: "/pull/7#pullrequestreview-5" });
   expect(contexts[1].comment).toEqual(comment);
   expect(contexts[2].sender).toEqual(human);
   expect(contexts[2].thread.comments[0].user).toEqual(bot);
   expect(contexts[3].pull_request).toEqual({ ...pull_request, title: "New title" });
+  expect(contexts[5].requested_reviewer).toEqual({ login: "alice" });
+  expect(contexts[6].requested_team).toEqual({ slug: "core" });
   for (const [i, [event, body]] of cases.entries()) {
     const { prompts } = triggerPrompts(event, body);
     expect(prompts).toHaveLength(2);
@@ -1247,7 +1250,8 @@ test("issue runs hear only authorized comments on their own issue", () => {
   const event = comment(7, "trigger") + comment(8, "unrelated") + comment(7, "untrusted", false) + comment(7, "automated", true, bot)
     + frame("status", { sha: "head", state: "failure" }, "unrelated-ci") + comment(7, "follow-up") + removed + side + self
     + frame("subscription_recovery", { reason: "connection_restored" }, "reconnect", false);
-  const { output, contexts, run } = runLoggedHook(event, { AGENT: "true", PR_NUMBER: "", ISSUE_NUMBER: "7", ACTIVITY_ID: "trigger" });
+  const trigger = activityId("issue_comment", { action: "created", comment: { id: "trigger" } }, "trigger");
+  const { output, contexts, run } = runLoggedHook(event, { AGENT: "true", PR_NUMBER: "", ISSUE_NUMBER: "7", ACTIVITY_ID: trigger });
   expect(JSON.parse(output).reason).toStartWith("New GitHub activity on issue #7:\n");
   expect(output).not.toContain("JSON review");
   expect(contexts.map(context => context.event)).toEqual(["issue_comment", "issue_comment", "pull_request", "subscription_recovery"]);
@@ -1328,7 +1332,7 @@ test("live PR label and assignee changes name what changed", () => {
 
 test("live PR review requests and milestones identify each target once per delivery", () => {
   const pull_request = { number: 7, head: { sha: "head" } };
-  const change = (action: string, target: object, guid: string) => frame("pull_request", { action, number: 7, pull_request, ...target }, `webhook:${guid}`);
+  const change = (action: string, target: object, guid: string) => frame("pull_request", { action, number: 7, pull_request: { ...pull_request, updated_at: "2026-12-10T00:00:00Z" }, ...target }, `webhook:${guid}`);
   const first = change("review_requested", { requested_reviewer: { login: "alice", id: 1 } }, "one");
   const second = change("review_requested", { requested_reviewer: { login: "bob", id: 2 } }, "two");
   const team = change("review_request_removed", { requested_team: { slug: "core", description: "private" } }, "three");
@@ -1336,7 +1340,7 @@ test("live PR review requests and milestones identify each target once per deliv
   const removed = change("demilestoned", { milestone: { number: 3, description: "private" } }, "five");
   const invalid = change("milestoned", { milestone: { number: "private" } }, "six");
   const malformed = change("review_requested", { requested_reviewer: 1, requested_team: [] }, "seven") + change("milestoned", { milestone: false }, "eight");
-  const { contexts } = runLoggedHook(first + second + first + team + malformed + added + removed + invalid);
+  const { contexts } = runLoggedHook(first + second + first + team + malformed + added + removed + invalid + first.replaceAll("webhook:one", "webhook:nine"));
   const base = { event: "pull_request", sender: human, pull_request };
   expect(contexts).toEqual([
     { ...base, action: "review_requested", requested_reviewer: { login: "alice" } },
@@ -1347,7 +1351,24 @@ test("live PR review requests and milestones identify each target once per deliv
     { ...base, action: "milestoned", milestone: { number: 3 } },
     { ...base, action: "demilestoned", milestone: { number: 3 } },
     { ...base, action: "milestoned" },
+    { ...base, action: "review_requested", requested_reviewer: { login: "alice" } },
   ]);
+});
+
+test("multibyte edits keep their text and identity across stream offsets", () => {
+  const comment = { id: 99, updated_at: "2026-12-10T00:00:00Z", body: "文".repeat(3000) };
+  const payload = { action: "edited", sender: human, issue: { number: 7 }, comment };
+  const delivery = "webhook:edit";
+  for (const padding of ["", " ", "  "]) {
+    const { output, dir } = runHook(frame("issue_comment", payload, delivery).replace("data: ", "data: " + padding));
+    expect(JSON.parse(JSON.parse(output).reason.split("\n")[1]).comment.body).toBe(comment.body);
+    expect(readFileSync(join(dir, "injected-deliveries.log"), "utf8").trim()).toBe(activityId("issue_comment", payload, delivery));
+  }
+});
+
+test("an issue milestone trigger identifies the milestone without repeating the issue body", () => {
+  const { prompts } = triggerPrompts("issues", { action: "milestoned", issue: { number: 7, body: "unchanged" }, milestone: { number: 5, description: "private" } });
+  for (const prompt of prompts) expect(JSON.parse(prompt.split("\n")[1]!)).toEqual({ event: "issues", action: "milestoned", sender: human, issue: { number: 7 }, milestone: { number: 5 } });
 });
 
 test("issue runs propagate Codex failures without requiring a verdict", () => {
@@ -2410,7 +2431,7 @@ test.each([
     "subscription_recovery",
   ]);
   expect(run().stdout.toString()).toBe("");
-  expect(readFileSync(join(dir, "injected-deliveries.log"), "utf8").trim().split("\n")).toEqual(cases.map(({ event }) => event));
+  expect(readFileSync(join(dir, "injected-deliveries.log"), "utf8").trim().split("\n")).toEqual(cases.map(({ event, body }) => activityId(event, body, event)));
   // Run the same records through the actual shared worker used by both entry points.
   const path = join(dir, "injected.log");
   writeFileSync(path, readFileSync(path, "utf8") + '{"review_log_end":true}\n');
@@ -2910,14 +2931,20 @@ test("the action distinguishes workflow attempts on the same SHA", () => {
   }
 });
 
-test("a repeated thread transition is not skipped as an older trigger", () => {
+test.each([
+  ["pull_request_review_thread", { action: "resolved", thread: { node_id: "thread", comments: [] } }],
+  ["pull_request_target", { action: "review_requested", requested_team: { slug: "core" } }],
+  ["issues", { action: "labeled", issue: { number: 7, updated_at: "2026-12-10T00:00:00Z" }, label: { name: "triage" } }],
+] as const)("a repeated %s transition is not skipped as an older trigger", (event, change) => {
   const { dir, env } = fixture();
   mkdirSync(join(dir, "sessions"), { recursive: true });
-  writeFileSync(join(dir, "event.json"), JSON.stringify({ action: "resolved", sender: human, pull_request: { number: 7 }, thread: { node_id: "thread", comments: [] } }));
+  writeFileSync(join(dir, "event.json"), JSON.stringify({ ...change, sender: human, pull_request: event === "issues" ? undefined : { number: 7, updated_at: "2026-12-10T00:00:00Z" } }));
   executable(dir, "gh", "#!/usr/bin/env bash\nprintf 'write\\n'\n");
-  const vars = { ...env, GITHUB_EVENT_NAME: "pull_request_review_thread", GITHUB_EVENT_PATH: join(dir, "event.json") };
+  const vars = { ...env, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: join(dir, "event.json") };
   const first = /ACTIVITY_ID=(.*)/.exec(runGate(dir, vars))![1];
   writeFileSync(join(dir, "sessions/.github-deliveries.json"), JSON.stringify([first]));
+  writeFileSync(join(dir, "sessions/.github-published-head"), "head\n");
+  expect(runGate(dir, { ...vars, GITHUB_RUN_ATTEMPT: "2" })).toContain("SKIP=true");
   expect(runGate(dir, { ...vars, GITHUB_RUN_ID: "13" })).not.toContain("SKIP=true");
 });
 
@@ -2961,6 +2988,7 @@ test("a run skips activity another review consumed, and strangers, but never a n
   expect(runGate(setup.dir, env)).not.toContain("SKIP=true");
   writeFileSync(join(setup.dir, "sessions/.github-published-head"), "head\n");
   expect(runGate(setup.dir, { ...env, HEAD_SHA: "head" })).toContain("SKIP=true");
+  expect(runGate(setup.dir, { ...env, HEAD_SHA: "head", TASK_RUN: "true" })).not.toContain("SKIP=true");
   expect(runGate(setup.dir, { ...env, HEAD_SHA: "new" })).not.toContain("SKIP=true");
   writeFileSync(join(setup.dir, "sessions/.github-deliveries.json"), "[]");
   executable(setup.dir, "gh", "#!/usr/bin/env bash\nprintf 'read\\n'\n");

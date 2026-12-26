@@ -29,9 +29,9 @@ Return `200 OK` and `Content-Type: text/event-stream` on `GET`. End each frame w
 
 Verify the webhook signature and repository. Send the [envelope](../scripts/sse-frame.jq) on one `data: ` line. Use the GitHub event name for `event`, Unix milliseconds for `receivedAt` and the webhook JSON **string** for `body`. Set `writer` to `true` only after verifying the sender's repository write access.
 
-Keep `delivery` stable across retries and replay. To deduplicate a webhook against the workflow trigger, match the key in [action.yml](../action.yml). It maps `pull_request_target` to `pull_request` and takes the first 40 lowercase hex digits of SHA-256 over five colon-separated fields (event, action, object ID, SHA, timestamp or edit data). Preserve empty fields.
+Keep `delivery` stable across retries and replay. Prefer `webhook:<X-GitHub-Delivery>` for every event. The [shared activity logic](../scripts/activity.mjs) matches workflow triggers and live events using the original payload, including the full text of edits. A delivery ID distinguishes repeated edits within one second. Brokers that reuse five-field hashes for these edits must preserve the original `receivedAt` on replay.
 
-Use the trigger key for the five `pull_request` actions in the [default workflow](../.github/workflows/agent.yml) — `opened`, `synchronize`, `reopened`, `ready_for_review` and `edited`. Use `webhook:<X-GitHub-Delivery>` for all other `pull_request` actions and for `issues`, `deployment_status`, `check_run` and `pull_request_review_thread`. [Distinct events](../scripts/events.test.ts) can share a trigger key or even have identical bodies. If a custom workflow starts reviews on additional PR actions, the action cannot match their delivery GUIDs to its trigger key.
+Some transitions can repeat with identical payloads, including PR and issue metadata changes, check completions and thread resolutions. Give each occurrence a distinct delivery ID. GitHub Actions does not expose the webhook GUID to a workflow, so these events deduplicate within the stream and across retries of the same run. A separate workflow run can still start the agent for them.
 
 ## Replay on reconnect
 

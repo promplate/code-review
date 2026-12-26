@@ -359,7 +359,7 @@ test("identity and seeding follow the webhook event, not the workflow event", ()
 test("successive edits on an unchanged head get distinct activity ids", () => {
   const idFor = (body: string, updated: string) => {
     const setup = fixture({ action: "edited", sender: writer, number: 7, pull_request: { number: 7, title: "Title", body, updated_at: updated, head: { sha: "head" } } });
-    return /ACTIVITY_ID=(\w+)/.exec(gate(setup, { GITHUB_EVENT_NAME: "pull_request_target" }))![1];
+    return /ACTIVITY_ID=(.+)/.exec(gate(setup, { GITHUB_EVENT_NAME: "pull_request_target" }))![1];
   };
   expect(idFor("A", "T1")).not.toBe(idFor("B", "T2"));
   // Restoring earlier text is still a later edit, not the original activity.
@@ -753,6 +753,51 @@ test("hook receipts survive publication and restore from the cached JSON format"
   expect(hook().stdout.toString()).toBe("");
 });
 
+test("live activity and queued workflows agree across delivery IDs and an artifact round trip", () => {
+  const setup = fixture(), path = (file: string) => join(setup.dir, file);
+  executable(setup.dir, "gh", "#!/bin/sh\necho write\n");
+  const updated_at = "2026-12-10T00:00:00Z", pull_request = { number: 7, head: { sha: "head" }, updated_at };
+  const edit = { action: "edited", pull_request, changes: { body: { from: "previous" } } };
+  const events = [
+    ["pull_request", { ...edit, pull_request: { ...pull_request, body: "x".repeat(2000) + "A" } }],
+    ["pull_request_review", { action: "submitted", pull_request, review: { id: 5, submitted_at: updated_at, body: "original review" } }],
+    ["pull_request_review", { ...edit, review: { id: 5, submitted_at: updated_at, body: "review" } }],
+    ["pull_request_review_comment", { ...edit, comment: { id: 5, updated_at, body: "inline" } }],
+    ["issue_comment", { ...comment, action: "deleted" }],
+    ["status", { id: 5, state: "success", sha: "head" }],
+    ["workflow_run", { action: "completed", workflow_run: { id: 5, head_sha: "head", run_attempt: 2 } }],
+    ["deployment_status", { action: "created", deployment: { sha: "head" }, deployment_status: { id: 5, state: "success" } }],
+  ] as const;
+  const frames = (prefix: string) => events.map(([event, data], i) => "data: " + JSON.stringify({
+    event, delivery: prefix + i, writer: true, body: JSON.stringify({ sender: writer, ...data }),
+  }) + "\n\n").join("");
+  writeFileSync(path("sse.jsonl"), frames("webhook:") + frames("replay:"));
+  const hook = Bun.spawnSync(["bash", join(root, "scripts/review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"Stop"}') });
+  expect(hook.exitCode, hook.stderr.toString()).toBe(0);
+  expect(JSON.parse(hook.stdout.toString()).reason.split("\n").slice(1, -1).map((line: string) => JSON.parse(line).event)).toEqual(events.map(([event]) => event));
+  expect(hook.stdout.toString()).not.toContain("previous");
+  writeFileSync(path("published-head"), "head\n");
+  expect(run("Checkpoint published review", setup).exitCode).toBe(0);
+  expect(run("Archive codex session", setup, { ENCRYPT_SNAPSHOTS: "false" }).exitCode).toBe(0);
+  rmSync(path("sessions"), { recursive: true });
+  expect(run("Extract codex session", setup, { ENCRYPT_SNAPSHOTS: "false" }).exitCode).toBe(0);
+  for (const [event, data] of events) {
+    writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ ...data, sender: writer }, null, 2));
+    const env = { GITHUB_EVENT_NAME: event === "pull_request" ? "pull_request_target" : event, FORCE_COLOR: "1" };
+    expect(gate(setup, env), event).toContain("SKIP=true");
+    expect(gate(setup, { ...env, HEAD_SHA: "new" }), event).not.toContain("SKIP=true");
+  }
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ ...edit, sender: writer, pull_request: { ...pull_request, body: "x".repeat(2000) + "B" } }));
+  expect(gate(setup, { GITHUB_EVENT_NAME: "pull_request_target" })).not.toContain("SKIP=true");
+});
+
+test("the checkpoint keeps the trigger among the last 200 distinct receipts", () => {
+  const setup = fixture(), ids = Array.from({ length: 200 }, (_, i) => String(i));
+  writeFileSync(join(setup.dir, "injected-deliveries.log"), [delivery, ...ids, ids[1], ""].join("\n"));
+  expect(run("Checkpoint published review", setup, { AGENT: "true", PR_NUMBER: "", ACTIVITY_ID: delivery }).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.dir, "sessions/.github-deliveries.json"), "utf8"))).toEqual([delivery, ...ids.slice(2), ids[1]]);
+});
+
 test("consumed issue comments do not restart the agent after the default branch moves", () => {
   const setup = fixture();
   const env = { AGENT: "true", PR_NUMBER: "", ISSUE_NUMBER: "7" };
@@ -767,10 +812,10 @@ test("consumed issue comments do not restart the agent after the default branch 
   writeFileSync(path, JSON.stringify({ ...event, comment: { id: 2 } }));
   expect(gate(setup, env)).not.toContain("SKIP=true");
 
-  writeFileSync(path, JSON.stringify({ ...event, action: "edited", comment: { id: 1, updated_at: "2026-12-10T00:00:00Z" } }));
+  writeFileSync(path, JSON.stringify({ ...event, action: "edited", comment: { id: 1, updated_at: "2026-12-10T00:00:00Z", body: "Edited" } }));
   const edited = gate(setup, env).match(/ACTIVITY_ID=(.+)/)![1];
   writeFileSync(receipts, JSON.stringify([edited]));
-  expect(gate(setup, env)).not.toContain("SKIP=true");
+  expect(gate(setup, env)).toContain("SKIP=true");
 });
 
 for (const failed of ["Publish check run", "Publish other commit verdicts", "Publish PR review", ""]) {
@@ -1036,8 +1081,10 @@ test("snapshot upload failure restores the previous checkpoint and replays newer
 test("a handoff cannot checkpoint an intermediate verdict as the successor's annotated review", () => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "sessions/.github-published-head"), "old\n");
-  writeFileSync(join(setup.dir, "injected-deliveries.log"), "");
-  expect(run("Checkpoint published review", setup, { SUPERSEDED: "true" }).exitCode).toBe(0);
+  writeFileSync(join(setup.dir, "sessions/.github-deliveries.json"), '["old"]');
+  writeFileSync(join(setup.dir, "injected-deliveries.log"), "old\nlive\n");
+  expect(run("Checkpoint published review", setup, { SUPERSEDED: "true", ACTIVITY_ID: delivery }).exitCode).toBe(0);
+  expect(readFileSync(join(setup.dir, "sessions/.github-deliveries.json"), "utf8")).toBe('["old"]');
   expect(existsSync(join(setup.dir, "sessions/.github-published-head"))).toBe(false);
 });
 
@@ -1670,7 +1717,7 @@ case "$*" in
 esac`);
   writeFileSync(path("review.json"), JSON.stringify({ conclusion, summary: "Opened a follow-up PR.", annotations: [], commits: [{ sha: "head", conclusion }], reactions: ["+1"] }));
   writeFileSync(path("injected-deliveries.log"), "");
-  expect(run("Publish PR review", setup, { PR_AUTHOR: author, ACTIVITY_ID: delivery }).exitCode).toBe(0);
+  expect(run("Publish PR review", setup, { PR_AUTHOR: author }).exitCode).toBe(0);
   expect(existsSync(path("prepared"))).toBe(initial === "open");
   expect(existsSync(path("posted"))).toBe(false);
   expect(existsSync(path("published-head"))).toBe(false);
@@ -1678,7 +1725,7 @@ esac`);
   expect(existsSync(path("cleaned"))).toBe(true);
   expect(run("Write review summary", setup, { GITHUB_STEP_SUMMARY: path("summary") }).exitCode).toBe(0);
   expect(readFileSync(path("summary"), "utf8")).toContain("No review submitted");
-  expect(run("Checkpoint published review", setup).exitCode).toBe(0);
+  expect(run("Checkpoint published review", setup, { ACTIVITY_ID: delivery }).exitCode).toBe(0);
   expect(JSON.parse(readFileSync(path("sessions/.github-deliveries.json"), "utf8"))).toEqual([delivery]);
   expect(existsSync(path("sessions/.github-published-head"))).toBe(false);
   expect(gate(setup, { PR_STATE: "closed" })).toContain("SKIP=true");
@@ -1687,19 +1734,69 @@ esac`);
   expect(gate(setup, { PR_STATE: "closed" })).not.toContain("SKIP=true");
 });
 
-test("a receipt on a closed PR cannot suppress another edit in the same second", () => {
+function commentApi(dir: string, body: string) {
+  executable(dir, "gh", `#!/bin/sh
+if [ "$2" != graphql ]; then echo write; exit; fi
+echo "$4" >> "$RUNNER_TEMP/lookups"
+echo '${JSON.stringify({ data: { node: { body } } })}'`);
+}
+
+test("a closed discussion absorbs older queued edits but keeps distinct edits within one second", () => {
   const setup = fixture(), env = { PR_STATE: "closed" };
-  executable(setup.dir, "gh", "#!/bin/sh\necho write\n");
-  const edit = (body: string) => ({ ...comment, action: "edited", comment: { id: 1, updated_at: "2026-12-10T00:00:00Z", body } });
-  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify(edit("first")));
-  const id = gate(setup, env).match(/ACTIVITY_ID=(.+)/)![1];
-  writeFileSync(join(setup.dir, "sse.jsonl"), "data: " + JSON.stringify({ event: "issue_comment", delivery: id, writer: true, body: JSON.stringify(edit("first")) }) + "\n\n");
-  const hook = Bun.spawnSync(["bash", join(root, "scripts/review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"Stop"}') });
-  expect(hook.stdout.toString()).toContain("first");
+  commentApi(setup.dir, "third");
+  const edit = (body: string, second = 2, id = 1) => ({ ...comment, action: "edited", comment: { id, node_id: "C1", updated_at: `2026-12-10T00:00:0${second}Z`, body } });
+  const queued = (payload: object) => {
+    writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify(payload));
+    return gate(setup, env);
+  };
+  const trigger = queued(edit("first")).match(/ACTIVITY_ID=(.+)/)![1];
+  writeFileSync(join(setup.dir, "injected-deliveries.log"), trigger + "\n");
+  const frame = (body: string) => "data: " + JSON.stringify({ event: "issue_comment", delivery: "same-second", writer: true, body: JSON.stringify(edit(body)) }) + "\n\n";
+  writeFileSync(join(setup.dir, "sse.jsonl"), frame("first") + frame("second") + frame("third") + frame("second"));
+  const hook = Bun.spawnSync(["bash", join(root, "scripts/review-hook.sh")], { env: { ...setup.env, ACTIVITY_ID: trigger }, stdin: Buffer.from('{"hook_event_name":"Stop"}') });
+  const messages = JSON.parse(hook.stdout.toString()).reason.split("\n").slice(1, -1);
+  expect(messages.map((line: string) => JSON.parse(line).comment.body)).toEqual(["second", "third"]);
+  expect(queued(edit("second"))).not.toContain("SKIP=true");
   writeFileSync(join(setup.dir, "pr-closed"), "");
+  expect(run("Checkpoint published review", setup, { ACTIVITY_ID: trigger }).exitCode).toBe(0);
+  for (const payload of [edit("first"), edit("second"), edit("third"), edit("older", 1)]) expect(queued(payload)).toContain("SKIP=true");
+  for (const payload of [edit("fourth"), edit("first", 3), edit("other comment", 1, 2), { ...edit("older", 1), sender: { ...writer, login: "other" } }]) {
+    expect(queued(payload)).not.toContain("SKIP=true");
+  }
+});
+
+test.each(["GUID", "legacy", "different editor"])("a repeated edit after an intervening change reaches the agent once per occurrence (%s)", broker => {
+  const setup = fixture(), path = (file: string) => join(setup.dir, file);
+  commentApi(setup.dir, "stop");
+  const edit = (from: string, body: string) => ({ ...comment, action: "edited", comment: { id: 1, node_id: "C1", updated_at: "2026-12-10T00:00:00Z", body }, changes: { body: { from } } });
+  const stop = edit("go", "stop"), go = edit("stop", "go");
+  if (broker === "different editor") go.sender = { ...writer, login: "other" };
+  const inject = (payload: typeof stop, sequence: number) => {
+    const delivery = broker === "legacy" ? "f".repeat(40) : "webhook:" + sequence;
+    writeFileSync(path("sse.jsonl"), "data: " + JSON.stringify({ event: "issue_comment", delivery, receivedAt: sequence, writer: true, body: JSON.stringify(payload) }) + "\n\n", { flag: "a" });
+    const hook = Bun.spawnSync(["bash", join(root, "scripts/review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"Stop"}') });
+    expect(hook.exitCode, hook.stderr.toString()).toBe(0);
+    return hook.stdout.length ? JSON.parse(hook.stdout.toString()).reason.split("\n").slice(1, -1).map((line: string) => JSON.parse(line).comment.body) : [];
+  };
+  expect(inject(stop, 1)).toEqual(["stop"]);
+  expect(inject(go, 2)).toEqual(["go"]);
+  expect(inject(stop, 1)).toEqual([]);
+  writeFileSync(path("published-head"), "head\n");
   expect(run("Checkpoint published review", setup).exitCode).toBe(0);
-  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify(edit("second")));
-  expect(gate(setup, env)).not.toContain("SKIP=true");
+  // If the stream ended at "go", a queued workflow still needs to deliver the current "stop".
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify(stop));
+  expect(gate(setup)).not.toContain("SKIP=true");
+  expect(inject(stop, 3)).toEqual(["stop"]);
+  expect(inject(go, 2)).toEqual([]);
+  expect(run("Checkpoint published review", setup).exitCode).toBe(0);
+  for (const payload of [stop, go, stop]) {
+    writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify(payload));
+    expect(gate(setup)).toContain("SKIP=true");
+  }
+  expect(readFileSync(path("lookups"), "utf8")).toBe("id=C1\nid=C1\n");
+  executable(setup.dir, "gh", '#!/bin/sh\n[ "$2" != graphql ] || exit 1\necho write\n');
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify(go));
+  expect(gate(setup)).not.toContain("SKIP=true");
 });
 
 test("a failed PR head read stays retryable instead of superseding", () => {

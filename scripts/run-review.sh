@@ -18,8 +18,11 @@ PRICE_PID=$!
 # One record per line: the snapshot stores a JSONL file as one blob per line.
 # A task can share a session key with a branch review without advancing its reviewed range.
 [ -n "$OVERRIDE_INSTRUCTIONS" ] || jq -cn --arg sha "$HEAD_SHA" --arg id "$CHECK_ID" '{sha: $sha, id: $id}' >> "$CODEX_HOME/check-runs.jsonl"
-# Seed the hook receipts from the restored session before processing new activity.
-if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[]' "$CODEX_HOME/sessions/.github-deliveries.json" > "$RUNNER_TEMP/injected-deliveries.log"; else : > "$RUNNER_TEMP/injected-deliveries.log"; fi
+# Seed the hook receipts in delivery order. The trigger follows the restored session and precedes any live edits.
+{
+  if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[] | select(. != env.ACTIVITY_ID)' "$CODEX_HOME/sessions/.github-deliveries.json"; fi
+  [ -z "$ACTIVITY_ID" ] || printf '%s\n' "$ACTIVITY_ID"
+} > "$RUNNER_TEMP/injected-deliveries.log"
 rm -f "$RUNNER_TEMP/injected.size"
 # Codex runs the project's own scripts, and some of those append to the job summary (platform's deploy script does).
 # Keep that file for this review's own lines; the path stays here so the usage line can still reach it.
@@ -114,9 +117,6 @@ if [ -n "$OVERRIDE_INSTRUCTIONS" ]; then
   CONTINUE=$OPEN
 elif [ "$AGENT" = true ]; then
   # An agent turn posts no verdict, but its closing message is what the run page shows as the summary.
-  if [ "$GITHUB_EVENT_NAME" = issue_comment ] && [ -n "$ACTIVITY_ID" ]; then
-    printf '%s\n' "$ACTIVITY_ID" >> "$RUNNER_TEMP/injected-deliveries.log"
-  fi
   SCHEMA=(--output-last-message "$RUNNER_TEMP/last-message.md")
   OPEN=$(printf 'New GitHub activity on %s:\n%s\nRead the issue and its discussion with `gh issue view %s --comments`; the checkout is %s at %s. Decide what response, if any, it calls for and do it. %s' \
     "$SUBJECT" "$delivery" "$ISSUE_NUMBER" "$BASE" "$HEAD_SHA" "$INSTRUCTIONS")
@@ -184,7 +184,7 @@ if [ -n "$FORK_KEY" ]; then
   ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" fork --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \
     "$(cat "$CODEX_HOME/last-thread-id")" \
     "You opened PR #$PR_NUMBER to keep that fix out of the change you were reviewing; now review it as its own PR. The workspace is a fresh checkout of its head; do not rely on earlier filesystem state or artifacts. \
-     $DIFF_READ Output the JSON review for PR #$PR_NUMBER. $INSTRUCTIONS $GITHUB_READ_CONTEXT"
+     $DIFF_READ Output the JSON review for PR #$PR_NUMBER. This activity started the review."$'\n'"$delivery"$'\n'"$INSTRUCTIONS $GITHUB_READ_CONTEXT"
 elif [ -s "$CODEX_HOME/last-thread-id" ]; then
   ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \
     "$(cat "$CODEX_HOME/last-thread-id")" \

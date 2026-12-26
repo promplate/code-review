@@ -2,7 +2,11 @@
 set -eo pipefail
 # Persist consumption only after every required publication succeeds, so a retry can replay failed delivery.
 head=$HEAD_SHA
-if [ "$SUPERSEDED" = true ] || [ -f "$RUNNER_TEMP/pr-closed" ]; then
+if [ "$SUPERSEDED" = true ]; then
+  # The successor still owes a review. Leave the last successful run's receipts intact.
+  rm -f "$CODEX_HOME/sessions/.github-published-head"
+  exit 0
+elif [ -f "$RUNNER_TEMP/pr-closed" ]; then
   head=
 elif [ -n "$PR_NUMBER" ]; then
   if ! head=$(cat "$RUNNER_TEMP/published-head") || [ -z "$head" ]; then
@@ -11,7 +15,8 @@ elif [ -n "$PR_NUMBER" ]; then
   fi
 fi
 mkdir -p "$CODEX_HOME/sessions"
-jq -Rsc 'split("\n") - [""] | reduce .[] as $id ([]; if index($id) then . else . + [$id] end) | .[-200:]' "$RUNNER_TEMP/injected-deliveries.log" > "$CODEX_HOME/sessions/.github-deliveries.json"
-# A successor still needs its own annotated review even if this run published an intermediate commit verdict.
+# Keep the trigger even after a long run, without moving it past later edits.
+jq -Rsc 'split("\n") - [""] | reduce .[] as $id ([]; (. - [$id] + [$id])[-200:])
+  | if (env.ACTIVITY_ID // "") == "" or index(env.ACTIVITY_ID) then . else [env.ACTIVITY_ID] + .[-199:] end' "$RUNNER_TEMP/injected-deliveries.log" > "$CODEX_HOME/sessions/.github-deliveries.json"
 rm -f "$CODEX_HOME/sessions/.github-published-head"
 [ -z "$head" ] || printf '%s\n' "$head" > "$CODEX_HOME/sessions/.github-published-head"

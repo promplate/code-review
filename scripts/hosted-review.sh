@@ -85,17 +85,9 @@ export DEFAULT_BRANCH
 export TRIGGER_SENDER="$(jq -r '.sender.login // "unknown"' "$GITHUB_EVENT_PATH")" TRIGGER_TYPE="$(jq -r '.sender.type // "unknown"' "$GITHUB_EVENT_PATH")"
 # The checkout must be exactly the authorized head; a cached worktree cannot silently review another revision.
 [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] || { echo 'Checkout does not match the scheduled head' >&2; exit 1; }
-# A synchronize for a head that already has a publication checkpoint is a replay, even when the
-# broker assigns a new activity identity. Comments and edits on the same head remain new activity.
-publishedHead=$(cat "$CODEX_HOME/sessions/.github-published-head" 2>/dev/null || true)
-if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -n "$publishedHead" ] && [ "$publishedHead" = "$HEAD_SHA" ] && [ "$(jq -r '.action // empty' "$GITHUB_EVENT_PATH")" = synchronize ]; then
-  finish_without_review skipped; exit 0
-fi
-# Closed PRs have delivery receipts but no new PR verdict. Reopening still needs an actual review.
-if { [ "$publishedHead" = "$HEAD_SHA" ] || [ "$PR_STATE" = closed ]; } && \
-  [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ] && jq -e --arg id "$ACTIVITY_ID" 'index($id)' "$CODEX_HOME/sessions/.github-deliveries.json" >/dev/null; then
-  finish_without_review skipped; exit 0
-fi
+activity=$("$GITHUB_ACTION_PATH/scripts/review-bun.sh" --no-env-file "$GITHUB_ACTION_PATH/scripts/activity.mjs")
+read -r GITHUB_EVENT_NAME ACTIVITY_ID handled <<< "$activity"
+if [ "$handled" = true ]; then finish_without_review skipped; exit 0; fi
 step open-check
 if [ -z "${CHECK_ID:-}" ]; then
   CHECK_ID=$(retry gh api "repos/$GITHUB_REPOSITORY/check-runs" -f name=code-review -f head_sha="$HEAD_SHA" -f status=in_progress \
@@ -140,8 +132,6 @@ if [ -f "$RUNNER_TEMP/superseded" ]; then result superseded "$(cat "$RUNNER_TEMP
 step checkpoint
 # Clear the EXIT trap's marker before posting the verdict reactions, which can still fail.
 . "$GITHUB_ACTION_PATH/scripts/finish-reactions.sh"
-# Opened/reopened events are already in the initial prompt and are filtered by live hooks.
-printf '%s\n' "$ACTIVITY_ID" >> "$RUNNER_TEMP/injected-deliveries.log"
 bash "$GITHUB_ACTION_PATH/scripts/checkpoint-review.sh"
 published=true
 result completed

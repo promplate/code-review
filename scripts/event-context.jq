@@ -38,7 +38,7 @@ def event_context($event):
     elif $event == "pull_request" and (.action | IN("review_requested", "review_request_removed")) then
       if (.requested_reviewer.login? // null | type) == "string" then {requested_reviewer: {login: .requested_reviewer.login}}
       elif (.requested_team.slug? // null | type) == "string" then {requested_team: {slug: .requested_team.slug}} else {} end
-    elif $event == "pull_request" and (.action | IN("milestoned", "demilestoned")) and (.milestone.number? // null | type) == "number" then {milestone: {number: .milestone.number}}
+    elif ($event | IN("pull_request", "issues")) and (.action | IN("milestoned", "demilestoned")) and (.milestone.number? // null | type) == "number" then {milestone: {number: .milestone.number}}
     else {} end)
   | if .action == "deleted" then del(.comment.body) else . end
   | prune;
