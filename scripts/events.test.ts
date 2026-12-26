@@ -1160,7 +1160,7 @@ test.each([["issues", "labeled"], ["issue_comment", "created"], ["issue_comment"
   const { dir, env } = fixture(), run = step("Run codex review").run;
   const user = action === "deleted" ? { login: "visitor", type: "User" } : human;
   const comment = { id: 12, body: "The triggering comment", user };
-  const activity = { action, sender: human, issue: { number: 7, html_url: "https://github.com/owner/repo/issues/7" },
+  const activity = { action, sender: human, issue: { number: 7, html_url: "https://github.com/owner/repo/issues/7", body: "An unrelated author's text" },
     ...(event === "issues" ? { label: { name: "triage", description: "Not needed in the prompt" } } : { comment }) };
   writeFileSync(join(dir, "issue.json"), JSON.stringify(activity));
   const block = run.slice(run.indexOf('if [ "$AGENT" = true ]; then'), run.indexOf("fresh() {")).replaceAll("${{ inputs.service-tier }}", "default");
@@ -1171,7 +1171,7 @@ test.each([["issues", "labeled"], ["issue_comment", "created"], ["issue_comment"
   const out = result.stdout.toString();
   expect(out).toContain("New GitHub activity on issue #7:");
   const details = event === "issues" ? { label: { name: "triage" } } : { comment: action === "deleted" ? { id: 12, user } : comment };
-  expect(JSON.parse(out.split("\n")[1])).toEqual({ event, ...activity, ...details });
+  expect(JSON.parse(out.split("\n")[1])).toEqual({ event, ...activity, ...details, issue: { number: 7, html_url: "/issues/7" } });
   if (action === "deleted") expect(out).not.toContain(comment.body);
   const receipts = join(dir, "injected-deliveries.log");
   expect(existsSync(receipts)).toBe(event === "issue_comment");
@@ -1181,6 +1181,49 @@ test.each([["issues", "labeled"], ["issue_comment", "created"], ["issue_comment"
   expect(out).not.toContain("JSON review");
   expect(out).not.toContain("--output-schema");
   expect(out).toContain(`--output-last-message\n${join(dir, "last-message.md")}\n`);
+});
+
+function triggerPrompts(event: string, body: object) {
+  const { dir, env } = fixture(), run = step("Run codex review").run;
+  writeFileSync(join(dir, "event.json"), JSON.stringify({ sender: human, ...body }));
+  const block = run.slice(run.indexOf("delivery=$(jq"), run.indexOf("fresh() {"));
+  const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", block + '\nprintf "%s\\0%s" "$OPEN" "$CONTINUE"'], {
+    env: { ...env, AGENT: "false", OVERRIDE_INSTRUCTIONS: "", PR_DIFF: "{}", GITHUB_EVENT_NAME: event === "pull_request" ? "pull_request_target" : event, EVENT_NAME: event },
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  return { dir, prompts: result.stdout.toString().split("\0") };
+}
+
+test("fresh and resumed prompts carry the same review activity as the hook", () => {
+  const pull_request = { number: 7, head: { sha: "head" } };
+  const review = { state: "changes_requested", body: "Please check the updated version.\nSecond line.", html_url: "https://github.com/owner/repo/pull/7#pullrequestreview-5" };
+  const comment = { id: 42, commit_id: "head", path: "a.ts", line: 8, body: "Still failing" };
+  const cases = [
+    ["pull_request_review", { action: "edited", pull_request, review, changes: { body: { from: "Old review" } } }],
+    ["pull_request_review_comment", { action: "created", pull_request, comment }],
+    ["pull_request_review_thread", { action: "resolved", pull_request, thread: { node_id: "thread", comments: [comment] } }],
+    ["pull_request", { action: "edited", pull_request: { ...pull_request, title: "New title", body: "Unchanged" }, changes: { title: { from: "Old" } } }],
+    ["issues", { action: "opened", issue: { number: 8, state: "open", title: "Follow-up", body: "Related to #7" } }],
+  ] as const;
+  const { contexts } = runLoggedHook(cases.map(([event, body]) => frame(event, body)).join(""));
+  expect(contexts[0].review).toEqual({ ...review, html_url: "/pull/7#pullrequestreview-5" });
+  expect(contexts[3].pull_request).toEqual({ ...pull_request, title: "New title" });
+  for (const [i, [event, body]] of cases.entries()) {
+    const { prompts } = triggerPrompts(event, body);
+    expect(prompts).toHaveLength(2);
+    for (const prompt of prompts) expect(JSON.parse(prompt.split("\n")[1]!)).toEqual(contexts[i]);
+  }
+});
+
+test("a long review thread stays intact outside the exec argument", () => {
+  const comments = [{ body: "字".repeat(50000) }, { body: "Latest reply" }];
+  const { dir, prompts } = triggerPrompts("pull_request_review_thread", { action: "resolved", pull_request: { number: 7 }, thread: { node_id: "thread", comments } });
+  const path = join(dir, "trigger-context.json");
+  for (const prompt of prompts) {
+    expect(prompt).toContain(path);
+    expect(prompt).not.toContain("字");
+  }
+  expect(JSON.parse(readFileSync(path, "utf8")).thread).toEqual({ node_id: "thread", comments });
 });
 
 test("issue runs hear only authorized comments on their own issue", () => {
