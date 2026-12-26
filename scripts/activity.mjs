@@ -6,6 +6,8 @@ const webhook = event => event === "pull_request_target" ? "pull_request" : even
 
 // Actions has no X-GitHub-Delivery. Derive the same identity from both payloads before the hook clips or omits fields.
 export function activityId(name, body, delivery, receivedAt) {
+  // Each Dashboard rerun has its own delivery even though it reuses the original webhook payload.
+  if (delivery?.startsWith("manual:")) return delivery;
   const event = webhook(name);
   const { action = "", comment, review, pull_request: pr, issue, workflow_run: run } = body;
   const subject = event === "pull_request" ? pr : event === "issues" ? issue : null;
@@ -24,8 +26,10 @@ export function activityId(name, body, delivery, receivedAt) {
     // Legacy brokers reuse a five-field hash for same-second edits. Without the stream's arrival time,
     // a hosted trigger needs the same current-text check as an Actions trigger.
     const occurrence = /^[0-9a-f]{40}$/.test(delivery) ? receivedAt && `${delivery}:${receivedAt}` : delivery;
-    const scope = hash(JSON.stringify([event, id])), editor = hash(body.sender?.login ?? "");
-    return `edit:${scope}:${Date.parse(comment?.updated_at) || 0}:${editor}:${revision}` + (occurrence ? ":" + hash(occurrence) : "");
+    // Every edit has a revision, but only a full comment can replace an unseen edit by the same writer.
+    // A title change omits the description, and a review may only have the PR's timestamp.
+    const scope = hash(JSON.stringify([event, id])), editor = comment?.updated_at && body.sender?.login ? hash(body.sender.login) : "";
+    return `edit:${scope}:${Date.parse(updated) || 0}:${editor}:${revision}` + (occurrence ? ":" + hash(occurrence) : "");
   }
 
   // PR and issue transitions can repeat with the same target and timestamp, just like thread resolutions.
@@ -53,15 +57,18 @@ function replaced(body) {
 export function consumed(receipts, id, body) {
   if (!id.startsWith("edit:")) return receipts.has(id);
   const [, scope, time, editor, revision, occurrence] = id.split(":");
-  if (occurrence && receipts.has(id)) return true;
   let last, matched = false;
   for (const receipt of receipts) {
     if (!receipt.startsWith(`edit:${scope}:`)) continue;
-    const [, , when, author, previous] = receipt.split(":");
+    const [, , when, author, previous, delivery] = receipt.split(":");
     // Only the same editor can supersede a queued edit, but anyone can change the text in between.
-    if (author === editor && Number(time) && Number(when) > Number(time)) return true;
-    if (when !== time) continue;
-    if (previous === revision) matched = true;
+    if (editor && author === editor && Number(time) && Number(when) > Number(time)) return true;
+    // Older snapshots put all non-comment edits in one bucket. Their revision still includes the timestamp.
+    if (when !== time && when !== "0") continue;
+    if (previous === revision) {
+      if (occurrence && occurrence === delivery) return true;
+      matched = true;
+    }
     last = previous;
   }
   // A new delivery of A → B after B → A matters even if the first A → B is already in the session.

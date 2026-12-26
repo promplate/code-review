@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { activityId } from "./activity.mjs";
+import { activityId, consumed } from "./activity.mjs";
 
 const root = resolve(import.meta.dir, "..");
 const scripts = process.env.REVIEW_SCRIPTS_PATH || import.meta.dir;
@@ -2946,6 +2946,37 @@ test.each([
   writeFileSync(join(dir, "sessions/.github-published-head"), "head\n");
   expect(runGate(dir, { ...vars, GITHUB_RUN_ATTEMPT: "2" })).toContain("SKIP=true");
   expect(runGate(dir, { ...vars, GITHUB_RUN_ID: "13" })).not.toContain("SKIP=true");
+});
+
+test("hosted reruns of the same comment are distinct, but retries of one rerun are not", () => {
+  const payload = { action: "manual_run", comment: { id: 9 }, sender: human };
+  const run = (id: string) => activityId("issue_comment", payload, `manual:${id}`);
+  const seen = new Set([run("one")]);
+  expect(consumed(seen, run("one"))).toBe(true);
+  expect(consumed(seen, run("two"))).toBe(false);
+});
+
+test.each(["pull_request", "issues", "pull_request_review"])("queued %s edits only need a tie-breaker within the same second", event => {
+  const edit = (from: string, body: string, second: number) => {
+    const item = { number: 7, body, updated_at: `2026-12-10T00:00:0${second}Z` };
+    const target = event === "issues" ? { issue: item } : event === "pull_request" ? { pull_request: item }
+      : { pull_request: { number: 7, updated_at: item.updated_at }, review: { id: 12, body, submitted_at: "2026-12-09T00:00:00Z" } };
+    return { action: "edited", sender: human, changes: { body: { from } }, ...target };
+  };
+  const edits = [edit("old", "A", 1), edit("A", "B", 2), edit("B", "A", 3)];
+  const seen = new Set(edits.map((payload, i) => activityId(event, payload, `webhook:${i}`)));
+  for (const payload of edits) expect(consumed(seen, activityId(event, payload), payload)).toBe(true);
+  const [first] = seen;
+  const legacy = first.split(":");
+  legacy.splice(2, 2, "0", "a".repeat(40));
+  const restored = new Set([legacy.join(":")]);
+  expect(consumed(restored, activityId(event, edits[0]), edits[0])).toBe(true);
+  // Later edits need not carry the same fields. Their timestamps alone cannot acknowledge an unseen edit.
+  const unseen = edit("before", "old", 0);
+  expect(consumed(seen, activityId(event, unseen), unseen)).toBe(false);
+  restored.add(activityId(event, edit("A", "B", 1), "webhook:other"));
+  expect(consumed(restored, first)).toBe(true);
+  expect(consumed(restored, activityId(event, edits[0]), edits[0])).toBe(false);
 });
 
 test("review thread context derives resolution from the webhook action", () => {
