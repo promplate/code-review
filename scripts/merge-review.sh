@@ -20,7 +20,10 @@ fi
 identity=
 # The full identity already requires an open PR at the published head.
 if [ "$require_ci" = false ]; then
-  read -r state head author < <(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha + " " + ((.user.login | strings) // "")' </dev/null)
+  # Check the lookup's exit status before parsing stdout, which can contain an HTTP error body.
+  pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha + " " + ((.user.login | strings) // "")' </dev/null)
+  [ -n "$pr" ] || exit 1
+  read -r state head author <<< "$pr"
   [ "$state" = open ] || { echo "::notice::Not merging: the pull request is $state."; exit 0; }
   [ "$head" = "$target" ] || { echo "::notice::Not merging: the branch moved past $target to $head."; exit 0; }
 else

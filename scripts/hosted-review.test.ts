@@ -75,6 +75,11 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
  }}}}));
 } else if(path?.endsWith('/pulls/7') && !args.includes('-X')) {
  if(mode==='initial-read-fails') process.exit(1);
+ if(mode==='merge-read-fails') {
+  console.log('{"message":"Forbidden"}');
+  console.error('gh: Forbidden (HTTP 403)');
+  process.exit(1);
+ }
  const author=mode==='merge-no-author'?null:['app-draft','merge-own'].includes(mode)?'reviewer[bot]':'author';
  if(args.includes('--jq')) {
   const query=args[args.indexOf('--jq')+1];
@@ -771,7 +776,7 @@ test("hosted draft release waits for a persisted session and preserves failed re
   expect(readFileSync(pending,"utf8")).toBe("https://github.com/owner/repo/pull/9\n");
 });
 
-test.each(["no-proposal", "merge-own", "merge-no-author"])("hosted finish does not merge %s", mode => {
+test.each(["no-proposal", "merge-own", "merge-no-author", "merge-read-fails"])("hosted finish does not merge %s", mode => {
   const setup = fixture(mode);
   writeFileSync(join(setup.temp, "result.json"), JSON.stringify({ status: "completed", published: true }));
   writeFileSync(join(setup.temp, "review.json"), JSON.stringify({ conclusion: "success", merge: mode === "no-proposal" ? null : { method: "squash", subject: "Fixture", body: "" } }));
@@ -779,6 +784,7 @@ test.each(["no-proposal", "merge-own", "merge-no-author"])("hosted finish does n
   writeFileSync(join(setup.temp, "calls"), "");
   const finish = Bun.spawnSync(["bash", join(root, "scripts/finish-hosted-review.sh")], { env: setup.env });
   expect(finish.exitCode).toBe(0);
+  expect(finish.stdout.toString().includes("::warning::")).toBe(mode === "merge-no-author" || mode === "merge-read-fails");
   const calls = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
   expect(calls).toHaveLength(mode === "no-proposal" ? 0 : 1);
   expect(calls.some(args => args[0] === "pr" && args[1] === "merge")).toBe(false);
