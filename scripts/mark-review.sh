@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 # Source to retain the reaction identifiers for cleanup.
-# The eyes marks the message this run answers: a comment gets its own reaction, while reviews have no reactions endpoint and a deleted comment has nothing to mark.
+# Reviews are reactable only through GraphQL. Removal needs the review node, not the reaction ID.
+if [ "$GITHUB_EVENT_NAME" = pull_request_review ]; then
+  export EYES_REACTION_PATH='' EYES_REACTION_ID=''
+  review_node=$(jq -r '.review.node_id // empty' "$GITHUB_EVENT_PATH")
+  if [ -z "$review_node" ]; then
+    review_id=$(jq -r '.review.id // empty' "$GITHUB_EVENT_PATH")
+    [ -n "$review_id" ] || return 0
+    review_node=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews/$review_id" --jq '.node_id // empty' </dev/null) || return 0
+  fi
+  if [ -n "$review_node" ] && id=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api graphql -f subject="$review_node" \
+    -f 'query=mutation($subject: ID!) { addReaction(input: {subjectId: $subject, content: EYES}) { reaction { id } } }' --jq '.data.addReaction.reaction.id // empty' </dev/null) && [ -n "$id" ]; then
+    export EYES_REACTION_PATH="graphql:$review_node" EYES_REACTION_ID="$id"
+  fi
+  return 0
+fi
 subject="issues/$PR_NUMBER/reactions"
 if [ "$(jq -r '.action // ""' "$GITHUB_EVENT_PATH")" != deleted ]; then
   comment=$(jq -r '.comment.id // empty' "$GITHUB_EVENT_PATH")

@@ -63,7 +63,7 @@ cleanup() {
         -f 'output[title]=Review failed' -f "output[summary]=${configure_error:-The hosted review failed before completing publication. See the hosted run for details.}" </dev/null >/dev/null || true
     fi
   fi
-  [ -z "${EYES_REACTION_PATH:-}" ] || retry --idempotent gh api "repos/$GITHUB_REPOSITORY/$EYES_REACTION_PATH" -X DELETE </dev/null >/dev/null || true
+  [ -z "${EYES_REACTION_PATH:-}" ] || bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh" || true
   rm -rf "$CODEX_HOME/.tmp"
   exit "$code"
 }
@@ -138,8 +138,8 @@ step publish-pr
 bash "$GITHUB_ACTION_PATH/scripts/publish-pr.sh"
 if [ -f "$RUNNER_TEMP/superseded" ]; then result superseded "$(cat "$RUNNER_TEMP/superseded")"; exit 0; fi
 step checkpoint
-bash "$GITHUB_ACTION_PATH/scripts/finish-reactions.sh"
-EYES_REACTION_ID= EYES_REACTION_PATH=
+# Clear the EXIT trap's marker before posting the verdict reactions, which can still fail.
+. "$GITHUB_ACTION_PATH/scripts/finish-reactions.sh"
 # Opened/reopened events are already in the initial prompt and are filtered by live hooks.
 printf '%s\n' "$ACTIVITY_ID" >> "$RUNNER_TEMP/injected-deliveries.log"
 bash "$GITHUB_ACTION_PATH/scripts/checkpoint-review.sh"
