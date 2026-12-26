@@ -91,9 +91,9 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
   }
 
   // Sibling checks share a run, but a retry can observe a new attempt even on the same head.
-  const inventory = new Map(), sharedRuns = new Set();
+  const inventory = new Map(), sharedRuns = new Set(), listedRuns = new Map();
   function readActions(path, paginated = false) {
-    if (!inventory.has(path)) inventory.set(path, api("actions/" + path, paginated));
+    if (!inventory.has(path)) inventory.set(path, listedRuns.get(path) ?? api("actions/" + path, paginated));
     else if (/^runs\/\d+$/.test(path)) sharedRuns.add(path);
     return inventory.get(path);
   }
@@ -144,25 +144,54 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
     if (s.state === "pending") pending.push(s.context);
     else if (s.state !== "success") failures.push(s.context + " (" + s.state + ")");
   }
+  function matchesPull(run) {
+    return !pull || run.event !== "pull_request" || run.pull_requests?.some((entry) =>
+      entry.id === pull.id && entry.number === pull.number && entry.head?.sha === head &&
+      entry.head.ref === pull.head.ref && entry.head.repo?.id === pull.head.repo.id &&
+      entry.base?.sha === pull.base.sha && entry.base.ref === pull.base.ref &&
+      entry.base.repo?.id === pull.base.repo.id);
+  }
+  const prefix = server + "/" + repository + "/actions/runs/";
+  const names = new Set(required.filter((r) => r.workflow && r.app_id === 15368).map((r) => r.name));
+  const runIds = new Map(), completedSuites = new Map();
+  for (const c of checks) {
+    if (!names.has(c.name) || c.app.id !== 15368 || c.app.slug !== "github-actions" || !String(c.details_url || "").startsWith(prefix)) continue;
+    const match = /^([1-9]\d*)\/job\/([1-9]\d*)$/.exec(c.details_url.slice(prefix.length));
+    if (!match || match[2] !== String(c.id)) continue;
+    runIds.set(c.id, match[1]);
+    if (completed(suiteById.get(c.check_suite.id))) completedSuites.set(match[1], c.check_suite.id);
+  }
+  // Keep active runs and the final attempt checks on direct reads. The list
+  // can supply a completed run, but never prove that one is absent.
+  if (completedSuites.size > 1) {
+    try {
+      const page = api("actions/runs?head_sha=" + head + "&per_page=100");
+      for (const run of pageRows([page], "workflow_runs")) {
+        if (positive(run.check_suite_id) && completedSuites.get(String(run.id)) === run.check_suite_id &&
+          completed(run) && jobConclusions.has(run.conclusion) && positive(run.run_attempt) && positive(run.workflow_id) &&
+          run.head_sha === head && run.repository?.full_name === repository && run.head_repository?.full_name === repository &&
+          typeof run.path === "string" && run.path && typeof run.event === "string" && run.event && matchesPull(run)) {
+          listedRuns.set("runs/" + run.id, run);
+        }
+      }
+    } catch {
+      // An unavailable, truncated or ambiguous page leaves the individual reads in place.
+      listedRuns.clear();
+    }
+  }
   for (const r of required) {
     let matching = checks.filter((c) => c.app.id === r.app_id && c.name === r.name);
     if (r.workflow) matching = matching.filter((c) => {
-      const prefix = server + "/" + repository + "/actions/runs/";
-      if (!String(c.details_url || "").startsWith(prefix)) return false;
-      const match = /^([1-9]\d*)\/job\/([1-9]\d*)$/.exec(c.details_url.slice(prefix.length));
-      if (!match || match[2] !== String(c.id) || c.app.id !== 15368 || c.app.slug !== "github-actions") return false;
-      const run = readActions("runs/" + match[1]);
-      require(String(run.id) === match[1] && run.repository?.full_name === repository && run.head_repository?.full_name === repository &&
+      const id = runIds.get(c.id);
+      if (!id) return false;
+      const run = readActions("runs/" + id);
+      require(String(run.id) === id && run.repository?.full_name === repository && run.head_repository?.full_name === repository &&
         run.head_sha === head, "Uncertain required workflow association");
       if (run.path !== r.workflow || run.event !== (r.event || "pull_request")) return false;
       const workflow = readActions("workflows/" + r.workflow.split("/").at(-1));
       require(positive(workflow.id) && workflow.id === run.workflow_id && workflow.path === r.workflow &&
         (r.workflow_id === undefined || r.workflow_id === workflow.id), "Uncertain required workflow identity");
-      if (pull && run.event === "pull_request") require(run.pull_requests?.some((entry) =>
-        entry.id === pull.id && entry.number === pull.number && entry.head?.sha === head &&
-        entry.head.ref === pull.head.ref && entry.head.repo?.id === pull.head.repo.id &&
-        entry.base?.sha === pull.base.sha && entry.base.ref === pull.base.ref &&
-        entry.base.repo?.id === pull.base.repo.id), "Uncertain required workflow PR association");
+      require(matchesPull(run), "Uncertain required workflow PR association");
       const jobs = pageRows(readActions("runs/" + run.id + "/jobs?filter=all&per_page=100", true), "jobs");
       require(run.check_suite_id === c.check_suite.id, "Required workflow belongs to a different suite");
       require(effectiveJobs(run, jobs).some((j) => j.id === c.id), "Uncertain required workflow job");

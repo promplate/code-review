@@ -38,12 +38,18 @@ function suiteInventory(checks) {
   suites.push({ id: 139928218327, head_sha: head, app: { id: 8329, slug: "vercel" }, latest_check_runs_count: 0, status: "queued", conclusion: null });
   return suites;
 }
-function fixture({ checks = structuredClone(actual), statuses = [], required = [], own = ownJob, mutate, run, jobs, suiteMutate, ownRun, ownJobs, ownAllJobs } = {}) {
+function fixture({ checks = structuredClone(actual), statuses = [], required = [], own = ownJob, mutate, run, jobs, suiteMutate, ownRun, ownJobs, ownAllJobs, pull } = {}) {
   const calls = [];
-  const config = { head, repository, server, resolveReview: () => review, ownJob: own, required };
+  const config = { head, repository, server, resolveReview: () => review, ownJob: own, required, pull };
   const suites = suiteMutate ? suiteMutate(suiteInventory(checks)) : suiteInventory(checks);
   const currentSuite = suites.find((s) => s.id === suiteIds[51773582102]);
   const jobRows = (run) => checks.filter((c) => c.details_url.startsWith(root + run + "/job/") && c.app.id === 15368).map((c) => ({ ...c, run_id: run, run_attempt: run === 51773582102 ? 1 : 2 }));
+  const before = run ?? {
+    id: 51773582115, path: ".github/workflows/before-and-after.yml", head_sha: head, check_suite_id: suiteIds[51773582115],
+    repository: { full_name: repository }, head_repository: { full_name: repository },
+    status: "completed", conclusion: "success", run_attempt: 2, event: "pull_request", workflow_id: 448, pull_requests: pull ? [pull] : [],
+  };
+  const format = { ...before, id: 51773435632, path: ".github/workflows/format.yml", workflow_id: 449, check_suite_id: suiteIds[51773435632] };
   const api = (path, paginated) => {
     calls.push([path, paginated]);
     let data;
@@ -53,11 +59,11 @@ function fixture({ checks = structuredClone(actual), statuses = [], required = [
       ? [{ total_count: suites.length, check_suites: suites.slice(0, 2) }, { total_count: suites.length, check_suites: suites.slice(2) }]
       : { total_count: suites.length };
     else if (path.includes("/status?")) data = [{ total_count: statuses.length, sha: head, state: statuses.length ? "success" : "pending", statuses }];
-    else if (path === "actions/runs/51773582115") data = run ?? {
-      id: 51773582115, path: ".github/workflows/before-and-after.yml", head_sha: head, check_suite_id: suiteIds[51773582115],
-      repository: { full_name: repository }, head_repository: { full_name: repository },
-      status: "completed", conclusion: "success", run_attempt: 2, event: "pull_request", workflow_id: 448,
-    };
+    else if (path === "actions/runs?head_sha=" + head + "&per_page=100") data = { total_count: 2, workflow_runs: [format, before] };
+    else if (path === "actions/runs/51773582115") data = before;
+    else if (path === "actions/runs/51773435632") data = format;
+    else if (path === "actions/workflows/format.yml") data = { id: 449, path: format.path };
+    else if (path === "actions/runs/51773435632/jobs?filter=all&per_page=100") data = [{ total_count: 1, jobs: jobRows(51773435632) }];
     else if (path === "actions/runs/51773582102") data = ownRun ?? {
       id: 51773582102, path: ".github/workflows/agent.yml", head_sha: head, check_suite_id: currentSuite?.id,
       repository: { full_name: repository }, head_repository: { full_name: repository },
@@ -80,6 +86,50 @@ function fixture({ checks = structuredClone(actual), statuses = [], required = [
 const green = () => structuredClone(actual).map((c) => c.id === pendingJob ? { ...c, status: "completed", conclusion: "success" } : c);
 const required = [{ name: "check", app_id: 15368, workflow: ".github/workflows/before-and-after.yml" }];
 describe("exact-head inventory", () => {
+  const list = "actions/runs?head_sha=" + head + "&per_page=100", before = "actions/runs/51773582115", format = "actions/runs/51773435632";
+  const both = [...required, { name: "format", app_id: 15368, workflow: ".github/workflows/format.yml" }];
+  const pull = { id: 42, number: 3184, head: { sha: head, ref: "feature", repo: { id: 12 } }, base: { sha: "b".repeat(40), ref: "main", repo: { id: 12 } } };
+  test("distinct workflows share one head lookup per evaluation, with separate job histories", () => {
+    const { calls, result } = fixture({ checks: green(), required: both, pull });
+    for (let n = 1; n <= 2; n++) {
+      expect(result().state).toBe("ready");
+      expect(calls.filter(([path]) => path === list)).toHaveLength(n);
+      for (const run of [before, format]) {
+        expect(calls.some(([path]) => path === run)).toBe(false);
+        expect(calls.filter(([path, paged]) => path === run + "/jobs?filter=all&per_page=100" && paged)).toHaveLength(n);
+      }
+    }
+  });
+  test("one completed run alongside an active suite still uses direct reads", () => {
+    const { calls, result } = fixture({ required: both, pull });
+    expect(result().state).toBe("pending");
+    expect(calls.some(([path]) => path === list)).toBe(false);
+  });
+  test("missing or ambiguous run metadata falls back to a direct read, which still has to match", () => {
+    for (const change of [
+      () => { throw Error("Unavailable"); },
+      ([a]) => ({ total_count: 2, workflow_runs: [a] }),
+      ([a]) => ({ total_count: 1, workflow_runs: [a] }),
+      ([a, b]) => ({ total_count: 3, workflow_runs: [a, b, b] }),
+      ...[{ pull_requests: [] }, { head_sha: "d".repeat(40) }, { run_attempt: null }, { status: "in_progress" }, { check_suite_id: 99 }].map((fields) =>
+        ([a, b]) => ({ total_count: 2, workflow_runs: [a, { ...b, ...fields }] })),
+    ]) {
+      const { calls, result } = fixture({ checks: green(), required: both, pull, mutate: (path, data) => path === list ? change(data.workflow_runs) : data });
+      expect(result().state).toBe("ready");
+      expect(calls.some(([path]) => path === list)).toBe(true);
+      expect(calls.some(([path]) => path === before)).toBe(true);
+    }
+    const missing = fixture({ checks: green(), required: both, pull, mutate: (path, data) =>
+      path === list ? { total_count: 0, workflow_runs: [] } : path === before ? { ...data, pull_requests: [] } : data });
+    expect(missing.result).toThrow("PR association");
+  });
+  test("a batched run shared by siblings still gets a fresh attempt check", () => {
+    const checks = green().map((c) => c.name === "dispatch" ? { ...c, conclusion: "success" } : c);
+    const siblings = [...both, { ...required[0], name: "dispatch" }];
+    const { calls, result } = fixture({ checks, required: siblings, pull, mutate: (path, data) => path === before ? { ...data, run_attempt: 3 } : data });
+    expect(result().state).toBe("pending");
+    expect(calls.map(([path]) => path).filter((path) => [list, before, format].includes(path))).toEqual([list, before]);
+  });
   test("required siblings share one workflow inventory and a later evaluation reads it again", () => {
     const names = ["check", "dispatch", "capture", "publish"];
     const checks = green().map((c) => names.includes(c.name) ? { ...c, conclusion: "success" } : c);
@@ -92,6 +142,7 @@ describe("exact-head inventory", () => {
     expect(result().state).toBe("ready");
     const reads = () => calls.map(([path]) => path).filter((path) => paths.includes(path));
     expect(reads()).toEqual([...paths, run]);
+    expect(calls.some(([path]) => path === list)).toBe(false);
     rerun = true;
     expect(result().state).toBe("pending");
     expect(reads()).toEqual([...paths, run, ...paths]);
