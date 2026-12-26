@@ -186,6 +186,11 @@ export function evaluateCI({ head, review, ownJob, required = [], repository, se
     if (current.run_attempt !== seen.run_attempt || current.status !== seen.status || current.conclusion !== seen.conclusion) {
       return { state: "pending", reason: "Workflow changed during CI inventory" };
     }
+    // The review run can gain another job without changing its attempt or status.
+    if (!completed(current)) {
+      const jobs = pageRows(api("actions/" + path + "/jobs?filter=all&per_page=100", true), "jobs");
+      require(ownOnly(current, jobs), "Review is no longer the only active job");
+    }
   }
   return { state: "ready" };
 }

@@ -177,6 +177,19 @@ describe("exact-head inventory", () => {
     const sibling = [{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }];
     expect(fixture({ checks: green(), required: sibling }).result().state).toBe("ready");
   });
+  test("the review attempt can gain a queued job during the required sibling lookup", () => {
+    const sibling = [{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }];
+    let queued = false;
+    const mutate = (path, data) => {
+      if (path === "actions/workflows/agent.yml") queued = true;
+      if (queued && path === "actions/runs/51773582102/jobs?filter=all&per_page=100") {
+        data[0].jobs.push({ ...data[0].jobs[0], id: 99, name: "late", status: "queued", conclusion: null });
+        data[0].total_count++;
+      }
+      return data;
+    };
+    expect(fixture({ checks: green(), required: sibling, mutate }).result).toThrow("Uncertain superseded workflow job");
+  });
   test("sole-own exception requires matching current workflow attempt, suite, repo and complete latest jobs", () => {
     const sibling = [{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }];
     const run = {
