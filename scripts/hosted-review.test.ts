@@ -522,7 +522,7 @@ test("a large review body reaches the agent without exceeding the argument limit
     review: { id: 99, state: "commented", body },
   }));
   expect(setup.run({ EVENT_NAME: "pull_request_review", ACTIVITY_WRITER: "true" }).exitCode).toBe(0);
-  const path = join(setup.temp, "trigger-activity.json");
+  const path = join(setup.temp, "trigger-context.json");
   expect(readFileSync(join(setup.temp, "prompt.txt"), "utf8")).toContain(path);
   expect(JSON.parse(readFileSync(path, "utf8")).review.body).toBe(body);
 });
