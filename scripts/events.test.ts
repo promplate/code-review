@@ -1989,6 +1989,21 @@ test.each(["issues/7/reactions/9", "issues/comments/77/reactions/9", "pulls/comm
   expect(readFileSync(join(dir, "github-env"), "utf8")).toBe("EYES_REACTION_PATH=\nEYES_REACTION_ID=\n");
 });
 
+test.each(["superseded", "patch-fails"])("Actions removes the review's eyes once on failure (%s)", mode => {
+  const { dir, env } = fixture();
+  executable(dir, "gh", '#!/usr/bin/env bash\nif [[ "$*" == *"-X PATCH"* ]]; then exit 1; fi\nprintf "%s\\n" "$*" >> "$RUNNER_TEMP/gh-args"\n');
+  const marked = { ...env, EYES_REACTION_PATH: "graphql:PRR_review", EYES_REACTION_ID: "REA_9" };
+  if (mode === "superseded") {
+    expect(Bun.spawnSync(["bash", join(scripts, "supersede.sh"), "new-head"], { env: marked }).exitCode).toBe(0);
+    Object.assign(marked, Object.fromEntries(readFileSync(env.GITHUB_ENV, "utf8").trim().split("\n").map(line => line.split("="))));
+    writeFileSync(join(dir, "check-publication-attempted"), "");
+  }
+  const close = rawStep("Close check run on failure or cancellation").run.replace(/\$\{\{[^}]+\}\}/g, "");
+  const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", close], { env: marked });
+  expect(result.exitCode).toBe(mode === "superseded" ? 0 : 1);
+  expect(readFileSync(join(dir, "gh-args"), "utf8").trim().split("\n")).toEqual([expect.stringMatching(/subject=PRR_review .*removeReaction\(/)]);
+});
+
 test("an unfinished check is reused only when no live review owns it", () => {
   const { dir, env } = fixture();
   executable(dir, "gh", `#!${process.execPath}

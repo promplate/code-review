@@ -4,4 +4,4 @@ set -eo pipefail
 [ -z "${GITHUB_ENV:-}" ] || echo "SUPERSEDED=true" >> "$GITHUB_ENV"
 printf '%s\n' "$1" > "$RUNNER_TEMP/superseded"
 # Hosted reviews already clean up in their EXIT trap.
-[ "${REVIEW_HOSTED:-}" = true ] || bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh" || true
+[ "${REVIEW_HOSTED:-}" = true ] || [ -z "$EYES_REACTION_PATH" ] || bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh" || true

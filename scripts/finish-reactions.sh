@@ -6,8 +6,9 @@ set -eo pipefail
   | while read -r id; do bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions/$id -X DELETE </dev/null; done
 # The temporary eyes may be on a comment or review rather than the PR body.
 bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh"
-if [ -n "${GITHUB_ENV:-}" ]; then printf "EYES_REACTION_PATH=\nEYES_REACTION_ID=\n" >> "$GITHUB_ENV"; fi
-[ ! -f "$RUNNER_TEMP/pr-closed" ] || exit 0
-jq -r '.reactions | unique[]' "$RUNNER_TEMP/review.json" | while read -r reaction; do
-  bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions -f content="$reaction" </dev/null
-done
+EYES_REACTION_ID= EYES_REACTION_PATH=
+if [ ! -f "$RUNNER_TEMP/pr-closed" ]; then
+  jq -r '.reactions | unique[]' "$RUNNER_TEMP/review.json" | while read -r reaction; do
+    bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions -f content="$reaction" </dev/null
+  done
+fi
