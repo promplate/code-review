@@ -33,6 +33,8 @@ if(args[0]==="api"){
   if(env.TEST_CASE==="final-identity-unavailable"&&count===4)process.exit(1);
   if(env.TEST_CASE==="initial-exhausted"||(env.TEST_CASE==="initial-retry"&&!count)){console.error("Bad Gateway (HTTP 502)");process.exit(1)}
   value=env.TEST_CASE==="move-base"&&count?{...pull,base:{...pull.base,sha:"c".repeat(40)}}:pull;
+  if(env.TEST_CASE==="hosted-own")value.user={login:env.BOT_LOGIN};
+  if(env.TEST_CASE==="hosted-other")value.user={login:"author"};
   if(env.TEST_CASE==="closed")value={...pull,state:"closed"};
   if(env.TEST_CASE==="moved")value={...pull,head:{...pull.head,sha:"e".repeat(40)}};
   if((env.TEST_CASE==="retarget-after-policy"&&policyChecked)||(env.TEST_CASE==="retarget-after-retry"&&attempted))value={...pull,base:{...pull.base,ref:"release",sha:"c".repeat(40)}};
@@ -144,7 +146,7 @@ function run(scenario: string, strict = true, policy = true) {
       expect(payload.head_sha).toBe(head);
       expect(payload.details_url).toBe(details || "https://github.com/promplate/platform/actions/runs/51773582102");
     }
-    const result = Bun.spawnSync(["bash", join(root, "scripts/merge-review.sh")], { env, timeout: 15000 });
+    const result = Bun.spawnSync(["bash", join(root, "scripts/merge-review.sh"), ...(scenario.startsWith("hosted-") ? ["--skip-own-pr"] : [])], { env, timeout: 15000 });
     const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
     return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
       pulls: calls.filter((args) => args[1] === "repos/promplate/platform/pulls/3184"),
@@ -221,6 +223,17 @@ test("existing consumers without opt-in retain prior behavior", () => {
   }
 });
 
+test("strict hosted merges bind the author to the initial PR read", () => {
+  for (const scenario of ["hosted-own", "hosted-missing"]) {
+    const held = run(scenario);
+    expect(held.pulls).toHaveLength(1);
+    expect(held.inventories).toHaveLength(0);
+    expect(held.merges).toHaveLength(0);
+  }
+  const other = run("hosted-other");
+  expect(other.pulls).toHaveLength(5);
+  expect(other.merges).toHaveLength(1);
+});
 test("private repository PR metadata uses existing App authorization, not the inventory-only token", () => {
   const result = run("private-repo", true, true);
   expect(result.code).toBe(0);

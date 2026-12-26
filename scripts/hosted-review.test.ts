@@ -75,14 +75,15 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
  }}}}));
 } else if(path?.endsWith('/pulls/7') && !args.includes('-X')) {
  if(mode==='initial-read-fails') process.exit(1);
+ const author=mode==='merge-no-author'?null:['app-draft','merge-own'].includes(mode)?'reviewer[bot]':'author';
  if(args.includes('--jq')) {
   const query=args[args.indexOf('--jq')+1];
   const moved=mode==='moved'||mode==='stale-verdict'||(mode.startsWith('moved-on-retry')&&existsSync(temp+'/retried'));
   const head=moved?'new-head':mode==='pr-lag'?'previous':process.env.HEAD_SHA;
-  console.log(query==='.user.login'?'author':query.includes('.state')?(mode.startsWith('closed')?'closed ':'open ')+head:head);
+  console.log(query==='.user.login'?author:query.includes('.state')?(mode.startsWith('closed')?'closed ':'open ')+head+(query.includes('.user.login')?' '+(author||''):''):head);
   process.exit(0);
  }
- console.log(JSON.stringify({state:mode==='closed'?'closed':'open',head:{sha:mode==='initial-moved'?'new-head':mode==='pr-lag'?'previous':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:mode==='app-draft'?'reviewer[bot]':'author'},draft:mode==='app-draft'}));
+ console.log(JSON.stringify({state:mode==='closed'?'closed':'open',head:{sha:mode==='initial-moved'?'new-head':mode==='pr-lag'?'previous':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:author},draft:mode==='app-draft'}));
 } else if(path==='repos/owner/repo/git/ref/heads/feature') {
  const moved=mode==='initial-moved'||mode==='branch-moved'||((mode==='moved'||mode==='stale-verdict')&&existsSync(temp+'/prompt.txt'))||(mode.startsWith('moved-on-retry')&&existsSync(temp+'/retried'));
  console.log(JSON.stringify({object:{sha:moved?'new-head':process.env.HEAD_SHA}}));
@@ -770,14 +771,29 @@ test("hosted draft release waits for a persisted session and preserves failed re
   expect(readFileSync(pending,"utf8")).toBe("https://github.com/owner/repo/pull/9\n");
 });
 
+test.each(["no-proposal", "merge-own", "merge-no-author"])("hosted finish does not merge %s", mode => {
+  const setup = fixture(mode);
+  writeFileSync(join(setup.temp, "result.json"), JSON.stringify({ status: "completed", published: true }));
+  writeFileSync(join(setup.temp, "review.json"), JSON.stringify({ conclusion: "success", merge: mode === "no-proposal" ? null : { method: "squash", subject: "Fixture", body: "" } }));
+  writeFileSync(join(setup.temp, "published-head"), setup.head);
+  writeFileSync(join(setup.temp, "calls"), "");
+  const finish = Bun.spawnSync(["bash", join(root, "scripts/finish-hosted-review.sh")], { env: setup.env });
+  expect(finish.exitCode).toBe(0);
+  const calls = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  expect(calls).toHaveLength(mode === "no-proposal" ? 0 : 1);
+  expect(calls.some(args => args[0] === "pr" && args[1] === "merge")).toBe(false);
+});
+
 test.each(["merge", "merge-fails"])("hosted %s waits for persistence and preserves the completed review", mode => {
   const setup=fixture(mode);
   expect(setup.run().exitCode).toBe(0);
   const calls=()=>readFileSync(join(setup.temp,"calls"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
   expect(calls().some(args=>args[0]==="pr"&&args[1]==="merge")).toBe(false);
+  const publishedCalls = calls().length;
   rmSync(join(setup.state, "sessions/.github-published-head"));
   const finish=Bun.spawnSync(["bash",join(root,"scripts/finish-hosted-review.sh")],{env:setup.env});
   expect(finish.exitCode).toBe(0);
+  expect(calls().slice(publishedCalls).filter(args => args[1] === "repos/owner/repo/pulls/7")).toHaveLength(1);
   const merges = calls().filter(args => args[0] === "pr" && args[1] === "merge");
   expect(merges.length).toBeGreaterThan(0);
   expect(merges[0].slice(-2)).toEqual(["--match-head-commit", setup.head]);
