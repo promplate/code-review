@@ -59,7 +59,17 @@ if(args[0]==="api"){
    const autofix=env.TEST_CASE?.startsWith("autofix");
    const exactReview=autofix?{...JSON.parse(readFileSync(dir+"/autofix-check","utf8")),id:160056680149,app:review.app,check_suite:review.check_suite}:review;
    const checks=autofix?[exactReview,ci]:[exactReview,ownJob,sibling,ci];
-   if(path.includes("/check-runs?"))value={total_count:checks.length,check_runs:checks};
+   if(path.includes("/check-runs?")){
+    if(env.TEST_CASE==="review-page-two"){
+      if(!args.includes("--paginate"))process.exit(1);
+      console.log(JSON.stringify({total_count:checks.length,check_runs:checks.slice(1)}));
+      value={total_count:checks.length,check_runs:[exactReview]};
+    }else{
+      if(env.TEST_CASE==="wrong-review-app")exactReview.app={...review.app,slug:"unrelated"};
+      if(env.TEST_CASE==="wrong-review-attempt")exactReview.details_url=own+"?pr=3184&attempt=2";
+      value={total_count:checks.length,check_runs:checks};
+    }
+   }
    else{
     const suites=[
       {id:review.check_suite.id,head_sha:h,app:review.app,latest_check_runs_count:1,status:"completed",conclusion:"success"},
@@ -134,6 +144,7 @@ function run(scenario: string, strict = true, policy = true) {
     return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
       pulls: calls.filter((args) => args[1] === "repos/promplate/platform/pulls/3184"),
       merges: calls.filter((args) => args[0] === "pr" && args[1] === "merge"),
+      checkReads: calls.filter((args) => args[1] === "repos/promplate/platform/check-runs/160056680148"),
       inventories: calls.filter((args) => args[1]?.includes("/check-runs?")) };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
@@ -176,6 +187,7 @@ test("every actual merge retry re-reads exact CI after backoff", () => {
     expect(retry.code).toBe(0);
     expect(retry.merges).toHaveLength(1);
     expect(retry.inventories).toHaveLength(2);
+    expect(retry.checkReads).toHaveLength(0);
     expect(retry.pulls.some((args) => args.includes("--jq"))).toBe(false);
     expect(retry.stderr).toContain("Exact-head CI merge deferred: check");
   }
@@ -210,8 +222,17 @@ test("private repository PR metadata uses existing App authorization, not the in
   expect(result.merges).toHaveLength(1);
   expect(result.inventories).toHaveLength(1);
 });
+test("reuse the exact review from any inventory page and reject mismatches without a second lookup", () => {
+  for (const scenario of ["review-page-two", "wrong-review-app", "wrong-review-attempt"]) {
+    const result = run(scenario);
+    expect(result.inventories).toHaveLength(1);
+    expect(result.checkReads).toHaveLength(0);
+    expect(result.merges).toHaveLength(scenario === "review-page-two" ? 1 : 0);
+  }
+});
 test("current invocation's actual published autofixed head check is recognized, not the original check ID", () => {
   const result = run("autofix", true, true);
+  expect(result.checkReads).toHaveLength(1);
   expect(result.code).toBe(0);
   expect(result.merges).toHaveLength(1);
 });

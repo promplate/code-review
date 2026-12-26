@@ -40,7 +40,7 @@ function suiteInventory(checks) {
 }
 function fixture({ checks = structuredClone(actual), statuses = [], required = [], own = ownJob, mutate, run, jobs, suiteMutate, ownRun, ownJobs, ownAllJobs } = {}) {
   const calls = [];
-  const config = { head, repository, server, review, ownJob: own, required };
+  const config = { head, repository, server, resolveReview: () => review, ownJob: own, required };
   const suites = suiteMutate ? suiteMutate(suiteInventory(checks)) : suiteInventory(checks);
   const currentSuite = suites.find((s) => s.id === suiteIds[51773582102]);
   const jobRows = (run) => checks.filter((c) => c.details_url.startsWith(root + run + "/job/") && c.app.id === 15368).map((c) => ({ ...c, run_id: run, run_attempt: run === 51773582102 ? 1 : 2 }));

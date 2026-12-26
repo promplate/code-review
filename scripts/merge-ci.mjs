@@ -23,14 +23,16 @@ function pageRows(pages, key, limit = 1000) {
 // A check may be skipped by GitHub's actual workflow condition, or neutral.
 // Required checks must separately be present and actually successful. Review
 // authorization is always an exact successful check, never a skipped one.
-export function evaluateCI({ head, review, ownJob, required = [], repository, server, pull }, api) {
-  require(sha.test(head) && positive(review.appId) && typeof review.slug === "string" &&
-    typeof review.detailsURL === "string" && review.detailsURL.startsWith(server + "/" + repository + "/actions/runs/"), "Invalid reviewed CI identity");
+export function evaluateCI({ head, resolveReview, ownJob, required = [], repository, server, pull }, api) {
+  require(sha.test(head), "Invalid reviewed head");
   require(Array.isArray(required) && required.every((r) => positive(r.app_id) && typeof r.name === "string" && r.name &&
     (r.workflow === undefined || /^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(r.workflow)) &&
     (r.event === undefined || (r.workflow && ["pull_request", "push"].includes(r.event))) &&
     (r.workflow_id === undefined || (r.workflow && positive(r.workflow_id)))), "Invalid configured required checks");
   const checks = pageRows(api("commits/" + head + "/check-runs?filter=latest&per_page=100", true), "check_runs");
+  const review = resolveReview(checks);
+  require(positive(review.appId) && typeof review.slug === "string" &&
+    typeof review.detailsURL === "string" && review.detailsURL.startsWith(server + "/" + repository + "/actions/runs/"), "Invalid reviewed CI identity");
   // Rerequesting a run resets its suite to queued but does not update the
   // existing check run. Inspect complete suite state, not just its count.
   const suites = pageRows(api("commits/" + head + "/check-suites?per_page=100", true), "check_suites");
@@ -232,12 +234,16 @@ function main() {
     pull.draft === false && pull.head?.sha === head && pull.head?.repo?.full_name === repository &&
     pull.base?.repo?.full_name === repository && sha.test(pull.base?.sha) &&
     positive(pull.head.repo.id) && pull.head.repo.id === pull.base.repo.id, "Uncertain current PR");
-  const check = api("check-runs/" + env.CHECK_ID);
-  const slug = env.BOT_LOGIN.slice(0, -5);
-  require(String(check.id) === env.CHECK_ID && check.app?.slug === slug && check.name === "code-review" &&
-    check.details_url === reviewURL && positive(check.app.id), "Uncertain current review check identity");
+  function resolveReview(checks) {
+    // After an autofix the original check can belong to a different head.
+    const check = checks.find((c) => String(c.id) === env.CHECK_ID) ?? api("check-runs/" + env.CHECK_ID);
+    const slug = env.BOT_LOGIN.slice(0, -5);
+    require(String(check.id) === env.CHECK_ID && check.app?.slug === slug && check.name === "code-review" &&
+      check.details_url === reviewURL && positive(check.app.id), "Uncertain current review check identity");
+    return { appId: check.app.id, slug, detailsURL: reviewURL };
+  }
   const result = evaluateCI({
-    head, repository, server, pull, review: { appId: check.app.id, slug, detailsURL: reviewURL },
+    head, repository, server, pull, resolveReview,
     ownJob: { id: Number(env.JOB_CHECK_RUN_ID), detailsURL, runAttempt: Number(env.GITHUB_RUN_ATTEMPT) },
     required: JSON.parse(env.MERGE_CI_REQUIRED_CHECKS || "[]"),
   }, api);
