@@ -3,5 +3,5 @@
 set -eo pipefail
 [ -z "${GITHUB_ENV:-}" ] || echo "SUPERSEDED=true" >> "$GITHUB_ENV"
 printf '%s\n' "$1" > "$RUNNER_TEMP/superseded"
-# Cleanup is best-effort: a rejected reaction must not keep a valid verdict from publishing.
-[ -z "$EYES_REACTION_ID" ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api "repos/$GITHUB_REPOSITORY/$EYES_REACTION_PATH" -X DELETE </dev/null || true
+# Hosted reviews already clean up in their EXIT trap.
+[ "${REVIEW_HOSTED:-}" = true ] || [ -z "$EYES_REACTION_PATH" ] || bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh" || true

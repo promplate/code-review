@@ -1055,7 +1055,8 @@ const expandStep = (entry: any) => {
   }
   return entry;
 };
-const step = (name: string) => expandStep((Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")) as any).runs.steps.find((s: any) => s.name === name));
+const rawStep = (name: string) => (Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")) as any).runs.steps.find((s: any) => s.name === name);
+const step = (name: string) => expandStep(rawStep(name));
 
 test.each([
   [500, "do_read_limit", "HTTP 500, Cloudflare Durable Objects daily row read limit exceeded"],
@@ -1952,24 +1953,35 @@ test("the eyes reaction marks the message that triggered the review", () => {
   executable(dir, "gh", `#!${process.execPath}
 import { appendFileSync } from "node:fs";
 appendFileSync(process.env.RUNNER_TEMP + "/gh-args", process.argv.slice(2).join(" ") + "\\n");
-console.log("9");
+if (process.argv.includes("subject=PRR_missing")) process.exit(1);
+const response = process.argv.includes("graphql") ? { data: { addReaction: { reaction: { id: "REA_9" } } } } : { id: 9, node_id: "PRR_review" };
+const query = process.argv[process.argv.indexOf("--jq") + 1];
+console.log(Bun.spawnSync(["jq", "-r", query], { stdin: Buffer.from(JSON.stringify(response)) }).stdout.toString().trim());
 `);
-  const commands = step("Mark PR as reviewing").run.replaceAll("${{ github.repository }}", "owner/repo").replace(/\$\{\{[^}]*\}\}/g, "");
+  const commands = rawStep("Mark PR as reviewing").run;
   const run = (event: object, name: string) => {
     writeFileSync(join(dir, "event.json"), JSON.stringify(event));
     writeFileSync(join(dir, "github-env"), "");
     writeFileSync(join(dir, "gh-args"), "");
     const result = Bun.spawnSync(["bash", "-ec", commands], { env: { ...env, GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: join(dir, "event.json"), GITHUB_ENV: join(dir, "github-env"), PR_NUMBER: "7" } });
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
     return { args: readFileSync(join(dir, "gh-args"), "utf8"), env: readFileSync(join(dir, "github-env"), "utf8") };
   };
   const comment = run({ action: "created", comment: { id: 77 } }, "issue_comment");
   expect(comment.args).toContain("repos/owner/repo/issues/comments/77/reactions");
   expect(comment.env).toContain("EYES_REACTION_PATH=issues/comments/77/reactions/9");
   expect(run({ action: "created", comment: { id: 77 } }, "pull_request_review_comment").args).toContain("pulls/comments/77/reactions");
-  // A deleted comment has nothing to mark, and a review has no reactions endpoint of its own.
   expect(run({ action: "deleted", comment: { id: 77 } }, "issue_comment").args).toContain("repos/owner/repo/issues/7/reactions");
-  expect(run({ action: "submitted", review: { id: 5 } }, "pull_request_review").args).toContain("repos/owner/repo/issues/7/reactions");
+  const review = run({ action: "submitted", review: { id: 5, node_id: "PRR_review" } }, "pull_request_review");
+  expect(review.args.trim()).toMatch(/^api graphql .*subject=PRR_review .*addReaction\(.*content: EYES.*$/);
+  expect(review.env).toBe("EYES_REACTION_PATH=graphql:PRR_review\nEYES_REACTION_ID=REA_9\n");
+  const lookup = run({ action: "edited", review: { id: 5 } }, "pull_request_review");
+  expect(lookup.args).toContain("repos/owner/repo/pulls/7/reviews/5");
+  expect(lookup.env).toBe(review.env);
+  const missing = run({ action: "edited", review: { node_id: "PRR_missing" } }, "pull_request_review");
+  expect(missing.args).toContain("subject=PRR_missing");
+  expect(missing.args).not.toContain("issues/7/reactions");
+  expect(missing.env).toBe("EYES_REACTION_PATH=\nEYES_REACTION_ID=\n");
 });
 
 test("a comment deleted before the reaction is posted falls back to the PR body", () => {
@@ -1986,7 +1998,7 @@ test("a comment deleted before the reaction is posted falls back to the PR body"
   }
 });
 
-test.each(["issues/7/reactions/9", "issues/comments/77/reactions/9", "pulls/comments/77/reactions/9", ""])("finish reactions removes the temporary eyes at most once (%s)", path => {
+test.each(["issues/7/reactions/9", "issues/comments/77/reactions/9", "pulls/comments/77/reactions/9", "graphql:PRR_review", ""])("finish reactions removes the temporary eyes at most once (%s)", path => {
   const { dir, env } = fixture();
   const user = { login: env.BOT_LOGIN };
   const reactions = [{ id: 10, content: "-1", user }, { id: 11, content: "+1", user }, { id: 12, content: "-1", user: bot }];
@@ -1995,17 +2007,33 @@ test.each(["issues/7/reactions/9", "issues/comments/77/reactions/9", "pulls/comm
   writeFileSync(join(dir, "reactions.json"), JSON.stringify(reactions));
   executable(dir, "gh", '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$RUNNER_TEMP/gh-args"\nif [[ "$*" == *--paginate* ]]; then cat "$RUNNER_TEMP/reactions.json"; fi\n');
   const result = Bun.spawnSync(["bash", join(scripts, "finish-reactions.sh")], {
-    env: { ...env, EYES_REACTION_PATH: path, EYES_REACTION_ID: path ? "9" : "" }, timeout: 3000,
+    env: { ...env, EYES_REACTION_PATH: path, EYES_REACTION_ID: path ? (path.startsWith("graphql:") ? "REA_9" : "9") : "" }, timeout: 3000,
   });
   expect(result.exitCode).toBe(0);
   expect(result.stderr.toString()).toBe("");
+  const remove = path.startsWith("graphql:") ? expect.stringMatching(/^api graphql .*subject=PRR_review .*removeReaction\(.*content: EYES/) : "api repos/owner/repo/" + path + " -X DELETE";
   expect(readFileSync(join(dir, "gh-args"), "utf8").trim().split("\n")).toEqual([
     "api repos/owner/repo/issues/7/reactions?per_page=100 --paginate",
     "api repos/owner/repo/issues/7/reactions/10 -X DELETE",
-    ...(path ? ["api repos/owner/repo/" + path + " -X DELETE"] : []),
+    ...(path ? [remove] : []),
     "api repos/owner/repo/issues/7/reactions -f content=+1",
   ]);
   expect(readFileSync(join(dir, "github-env"), "utf8")).toBe("EYES_REACTION_PATH=\nEYES_REACTION_ID=\n");
+});
+
+test.each(["superseded", "patch-fails"])("Actions removes the review's eyes once on failure (%s)", mode => {
+  const { dir, env } = fixture();
+  executable(dir, "gh", '#!/usr/bin/env bash\nif [[ "$*" == *"-X PATCH"* ]]; then exit 1; fi\nprintf "%s\\n" "$*" >> "$RUNNER_TEMP/gh-args"\n');
+  const marked = { ...env, EYES_REACTION_PATH: "graphql:PRR_review", EYES_REACTION_ID: "REA_9" };
+  if (mode === "superseded") {
+    expect(Bun.spawnSync(["bash", join(scripts, "supersede.sh"), "new-head"], { env: marked }).exitCode).toBe(0);
+    Object.assign(marked, Object.fromEntries(readFileSync(env.GITHUB_ENV, "utf8").trim().split("\n").map(line => line.split("="))));
+    writeFileSync(join(dir, "check-publication-attempted"), "");
+  }
+  const close = rawStep("Close check run on failure or cancellation").run.replace(/\$\{\{[^}]+\}\}/g, "");
+  const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", close], { env: marked });
+  expect(result.exitCode).toBe(mode === "superseded" ? 0 : 1);
+  expect(readFileSync(join(dir, "gh-args"), "utf8").trim().split("\n")).toEqual([expect.stringMatching(/subject=PRR_review .*removeReaction\(/)]);
 });
 
 test("an unfinished check is reused only when no live review owns it", () => {

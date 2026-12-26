@@ -80,6 +80,33 @@ function fixture({ checks = structuredClone(actual), statuses = [], required = [
 const green = () => structuredClone(actual).map((c) => c.id === pendingJob ? { ...c, status: "completed", conclusion: "success" } : c);
 const required = [{ name: "check", app_id: 15368, workflow: ".github/workflows/before-and-after.yml" }];
 describe("exact-head inventory", () => {
+  test("required siblings share one workflow inventory and a later evaluation reads it again", () => {
+    const names = ["check", "dispatch", "capture", "publish"];
+    const checks = green().map((c) => names.includes(c.name) ? { ...c, conclusion: "success" } : c);
+    const siblings = names.map((name) => ({ ...required[0], name }));
+    const run = "actions/runs/51773582115";
+    const paths = [run, "actions/workflows/before-and-after.yml", run + "/jobs?filter=all&per_page=100"];
+    let rerun = false;
+    const { calls, result } = fixture({ checks, required: siblings, mutate: (path, data) =>
+      rerun && path === run ? { ...data, status: "in_progress", conclusion: null } : data });
+    expect(result().state).toBe("ready");
+    const reads = () => calls.map(([path]) => path).filter((path) => paths.includes(path));
+    expect(reads()).toEqual([...paths, run]);
+    rerun = true;
+    expect(result().state).toBe("pending");
+    expect(reads()).toEqual([...paths, run, ...paths]);
+    expect(fixture({ checks, required: [...siblings, { ...siblings[1], workflow_id: 449 }] }).result).toThrow("workflow identity");
+  });
+  test("a same-head rerun during shared inventory invalidates even another successful attempt", () => {
+    const siblings = [...required, { ...required[0], name: "dispatch" }];
+    const checks = green().map((c) => c.name === "dispatch" ? { ...c, conclusion: "success" } : c);
+    for (const change of [{ run_attempt: 3 }, { status: "queued", conclusion: null }, { conclusion: "failure" }]) {
+      let reads = 0;
+      const { result } = fixture({ checks, required: siblings, mutate: (path, data) =>
+        path === "actions/runs/51773582115" && ++reads > 1 ? { ...data, ...change } : data });
+      expect(result().state).toBe("pending");
+    }
+  });
   test("observed #3184 pending rerun prevents merge until the exact job succeeds", () => {
     expect(fixture().result().state).toBe("pending");
     expect(fixture({ checks: green() }).result()).toEqual({ state: "ready" });
@@ -149,6 +176,19 @@ describe("exact-head inventory", () => {
   test("required successful sibling in own workflow is ready while only exact current review job is active", () => {
     const sibling = [{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }];
     expect(fixture({ checks: green(), required: sibling }).result().state).toBe("ready");
+  });
+  test("the review attempt can gain a queued job during the required sibling lookup", () => {
+    const sibling = [{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }];
+    let queued = false;
+    const mutate = (path, data) => {
+      if (path === "actions/workflows/agent.yml") queued = true;
+      if (queued && path === "actions/runs/51773582102/jobs?filter=all&per_page=100") {
+        data[0].jobs.push({ ...data[0].jobs[0], id: 99, name: "late", status: "queued", conclusion: null });
+        data[0].total_count++;
+      }
+      return data;
+    };
+    expect(fixture({ checks: green(), required: sibling, mutate }).result).toThrow("Uncertain superseded workflow job");
   });
   test("sole-own exception requires matching current workflow attempt, suite, repo and complete latest jobs", () => {
     const sibling = [{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }];

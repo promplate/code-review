@@ -95,8 +95,11 @@ if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
  }
  else console.log('[]');
 } else if(path?.includes('/files?')) console.log('{}');
+else if(path==='graphql' && args.some(arg=>arg.includes('addReaction('))) console.log('REA_9');
+else if(mode==='missing-eyes' && path==='graphql' && args.some(arg=>arg.includes('removeReaction('))) process.exit(1);
 else if(path==='graphql') console.log(JSON.stringify({data:{repository:{pullRequest:{reviewThreads:{nodes:[]}}}}}));
 else if(path?.includes('/reactions?')) console.log('[]');
+else if(mode==='reaction-fails' && args.includes('content=+1')) process.exit(1);
 else if(path?.endsWith('/reactions')) console.log('9');
 else if(path?.endsWith('/check-runs') && args.includes('--jq')) console.log('10');
 else if(mode==='start-reset' && args.includes('status=in_progress') && !existsSync(temp+'/reset')) {
@@ -449,6 +452,21 @@ test("a head that moves during hosted review is superseded without publishing a 
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"superseded",currentHead:"new-head",published:false});
   expect(Bun.file(join(setup.temp,"reviews")).size).toBe(0);
+});
+
+test.each(["success", "moved", "publish-fails", "reaction-fails", "missing-eyes"])("hosted reviews try to remove the triggering review's eyes once on %s", mode => {
+  const setup = fixture(mode);
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "edited", pull_request: { number: 7, head: { sha: setup.head } }, review: { node_id: "PRR_review" }, sender: { login: "author", type: "User" } }));
+  const result = setup.run({ EVENT_NAME: "pull_request_review" });
+  expect(result.exitCode === 0).toBe(!mode.endsWith("-fails"));
+  const calls = readFileSync(join(setup.temp, "calls"), "utf8");
+  const reactions = calls.split("\n").filter(line => line.includes("subject=PRR_review"));
+  expect(reactions).toEqual([expect.stringContaining("addReaction("), expect.stringContaining("removeReaction(")]);
+  if (mode === "reaction-fails") expect(calls).toContain("content=+1");
+  if (mode === "missing-eyes") {
+    expect(result.stderr.toString()).toContain("Could not remove the temporary eyes");
+    expect(calls).toContain("content=+1");
+  }
 });
 
 test("a hosted review follows the live branch ref while the pull request API still reports the prior head", () => {
