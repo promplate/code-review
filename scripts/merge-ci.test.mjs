@@ -89,11 +89,11 @@ describe("exact-head inventory", () => {
   const list = "actions/runs?head_sha=" + head + "&per_page=100", before = "actions/runs/51773582115", format = "actions/runs/51773435632";
   const both = [...required, { name: "format", app_id: 15368, workflow: ".github/workflows/format.yml" }];
   const pull = { id: 42, number: 3184, head: { sha: head, ref: "feature", repo: { id: 12 } }, base: { sha: "b".repeat(40), ref: "main", repo: { id: 12 } } };
-  test("distinct workflows share one head lookup per evaluation, with separate job histories", () => {
+  test("distinct workflows share the initial and final head lookups, with separate job histories", () => {
     const { calls, result } = fixture({ checks: green(), required: both, pull });
     for (let n = 1; n <= 2; n++) {
       expect(result().state).toBe("ready");
-      expect(calls.filter(([path]) => path === list)).toHaveLength(n);
+      expect(calls.filter(([path]) => path === list)).toHaveLength(2 * n);
       for (const run of [before, format]) {
         expect(calls.some(([path]) => path === run)).toBe(false);
         expect(calls.filter(([path, paged]) => path === run + "/jobs?filter=all&per_page=100" && paged)).toHaveLength(n);
@@ -123,12 +123,41 @@ describe("exact-head inventory", () => {
       path === list ? { total_count: 0, workflow_runs: [] } : path === before ? { ...data, pull_requests: [] } : data });
     expect(missing.result).toThrow("PR association");
   });
+  test("a single required job can queue a rerun while another workflow's jobs are being read", () => {
+    for (const incomplete of [false, true]) {
+      let queued = false;
+      const rerun = (run) => ({ ...run, status: "queued", conclusion: null });
+      const { calls, result } = fixture({ checks: green(), required: both, pull, mutate: (path, data) => {
+        if (path.startsWith(before + "/jobs?")) queued = true;
+        if (queued && path === format) return rerun(data);
+        if (queued && path === list) {
+          const [old, other] = data.workflow_runs;
+          return { total_count: 2, workflow_runs: incomplete ? [other] : [other, rerun(old)] };
+        }
+        return data;
+      } });
+      expect(result().state).toBe("pending");
+      expect(calls.some(([path]) => path === format)).toBe(incomplete);
+    }
+  });
   test("a batched run shared by siblings still gets a fresh attempt check", () => {
     const checks = green().map((c) => c.name === "dispatch" ? { ...c, conclusion: "success" } : c);
     const siblings = [...both, { ...required[0], name: "dispatch" }];
-    const { calls, result } = fixture({ checks, required: siblings, pull, mutate: (path, data) => path === before ? { ...data, run_attempt: 3 } : data });
+    let reads = 0;
+    const { calls, result } = fixture({ checks, required: siblings, pull, mutate: (path, data) => {
+      if (path === list && ++reads === 2) data.workflow_runs[1] = { ...data.workflow_runs[1], run_attempt: 3 };
+      return data;
+    } });
     expect(result().state).toBe("pending");
-    expect(calls.map(([path]) => path).filter((path) => [list, before, format].includes(path))).toEqual([list, before]);
+    expect(calls.map(([path]) => path).filter((path) => [list, before, format].includes(path))).toEqual([list, list]);
+  });
+  test("a missing final row needs a fresh direct read with the same PR association", () => {
+    let reads = 0;
+    const { result } = fixture({ checks: green(), required: both, pull, mutate: (path, data) => {
+      if (path === list && ++reads === 2) return { total_count: 1, workflow_runs: data.workflow_runs.slice(1) };
+      return path === format ? { ...data, pull_requests: [] } : data;
+    } });
+    expect(result).toThrow("workflow identity");
   });
   test("required siblings share one workflow inventory and a later evaluation reads it again", () => {
     const names = ["check", "dispatch", "capture", "publish"];

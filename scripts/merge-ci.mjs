@@ -161,22 +161,28 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
     runIds.set(c.id, match[1]);
     if (completed(suiteById.get(c.check_suite.id))) completedSuites.set(match[1], c.check_suite.id);
   }
-  // Keep active runs and the final attempt checks on direct reads. The list
-  // can supply a completed run, but never prove that one is absent.
-  if (completedSuites.size > 1) {
+  // The list can supply a run, but never prove that one is absent.
+  function listRuns() {
+    const runs = new Map();
     try {
       const page = api("actions/runs?head_sha=" + head + "&per_page=100");
       for (const run of pageRows([page], "workflow_runs")) {
         if (positive(run.check_suite_id) && completedSuites.get(String(run.id)) === run.check_suite_id &&
-          completed(run) && jobConclusions.has(run.conclusion) && positive(run.run_attempt) && positive(run.workflow_id) &&
+          positive(run.run_attempt) && positive(run.workflow_id) &&
           run.head_sha === head && run.repository?.full_name === repository && run.head_repository?.full_name === repository &&
           typeof run.path === "string" && run.path && typeof run.event === "string" && run.event && matchesPull(run)) {
-          listedRuns.set("runs/" + run.id, run);
+          runs.set("runs/" + run.id, run);
         }
       }
     } catch {
       // An unavailable, truncated or ambiguous page leaves the individual reads in place.
-      listedRuns.clear();
+      runs.clear();
+    }
+    return runs;
+  }
+  if (completedSuites.size > 1) {
+    for (const [path, run] of listRuns()) {
+      if (completed(run) && jobConclusions.has(run.conclusion)) listedRuns.set(path, run);
     }
   }
   for (const r of required) {
@@ -209,11 +215,15 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
   if (pending.length) return { state: "pending", reason: pending.join(", ") };
   // A context already read can change without changing the number of contexts.
   require(statusPages.every((p) => p.state === (statuses.length ? "success" : "pending")), "Inconsistent combined status");
-  // A rerun can supersede a shared inventory without changing the PR or its head SHA.
-  for (const path of sharedRuns) {
-    const seen = inventory.get(path), current = api("actions/" + path);
+  // A rerun can queue while we read another workflow's jobs, before its own
+  // jobs change. Recheck even listed runs used by just one required check.
+  const latest = listedRuns.size > 1 ? listRuns() : new Map();
+  for (const path of new Set([...sharedRuns, ...listedRuns.keys()])) {
+    const seen = inventory.get(path), current = (listedRuns.has(path) && latest.get(path)) || api("actions/" + path);
     require(current.id === seen.id && current.head_sha === head && current.check_suite_id === seen.check_suite_id &&
-      current.workflow_id === seen.workflow_id, "Uncertain shared workflow identity");
+      current.repository?.full_name === repository && current.head_repository?.full_name === repository &&
+      (!listedRuns.has(path) || matchesPull(current)) &&
+      current.workflow_id === seen.workflow_id && current.path === seen.path && current.event === seen.event, "Uncertain shared workflow identity");
     if (current.run_attempt !== seen.run_attempt || current.status !== seen.status || current.conclusion !== seen.conclusion) {
       return { state: "pending", reason: "Workflow changed during CI inventory" };
     }
