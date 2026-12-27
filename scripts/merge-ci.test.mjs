@@ -84,7 +84,7 @@ function fixture({ checks = structuredClone(actual), statuses = [], required = [
     } else throw Error("Unexpected test endpoint");
     return mutate ? mutate(path, data) : data;
   };
-  return { result: () => evaluateCI(config, api), calls };
+  return { result: (mergeOnly = false) => evaluateCI({ ...config, mergeOnly }, api), calls };
 }
 const green = () => structuredClone(actual).map((c) => c.id === pendingJob ? { ...c, status: "completed", conclusion: "success" } : c);
 const required = [{ name: "check", app_id: 15368, workflow: ".github/workflows/before-and-after.yml" }];
@@ -93,10 +93,32 @@ describe("exact-head inventory", () => {
   const both = [...required, { name: "format", app_id: 15368, workflow: ".github/workflows/format.yml" }];
   const directory = "actions/workflows?per_page=100";
   const pull = { id: 42, number: 3184, head: { sha: head, ref: "feature", repo: { id: 12 } }, base: { sha: "b".repeat(40), ref: "main", repo: { id: 12 } } };
+  test("merge attempts stop after the general inventory rules out approval", () => {
+    const failed = green().map((c) => c.name === "format" ? { ...c, conclusion: "failure" } : c);
+    for (const [checks, requiredChecks, state, statuses] of [
+      [actual, required, "pending"], [actual, both, "pending"], [failed, both, "blocked"],
+      [actual, both, "blocked", [{ id: 1, context: "external", state: "failure" }]],
+    ]) {
+      const { result, calls } = fixture({ checks, required: requiredChecks, statuses, pull });
+      expect(result(true).state).toBe(state);
+      expect(calls.filter(([path]) => path.startsWith("actions/")).map(([path]) => path)).toEqual([
+        "actions/runs/51773582102", "actions/runs/51773582102/jobs?filter=all&per_page=100",
+      ]);
+    }
+  });
+  test("only the merge decision can skip later failures when another check is pending", () => {
+    const { result } = fixture({ checks: green(), required: both, statuses: [{ id: 1, context: "external", state: "pending" }],
+      mutate: (path, data) => {
+        if (path === list) data.workflow_runs[0].conclusion = "failure";
+        return data;
+      } });
+    expect(result(true).state).toBe("pending");
+    expect(result().state).toBe("blocked");
+  });
   test("distinct workflows share the initial and final head lookups, with separate job histories", () => {
     const { calls, result } = fixture({ checks: green(), required: both, pull });
     for (let n = 1; n <= 2; n++) {
-      expect(result().state).toBe("ready");
+      expect(result(true).state).toBe("ready");
       expect(calls.filter(([path]) => path === list)).toHaveLength(2 * n);
       expect(calls.filter(([path]) => path === directory)).toHaveLength(n);
       expect(calls.some(([path]) => path.startsWith("actions/workflows/"))).toBe(false);

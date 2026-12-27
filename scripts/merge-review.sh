@@ -78,7 +78,7 @@ if [ -n "$gate_file" ]; then
     }
     if ! matches_pr "$3" "$4" ||
        ! MERGE_GATE_EXPECTED_PR="$4" bash "$2" "$PR_NUMBER" "$3" "$1" </dev/null ||
-       { [ "${REQUIRE_GREEN_CI:-false}" = true ] && ! bun "$GITHUB_ACTION_PATH/scripts/merge-ci.mjs" "$3" "$4" </dev/null; } ||
+       { [ "${REQUIRE_GREEN_CI:-false}" = true ] && ! bun "$GITHUB_ACTION_PATH/scripts/merge-ci.mjs" "$3" "$4" --merge-only </dev/null; } ||
        ! matches_policy "$1" "$3" "$4"; then
       echo "::notice::Not merging: configured repository merge gate has not passed."
       exit 0
@@ -91,7 +91,7 @@ elif [ "$require_ci" = true ]; then
   # actual retry must read the current PR and CI again after backoff.
   merge_command=(bash -c '
     if ! before=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$1") || [ "$before" != "$2" ] ||
-       ! bun "$GITHUB_ACTION_PATH/scripts/merge-ci.mjs" "$1" "$2" </dev/null ||
+       ! bun "$GITHUB_ACTION_PATH/scripts/merge-ci.mjs" "$1" "$2" --merge-only </dev/null ||
        ! after=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$1") || [ "$after" != "$2" ]; then
       echo "::notice::Not merging: exact-head CI has not passed."
       exit 0
