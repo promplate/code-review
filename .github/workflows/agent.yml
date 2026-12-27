@@ -25,6 +25,11 @@ permissions:
 
 jobs:
   authorize:
+    # Our own approval has already been published. Its callback would start another permission lookup.
+    if: >-
+      github.repository != 'promplate/code-review' || github.event_name != 'pull_request_review' ||
+      github.event.action != 'submitted' || github.event.review.state != 'approved' ||
+      github.event.sender.id != 349105566 || github.event.review.user.id != 349105566
     # The review group holds 100 pending runs and cancels the next one, so a stream of comments the action would
     # skip must never take a slot there: it could push a new head's review out of the queue.
     uses: $/.github/workflows/authorize.yml
