@@ -31,7 +31,8 @@ function captureFile(tree: string, path: string, previousSize: PreviousSize, buf
   const prefix = "chunks/" + createHash("sha256").update(path).digest("hex");
   const hash = createHash("sha256"), jsonl = path.endsWith(".jsonl");
   mkdirSync(join(tree, prefix), { recursive: true });
-  const fd = openSync(join(process.env.CODEX_HOME!, path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  // Let the filesystem resolve .. after symlinks exactly as it did when list_files checked this path.
+  const fd = openSync(`${process.env.CODEX_HOME}/${path}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let size = 0, index = 0, part = 0, buffered = 0, eof = false;
   try {
     if (!fstatSync(fd).isFile()) throw new Error("Expected a regular session file");

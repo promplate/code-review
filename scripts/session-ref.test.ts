@@ -65,6 +65,15 @@ test("appends a complete snapshot and restores its exact bytes", () => {
   expect(statSync(join(restored, "sessions/2026/11/30/empty.jsonl")).size).toBe(0);
 });
 
+test("a home containing a symlink followed by .. saves the files the shell listed", () => {
+  const f = fixture(), other = join(f.root, "other"), link = join(other, "link");
+  cpSync(f.home, other, { recursive: true });
+  symlinkSync(join(f.home, "sessions"), link);
+  writeFileSync(join(other, "last-thread-id"), "unrelated thread\n");
+  expect(run(["save", "session-1"], { ...f.env, CODEX_HOME: `${link}/..` }).status).toBe(0);
+  expect(readFileSync(join(restoreTo(f, "restore"), "last-thread-id"), "utf8")).toBe("thread-1\n");
+});
+
 const commitIn = (f: ReturnType<typeof fixture>, name = "out") => readFileSync(join(f.root, name), "utf8").match(/commit=([0-9a-f]+)/)![1];
 const chunkObjects = (f: ReturnType<typeof fixture>, commit: string) =>
   new Set(git(["--git-dir", f.remote, "ls-tree", "-r", "--name-only", commit, "chunks"]).stdout.trim().split("\n"));
