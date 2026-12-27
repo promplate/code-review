@@ -566,12 +566,37 @@ test("CI wait paginates, excludes both owned IDs and only its own App review che
   expectTailReleased(dir);
 });
 
+const selfRun = { id: 12, workflow_id: 42, head_sha: "head", repository: { full_name: "owner/repo" } };
+
+test("CI wait resolves its workflow on a later page and refreshes queued runs on wake", () => {
+  const queued = { id: 1, workflow_id: 42, check_suite_id: 7 };
+  const { result, dir } = runCI([
+    { pages: [{ check_runs: [check({ status: "in_progress" })] }] },
+    { pages: [{ check_runs: [check(), check({ id: 101, status: "queued", check_suite: { id: 7 } })] }] },
+  ], frame("status", { sha: "head" }), [".", "pass"], { WAIT_CI_TIMEOUT: "3" }, [
+    { pages: [{ total_count: 2, workflow_runs: [{ id: 3 }] }, { total_count: 2, workflow_runs: [selfRun] }] },
+    { pages: [{ total_count: 2, workflow_runs: [selfRun, queued] }] },
+  ]);
+  expect(result.exitCode).toBe(0);
+  const calls = readFileSync(join(dir, "gh-args"), "utf8");
+  expect(calls).not.toContain("actions/runs/12");
+  expect(calls.match(/runs\?head_sha=/g)).toHaveLength(2);
+});
+
+test.each([
+  [selfRun, selfRun], [{ ...selfRun, head_sha: "older" }], [{ ...selfRun, repository: { full_name: "other/repo" } }], [{ ...selfRun, workflow_id: "42" }],
+].map(runs => ({ runs })))("CI wait falls back on uncertain run identity %j", ({ runs }) => {
+  const { result, dir } = runCI([{ pages: [{ check_runs: [check()] }] }], "", [], {}, [{ pages: [{ total_count: runs.length, workflow_runs: runs }] }]);
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(join(dir, "gh-args"), "utf8")).toContain("actions/runs/12");
+});
+
 test("another run of this workflow is excluded without a separate Actions token", () => {
   const { result, dir, calls } = runCI([
     { pages: [{ check_runs: [check(), check({ id: 101, status: "queued", check_suite: { id: 7 } })] }] },
   ], "", [".", "pass"], { WAIT_CI_TIMEOUT: "1" }, [
-    { pages: [{ workflow_id: 42 }] },
     { pages: [{ workflow_runs: [{ id: 1, workflow_id: 42, check_suite_id: 7 }] }] },
+    { pages: [{ workflow_id: 42 }] },
   ]);
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toBe("test: success\n");
@@ -582,8 +607,8 @@ test("a queued check from another workflow still blocks the wait", () => {
   const { result, dir } = runCI([
     { pages: [{ check_runs: [check(), check({ id: 101, status: "queued", check_suite: { id: 9 } })] }] },
   ], "", [".", "pass"], { WAIT_CI_TIMEOUT: "1" }, [
-    { pages: [{ workflow_id: 42 }] },
     { pages: [{ workflow_runs: [{ id: 1, workflow_id: 42, check_suite_id: 7 }] }] },
+    { pages: [{ workflow_id: 42 }] },
   ]);
   expect(result.exitCode).toBe(1);
   expect(result.stderr.toString()).toContain("No CI checks matching");
@@ -592,20 +617,19 @@ test("a queued check from another workflow still blocks the wait", () => {
 
 test("this run's own other jobs are still CI", () => {
   const { result, dir } = runCI([
-    { pages: [{ check_runs: [check({ status: "in_progress", check_suite: { id: 7 } }), check({ id: 101, status: "queued", check_suite: { id: 8 } })] }] },
+    { pages: [{ check_runs: [check({ conclusion: "failure", check_suite: { id: 7 } }), check({ id: 101, status: "queued", check_suite: { id: 8 } })] }] },
   ], "", [".", "pass"], { WAIT_CI_TIMEOUT: "1" }, [
-    { pages: [{ workflow_id: 42 }] },
-    { pages: [{ workflow_runs: [{ id: 12, workflow_id: 42, check_suite_id: 7 }, { id: 1, workflow_id: 42, check_suite_id: 8 }] }] },
+    { pages: [{ total_count: 2, workflow_runs: [{ ...selfRun, check_suite_id: 7 }, { id: 1, workflow_id: 42, check_suite_id: 8 }] }] },
   ]);
   expect(result.exitCode).toBe(1);
-  expect(result.stderr.toString()).toContain("No CI checks matching");
+  expect(result.stdout.toString()).toBe("test: failure\n");
   expectTailReleased(dir);
 });
 
 test.each(["workflow", "runs"])("unreadable %s keeps queued checks in the wait", (lookup) => {
   const workflowResponses = lookup === "workflow"
-    ? [{ error: "HTTP 403: Actions unavailable" }]
-    : [{ pages: [{ workflow_id: 42 }] }, { pages: [{ workflow_runs: [{ id: 1, workflow_id: 42, check_suite_id: 7 }] }], error: "HTTP 502: later page failed" }];
+    ? [{ pages: [{ workflow_runs: [] }] }, { error: "HTTP 403: Actions unavailable" }]
+    : [{ pages: [{ workflow_runs: [{ id: 1, workflow_id: 42, check_suite_id: 7 }] }], error: "HTTP 502: later page failed" }];
   const { result, dir } = runCI([
     { pages: [{ check_runs: [check(), check({ id: 101, status: "queued", check_suite: { id: 7 } })] }] },
   ], "", [".", "pass"], { WAIT_CI_TIMEOUT: "1" }, workflowResponses);
@@ -616,8 +640,10 @@ test.each(["workflow", "runs"])("unreadable %s keeps queued checks in the wait",
 });
 
 test("unavailable Actions access still allows completed CI to pass", () => {
-  const { result } = runCI([{ pages: [{ check_runs: [check()] }] }], "", [".", "pass"], {}, [{ error: "HTTP 403: Actions unavailable" }]);
+  const denied = { error: "HTTP 403: Actions unavailable" };
+  const { result } = runCI([{ pages: [{ check_runs: [check()] }] }], "", [".", "pass"], {}, [denied, denied]);
   expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("other runs are not readable");
   expect(result.stdout.toString()).toContain("test: success");
 });
 

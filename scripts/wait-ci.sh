@@ -4,7 +4,12 @@ set -euo pipefail
 export SHA=$1 NAME=${2:-.}
 # Other runs of this workflow are review status, not CI: one queued behind this job can never start, so waiting for it would deadlock.
 # Use the same gh authentication as the check lookup, including the App credentials in GH_CONFIG_DIR.
-WORKFLOW_ID= SELF_RUN_ID=
+list_runs() {
+  gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA&per_page=100" --paginate < /dev/null |
+    jq -sc '[.[].workflow_runs[] | {id, workflow_id, check_suite_id, head_sha, repo: .repository.full_name}] as $runs |
+      {runs: $runs, complete: (all(.[]; .total_count == ($runs | length)) and ($runs | length) < 1000)}'
+}
+WORKFLOW_ID='' SELF_RUN_ID='' first_runs=''
 if [ "${REVIEW_HOSTED:-}" = true ] || [[ ! "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]]; then
   # A hosted attempt has a UUID, not an Actions run. Resolve its exact caller path;
   # display names are not identities: absent/invalid refs retain every check.
@@ -17,19 +22,24 @@ if [ "${REVIEW_HOSTED:-}" = true ] || [[ ! "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]]; 
     fi
   fi
 else
-  SELF_RUN_ID=${GITHUB_RUN_ID:-}
-  WORKFLOW_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --paginate < /dev/null | jq -er '.workflow_id | select(type == "number")') || WORKFLOW_ID=
+  SELF_RUN_ID=$GITHUB_RUN_ID
+  # The head listing usually includes this run. A fix pushed during review can move the wait to a different SHA.
+  first_runs=$(list_runs) || first_runs='{"runs":[]}'
+  WORKFLOW_ID=$(jq -er 'select(.complete) | [.runs[] | select((.id | tostring) == env.GITHUB_RUN_ID)] |
+    select(length == 1) | .[0] | select(.repo == env.GITHUB_REPOSITORY and .head_sha == env.SHA and (.id | type) == "number") |
+    .workflow_id | select(type == "number" and . > 0 and floor == .)' <<< "$first_runs") ||
+    WORKFLOW_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SELF_RUN_ID" --paginate < /dev/null | jq -er '.workflow_id | select(type == "number")') || WORKFLOW_ID=
 fi
 [ -n "$WORKFLOW_ID" ] || echo "::notice::Waiting for every check: this workflow's other runs are not readable."
 checks() {
   # Recomputed every poll: a run queued while this one waits must be excluded too.
   own='[]'
   if [ -n "$WORKFLOW_ID" ]; then
-    own=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA&per_page=100" --paginate < /dev/null |
-      jq -sc --arg self "$SELF_RUN_ID" --arg workflow "$WORKFLOW_ID" '
-        [.[].workflow_runs[] | select(
-          (.workflow_id | tostring) == $workflow and (.id | tostring) != $self
-        ) | .check_suite_id | select(. != null)]') || own='[]'
+    local listed=$first_runs
+    if [ -z "$listed" ]; then listed=$(list_runs) || listed='{"runs":[]}'; fi
+    own=$(jq -c --arg self "$SELF_RUN_ID" --arg workflow "$WORKFLOW_ID" '
+      [.runs[] | select((.workflow_id | tostring) == $workflow and (.id | tostring) != $self)
+        | .check_suite_id | select(. != null)]' <<< "$listed") || own='[]'
   fi
   export OWN_CHECK_SUITES=$own
   gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?filter=latest&per_page=100" --paginate < /dev/null | jq -s -c '[.[].check_runs[] | select((.id | tostring) != (env.CHECK_ID // "") and (.id | tostring) != (env.JOB_CHECK_RUN_ID // ""))
@@ -48,6 +58,7 @@ dead=
 expired() { echo "No CI checks matching \"$NAME\" completed on $SHA within ${WAIT_CI_TIMEOUT:-1800}s" >&2; exit 1; }
 while true; do
   current=$(checks) || { echo "Could not read CI checks for $SHA" >&2; exit 1; }
+  first_runs=
   # An empty list usually means the checks have not appeared yet, except for callers that may proceed without any.
   if jq -e '(length > 0 or env.WAIT_CI_ALLOW_EMPTY == "1") and all(.status == "completed")' <<< "$current" > /dev/null; then break; fi
   while true; do
