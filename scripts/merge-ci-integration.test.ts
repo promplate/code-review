@@ -49,8 +49,11 @@ if(args[0]==="api"){
  else if(path==="check-runs"&&args.includes("--input")){writeFileSync(dir+"/autofix-check",await Bun.stdin.text());value={id:160056680149}}
  else if(args[1]==="graphql"){
   const oid=(env.TEST_CASE==="tip-after-policy"&&policyChecked?"e":"d").repeat(40);
+  const initial=args.includes("initial=true");
   if(args.some((arg)=>arg.includes("pullRequest(number:"))){
    if(env.GH_TOKEN==="read-only-test"||!args.includes("number=3184")||!args.includes("name=platform")||!args.includes("owner=promplate")||!args.some((arg)=>arg.includes("defaultBranchRef")))process.exit(90);
+  }
+  if(args.includes("initial=false")){
    if(env.TEST_CASE==="final-identity-unavailable")process.exit(1);
    const repo={id:repository.id,full_name:repository.full_name};
    const pullRequest={fullDatabaseId:String(pull.id),number:pull.number,state:"OPEN",isDraft:false,headRefOid:h,headRefName:pull.head.ref,headRepository:repo,baseRefOid:base,baseRefName:pull.base.ref,baseRepository:repo};
@@ -70,6 +73,19 @@ if(args[0]==="api"){
   else text="exit 0";
   const blob=createHash("sha1").update("blob "+Buffer.byteLength(text)+"\\0"+text).digest("hex");
   const file={path:env.MERGE_GATE_FILE,mode:0o100755,oid:blob,object:{text,isTruncated:false}};
+  if(initial){
+   if(["initial-retry","initial-exhausted"].includes(env.TEST_CASE))process.exit(1);
+   const author=env.TEST_CASE==="hosted-own"?{__typename:"Bot",login:"muspi-merol-review"}:env.TEST_CASE==="hosted-missing"?null:{__typename:"User",login:"author"};
+   const pullRequest={fullDatabaseId:String(pull.id),number:pull.number,state:env.TEST_CASE==="closed"?"CLOSED":"OPEN",isDraft:false,author,
+    headRefOid:env.TEST_CASE==="moved"?"e".repeat(40):h,headRefName:pull.head.ref,headRepository:repository,baseRefOid:base,baseRefName:pull.base.ref,baseRepository:repository};
+   if(env.TEST_CASE==="bad-blob")file.oid="e".repeat(40);
+   if(env.TEST_CASE==="truncated")file.object.isTruncated=true;
+   if(env.TEST_CASE==="symlink")file.mode=0o120000;
+   if(env.TEST_CASE==="wrong-file")file.path="other.sh";
+   const target={__typename:"Commit",oid,file},data={repository:{databaseId:repository.id,nameWithOwner:repository.full_name,defaultBranchRef:{prefix:"refs/heads/",target},pullRequest}};
+   if(!["initial-partial","initial-failed"].includes(env.TEST_CASE))writeFileSync(dir+"/read-pr","1");
+   console.log(JSON.stringify({data,errors:env.TEST_CASE==="initial-partial"?[{}]:undefined}));process.exit(env.TEST_CASE==="initial-failed"?1:0);
+  }
   value={data:{repository:{defaultBranchRef:{target:{oid,file}}}}};
  }
  else{
@@ -181,9 +197,14 @@ test("actual trusted merge command does not execute while exact #3184 check is i
     expect(green.merges).toHaveLength(1);
     expect(green.merges[0]).toContain("--match-head-commit");
     // Freeze once, check before and after the gates, and keep merge-ci's own two independent reads.
-    expect(green.pulls).toHaveLength(policy ? 4 : 5);
+    expect(green.pulls).toHaveLength(policy ? 3 : 5);
     expect(green.queries).toHaveLength(policy ? 2 : 0);
-    if (policy) expect(green.queries[1].join(" ")).toContain("pullRequest(number:");
+    if (policy) {
+      expect(green.queries[0]).toContain("initial=true");
+      expect(green.queries[0].join(" ")).toContain("file(path: $path)");
+      expect(green.queries[1]).toContain("initial=false");
+      expect(green.queries[1].join(" ")).toContain("pullRequest(number:");
+    }
     expect(green.pulls.some((args) => args.includes("--jq"))).toBe(false);
   }
 });
@@ -199,10 +220,23 @@ test("the initial identity retries transport failures and rejects closed or move
   for (const scenario of ["closed", "moved"]) {
     const held = run(scenario);
     expect(held.code).toBe(0);
-    expect(held.pulls).toHaveLength(1);
+    expect(held.pulls).toHaveLength(0);
     expect(held.inventories).toHaveLength(0);
     expect(held.merges).toHaveLength(0);
   }
+});
+test.each(["initial-partial", "initial-failed"])("discard the entire failed initial snapshot (%s)", scenario => {
+  const result = run(scenario);
+  expect(result.pulls).toHaveLength(4);
+  expect(result.queries).toHaveLength(3);
+  expect(result.merges).toHaveLength(1);
+});
+test.each(["bad-blob", "truncated", "symlink", "wrong-file"])("reject an invalid bundled policy before CI (%s)", scenario => {
+  const result = run(scenario);
+  expect(result.code).toBe(0);
+  expect(result.queries).toHaveLength(1);
+  expect(result.inventories).toHaveLength(0);
+  expect(result.merges).toHaveLength(0);
 });
 test("every actual merge retry re-reads exact CI after backoff", () => {
   for (const policy of [true, false]) {
@@ -242,12 +276,12 @@ test("existing consumers without opt-in retain prior behavior", () => {
 test("strict hosted merges bind the author to the initial PR read", () => {
   for (const scenario of ["hosted-own", "hosted-missing"]) {
     const held = run(scenario);
-    expect(held.pulls).toHaveLength(1);
+    expect(held.pulls).toHaveLength(scenario === "hosted-own" ? 0 : 1);
     expect(held.inventories).toHaveLength(0);
     expect(held.merges).toHaveLength(0);
   }
   const other = run("hosted-other");
-  expect(other.pulls).toHaveLength(4);
+  expect(other.pulls).toHaveLength(3);
   expect(other.merges).toHaveLength(1);
 });
 test("private repository PR metadata uses existing App authorization, not the inventory-only token", () => {
