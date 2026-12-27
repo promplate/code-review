@@ -291,6 +291,39 @@ test("refuses to restore a corrupt manifest", () => {
   expect(run(["restore", "session-1", destination], f.env).status).not.toBe(0);
 });
 
+test.each(["digest", "size", "missing", "extra"])("a corrupt batch leaves the original files intact (%s)", fault => {
+  const f = fixture(), dest = join(f.root, "restore");
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  // The receipt's path digest sorts before the rollout, regardless of manifest order.
+  const receipt = { path: "check-runs.jsonl", size: 3, sha256: hash("ok\n") };
+  const row = { path: "sessions/rows.jsonl", size: fault === "size" ? 4 : 3, sha256: hash("ok\n") };
+  const chunks: Record<string, string> = { [`chunks/${hash(receipt.path)}/00000000`]: "ok\n" };
+  if (fault !== "missing") chunks[`chunks/${hash(row.path)}/00000000`] = fault === "digest" ? "no\n" : "ok\n";
+  if (fault === "extra") chunks[`chunks/${"f".repeat(64)}/00000000`] = "extra";
+  publishManifest(f, JSON.stringify({ version: 2, files: [row, receipt] }), chunks);
+  mkdirSync(dest);
+  writeFileSync(join(dest, receipt.path), "original");
+  expect(run(["restore", "session-1", dest], f.env).status).not.toBe(0);
+  expect(readdirSync(dest)).toEqual([receipt.path]);
+  expect(readFileSync(join(dest, receipt.path), "utf8")).toBe("original");
+});
+
+test("the last blob still needs its batch terminator even when the file digest matches", () => {
+  const f = fixture(), dest = join(f.root, "restore");
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const file = { path: "last-thread-id", size: 3, sha256: hash("id\n") }, chunk = `chunks/${hash(file.path)}/00000000`;
+  publishManifest(f, JSON.stringify({ version: 2, files: [file] }), { [chunk]: "id\n" });
+  const wrapped = instrumentGit(f, `case " $* " in *" cat-file --batch="*)
+    cat >/dev/null
+    printf '100755 ${chunk} blob 3\\nid\\n'
+    exit 0 ;;
+  esac`);
+  const result = run(["restore", "session-1", dest], { ...f.env, ...wrapped });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Missing session snapshot chunk terminator");
+  expect(existsSync(dest)).toBe(false);
+});
+
 test("refuses to append over a ref that advanced since the restore", () => {
   const f = fixture();
   expect(run(["save", "session-1"], f.env).status).toBe(0);
@@ -505,10 +538,15 @@ test("one cache root isolates different repositories and refs", () => {
 test("the restored home contains only original files and preserves Unicode, CRLF and unfinished records", () => {
   const f = fixture(), bytes = Buffer.from('{"output":"历史工具输出 🧪"}\r\n{"type":"compacted"}\n{"partial":"尾');
   writeFileSync(f.rollout, bytes);
-  writeFileSync(join(f.home, "sessions/binary"), Buffer.from([0, 255, 128, 13, 10]));
-  const env = { ...f.env, SESSION_REF_CACHE: join(f.root, "cache") };
+  writeFileSync(join(f.home, "sessions/binary"), Buffer.alloc(300_001, Buffer.from([0, 255, 128, 13, 10])));
+  const wrapped = instrumentGit(f, `case " $* " in
+    *" cat-file --batch="*) echo batch >> "$BATCH_LOG" ;;
+    *" archive "*|*" ls-tree "*--format*) exit 1 ;;
+  esac`);
+  const env = { ...f.env, ...wrapped, BATCH_LOG: join(f.root, "calls"), SESSION_REF_CACHE: join(f.root, "cache") };
   expect(run(["save", "session-1"], env).status).toBe(0);
   const restored = join(f.root, "restored"); expect(run(["restore", "session-1", restored], env).status).toBe(0);
+  expect(readFileSync(env.BATCH_LOG, "utf8")).toBe("batch\n");
   const files = (dir: string): string[] => readdirSync(dir, { recursive: true }).map(String).filter(path => statSync(join(dir, path)).isFile()).sort();
   expect(files(restored)).toEqual(files(f.home));
   for (const path of files(f.home)) expect(readFileSync(join(restored, path))).toEqual(readFileSync(join(f.home, path)));

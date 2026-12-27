@@ -51,12 +51,6 @@ retry_read() {
   return 1
 }
 
-digest() {
-  hash_stream < "$1"
-}
-
-bytes() { wc -c < "$1" | tr -d ' '; }
-
 emit() {
   if [ -n "${GITHUB_OUTPUT:-}" ]; then printf '%s\n' "$@" >> "$GITHUB_OUTPUT"; else printf '%s\n' "$@"; fi
 }
@@ -159,38 +153,13 @@ crypt_tree() {
 }
 
 restore_files() {
-  local work=$1 dest=$2 manifest=$work/manifest.json
-  local entries entry path hash size path_hash actual
-  jq -e '(.version == 1 or .version == 2) and (.files | type == "array")' "$manifest" >/dev/null \
-    || { echo "::error::Unsupported session snapshot manifest"; return 1; }
-  # Older manifests listed their chunks; both layouts use numbered blobs in the path's directory.
-  entries=$(jq -c '.files[]' "$manifest") || { echo "::error::Unreadable session snapshot manifest"; return 1; }
-  while IFS= read -r entry; do
-    [ -n "$entry" ] || continue
-    { IFS= read -r -d '' path && IFS= read -r -d '' hash && IFS= read -r -d '' size; } \
-      < <(jq -j '.path, "\u0000", .sha256, "\u0000", .size, "\u0000"' <<<"$entry") || return 1
-    # A snapshot may only restore the files Codex itself keeps; config, auth and hooks must not come from it.
-    case "$path" in
-      sessions/*|last-thread-id|check-runs.jsonl) ;;
-      *) echo "::error::Unsafe session snapshot path: $path"; return 1 ;;
-    esac
-    case "$path" in
-      ""|/*|..|../*|*/../*|*/..) echo "::error::Unsafe session snapshot path: $path"; return 1 ;;
-    esac
-    [[ "$size" =~ ^[0-9]+$ ]] || { echo "::error::Malformed session snapshot manifest entry"; return 1; }
-    path_hash=$(printf '%s' "$path" | hash_stream)
-    [[ "$path" != */* ]] || mkdir -p "$dest/${path%/*}"
-    # Archive order is Git tree order, so the zero-padded chunk names concatenate back in byte order.
-    if [ "$size" -gt 0 ]; then
-      GIT_ATTR_NOSYSTEM=1 git_ref -C "$work" -c core.attributesFile=/dev/null archive --format=tar FETCH_HEAD "chunks/$path_hash" \
-        | tar -xO -f - > "$dest/$path" || { echo "::error::Missing session snapshot chunks for $path"; return 1; }
-    else
-      : > "$dest/$path"
-    fi
-    [ "$(bytes "$dest/$path")" = "$size" ] || { echo "::error::Session snapshot size mismatch for $path"; return 1; }
-    actual=$(digest "$dest/$path")
-    [ "$actual" = "$hash" ] || { echo "::error::Session snapshot digest mismatch for $path"; return 1; }
-  done <<< "$entries"
+  local work=$1
+  # Keep Git tree order and stream the raw blobs for every file through a single batch.
+  # Git before 2.36 lacks ls-tree --format. Preserve the entire path after the tab for validation.
+  git_ref -C "$work" ls-tree -r FETCH_HEAD -- chunks \
+    | LC_ALL=C awk '{ print $3, $1, substr($0, index($0, "\t") + 1) }' \
+    | git_ref -C "$work" cat-file --batch='%(rest) %(objecttype) %(objectsize)' --buffer \
+    | (cd "$work" && bun "$script_dir/session-ref-restore.ts")
 }
 
 restore() {
@@ -206,7 +175,7 @@ restore() {
     export_tree "$work" "$work/encrypted"
     crypt_tree open "$work/encrypted" "$staging" "$(key_hash "$key")"
   else
-    restore_files "$work" "$staging"
+    restore_files "$work"
   fi
   [ -e "$staging/sessions" ] || [ -e "$staging/last-thread-id" ] || [ -e "$staging/check-runs.jsonl" ] \
     || { echo "::error::The session snapshot $ref is empty"; return 1; }

@@ -59,16 +59,22 @@ function regular(path: string) {
 }
 
 function validSnapshot(value: Snapshot) {
-  if (value?.version !== 2 || !Array.isArray(value.files) || !value.files.length) throw new Error("Unsupported session snapshot manifest");
+  if (value?.version !== 2) throw new Error("Unsupported session snapshot manifest");
+  validateFiles(value.files);
+  return value;
+}
+
+export function validateFiles(files: FileEntry[]) {
+  if (!Array.isArray(files) || !files.length) throw new Error("Unsupported session snapshot manifest");
   const paths = new Set<string>();
-  for (const file of value.files) {
+  for (const file of files) {
     if (!file || typeof file.path !== "string" || file.path.includes("\0") ||
       !(file.path.startsWith("sessions/") || file.path === "last-thread-id" || file.path === "check-runs.jsonl") ||
       file.path.split("/").some(part => !part || part === "." || part === "..") || paths.has(file.path) ||
       !isSize(file.size) || !isDigest(file.sha256)) throw new Error("Malformed or unsafe session snapshot file");
     paths.add(file.path);
   }
-  return value;
+  return files;
 }
 
 async function readManifest(tree: string, context: string, key: CryptoKey) {

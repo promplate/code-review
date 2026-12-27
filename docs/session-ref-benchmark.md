@@ -150,6 +150,12 @@ bun test scripts
 The benchmark writes individual timings, object byte counts, fetch counts,
 environment details and source fingerprints as JSON. Encryption uses fresh
 nonces, so ciphertext hashes and exact packed byte counts vary between runs.
+
+The current script also records `chunk_count` at the final commit and times
+two cold restores of that same commit in `final_restore`. Compare `before_gc`
+with `after_gc` because Git can unpack small pushes into loose objects that
+the remote must repack during fetch. Both timings include the fetch.
+
 Measured source SHA-256 values, recorded by the run at
 `62d8d2ba43e5d75dcd9e311b7f344f92338faa0e`. The branch has advanced past that
 commit, so these identify the measured source rather than the branch head.
