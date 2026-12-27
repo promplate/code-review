@@ -361,20 +361,21 @@ test("rejects reserved and invalid ref namespaces before lookup", () => {
   }
 });
 
-test("a branch sharing the ref's suffix leaves the session available for its first save", () => {
+test.each(["heads", "tags", "remotes"])("a ref under refs/%s cannot supply objects for a missing session or block its first save", namespace => {
   const f = fixture();
   expect(run(["save", "session-1"], f.env).status).toBe(0);
-  const first = commitIn(f);
-  expect(git(["--git-dir", f.remote, "update-ref", `refs/heads/${f.ref}`, first]).status).toBe(0);
+  const first = commitIn(f), alias = `refs/${namespace}/${f.ref}${namespace === "remotes" ? "/HEAD" : ""}`;
+  expect(git(["--git-dir", f.remote, "update-ref", alias, first]).status).toBe(0);
   expect(git(["--git-dir", f.remote, "update-ref", "-d", f.ref]).status).toBe(0);
-  const lookup = join(f.root, "lookup");
-  expect(run(["find", "session-1"], { ...f.env, SESSION_REF_CACHE: join(f.root, "cache"), GITHUB_OUTPUT: lookup }).status).toBe(0);
+  const lookup = join(f.root, "lookup"), trace = join(f.root, "packets");
+  expect(run(["find", "session-1"], { ...f.env, SESSION_REF_CACHE: join(f.root, "cache"), GITHUB_OUTPUT: lookup, GIT_TRACE_PACKET: trace }).status).toBe(0);
   expect(existsSync(lookup)).toBe(false);
+  expect(readFileSync(trace, "utf8").includes(`want ${first}`)).toBe(false);
   expect(run(["restore", "session-1", join(f.root, "missing")], f.env).status).not.toBe(0);
   appendFileSync(f.rollout, "fresh session\n");
   expect(run(["save", "session-1"], f.env).status).toBe(0);
   expect(git(["--git-dir", f.remote, "show-ref", "--verify", f.ref]).status).toBe(0);
-  expect(git(["--git-dir", f.remote, "rev-parse", `refs/heads/${f.ref}`]).stdout.trim()).toBe(first);
+  expect(git(["--git-dir", f.remote, "rev-parse", alias]).stdout.trim()).toBe(first);
 });
 
 test("the restored commit is the base when the ref advanced after lookup", () => {
