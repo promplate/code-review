@@ -151,7 +151,7 @@ function run(scenario: string, strict = true, policy = true) {
       GITHUB_REPOSITORY: "promplate/platform", GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "51773582102",
       GITHUB_RUN_ATTEMPT: "1", JOB_CHECK_RUN_ID: "160056555322", PR_NUMBER: "3184", CHECK_ID: "160056680148",
       BOT_LOGIN: "muspi-merol-review[bot]", REVIEW_ACTIONS_TOKEN: "read-only-test", REQUIRE_GREEN_CI: String(strict),
-      MERGE_CI_REQUIRED_CHECKS: scenario === "same-workflow" ? JSON.stringify([{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }]) : "[]", MERGE_GATE_FILE: policy ? ".github/scripts/ui-merge-gate.sh" : "",
+      MERGE_CI_REQUIRED_CHECKS: ["same-workflow", "pending"].includes(scenario) ? JSON.stringify([{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }]) : "[]", MERGE_GATE_FILE: policy ? ".github/scripts/ui-merge-gate.sh" : "",
       TEST_HEAD: head, TEST_CASE: scenario, GH_TOKEN: "", HEAD_SHA: scenario.startsWith("autofix") ? originalHead : head,
       CODEX_HOME: dir, SUPERSEDED: "false", SUCCESSOR_UNCERTAIN: "false", MERGE_GATE_EXPECTED_PR: "caller-provided-invalid",
     };
@@ -180,6 +180,7 @@ function run(scenario: string, strict = true, policy = true) {
     return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
       pulls: calls.filter((args) => args[1] === "repos/promplate/platform/pulls/3184"),
       queries: calls.filter((args) => args[1] === "graphql"),
+      workflows: calls.filter((args) => args[1]?.includes("/actions/workflows/")),
       merges: calls.filter((args) => args[0] === "pr" && args[1] === "merge"),
       checkReads: calls.filter((args) => args[1] === "repos/promplate/platform/check-runs/160056680148"),
       inventories: calls.filter((args) => args[1]?.includes("/check-runs?")) };
@@ -191,6 +192,7 @@ test("actual trusted merge command does not execute while exact #3184 check is i
     expect(pending.code).toBe(0);
     expect(pending.merges).toHaveLength(0);
     expect(pending.inventories).toHaveLength(1);
+    expect(pending.workflows).toHaveLength(0);
     expect(pending.stderr).toContain("Exact-head CI merge deferred: check");
     const green = run("green", true, policy);
     expect(green.code).toBe(0);
@@ -332,6 +334,7 @@ test("actual merge wrapper defers a queued rerequest with successful old check",
 });
 test("actual merge wrapper accepts successful sibling when exact own job is the sole active job", () => {
   const result = run("same-workflow", true, true);
+  expect(result.workflows).toHaveLength(1);
   expect(result.code).toBe(0);
   expect(result.merges).toHaveLength(1);
 });

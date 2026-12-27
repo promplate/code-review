@@ -23,7 +23,7 @@ function pageRows(pages, key, limit = 1000) {
 // A check may be skipped by GitHub's actual workflow condition, or neutral.
 // Required checks must separately be present and actually successful. Review
 // authorization is always an exact successful check, never a skipped one.
-export function evaluateCI({ head, resolveReview, ownJob, required = [], repository, server, pull }, api) {
+export function evaluateCI({ head, resolveReview, ownJob, required = [], repository, server, pull, mergeOnly = false }, api) {
   require(sha.test(head), "Invalid reviewed head");
   require(Array.isArray(required) && required.every((r) => positive(r.app_id) && typeof r.name === "string" && r.name &&
     (r.workflow === undefined || /^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(r.workflow)) &&
@@ -144,6 +144,13 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
     if (s.state === "pending") pending.push(s.context);
     else if (s.state !== "success") failures.push(s.context + " (" + s.state + ")");
   }
+  // The merge command treats both outcomes as a veto. Other callers still need the full diagnosis.
+  function veto() {
+    if (failures.length) return { state: "blocked", reason: failures.join(", ") };
+    if (pending.length) return { state: "pending", reason: pending.join(", ") };
+  }
+  if (mergeOnly && (failures.length || pending.length)) return veto();
+
   function matchesPull(run) {
     return !pull || run.event !== "pull_request" || run.pull_requests?.some((entry) =>
       entry.id === pull.id && entry.number === pull.number && entry.head?.sha === head &&
@@ -224,8 +231,7 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
     else if (!completed(matching[0])) pending.push("Required check " + r.name + " is still running");
     else if (matching[0].conclusion !== "success") failures.push("Required check " + r.name + " was not successful");
   }
-  if (failures.length) return { state: "blocked", reason: failures.join(", ") };
-  if (pending.length) return { state: "pending", reason: pending.join(", ") };
+  if (failures.length || pending.length) return veto();
   // A context already read can change without changing the number of contexts.
   require(statusPages.every((p) => p.state === (statuses.length ? "success" : "pending")), "Inconsistent combined status");
   // A rerun can queue while we read another workflow's jobs, before its own
@@ -303,7 +309,7 @@ function main() {
     return { appId: check.app.id, slug, detailsURL: reviewURL };
   }
   const result = evaluateCI({
-    head, repository, server, pull, resolveReview,
+    head, repository, server, pull, resolveReview, mergeOnly: process.argv[4] === "--merge-only",
     ownJob: { id: Number(env.JOB_CHECK_RUN_ID), detailsURL, runAttempt: Number(env.GITHUB_RUN_ATTEMPT) },
     required: JSON.parse(env.MERGE_CI_REQUIRED_CHECKS || "[]"),
   }, api);
