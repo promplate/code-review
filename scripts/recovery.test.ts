@@ -1137,9 +1137,11 @@ function advancedHead() {
   executable(setup.dir, "git", "#!/bin/sh\necho fix\n");
   executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
   executable(setup.dir, "gh", `#!/bin/sh
+echo "$2" >> "$RUNNER_TEMP/reads"
 case "$*" in
   *'/actions/runs/12 --jq '*)
     [ "$GH_TOKEN" = token ] || exit 1
+    if [ "$LOOKUP" = retry-identity ] && [ ! -e "$RUNNER_TEMP/tried" ]; then touch "$RUNNER_TEMP/tried"; echo null; exit 0; fi
     case "$LOOKUP" in identity-error) exit 1 ;; identity-missing) exit 0 ;; esac
     echo 42 ;;
   *'/collaborators/'*) echo write ;;
@@ -1212,6 +1214,19 @@ test.each(["list", "partial", "empty", "malformed", "missing-id", "missing-event
   expect(readFileSync(path("other"), "utf8")).toBe("ci\n");
   expect(existsSync(path("superseded"))).toBe(false);
   expect(gate(setup)).not.toContain("SKIP=true");
+});
+
+test.each(["behind", "retry-identity"])("a later candidate reuses only a proven workflow ID (%s)", lookup => {
+  const { path, publish } = advancedHead();
+  const body = JSON.stringify({ action: "synchronize", number: 7, after: "next" });
+  writeFileSync(path("sse.jsonl"), `data: ${JSON.stringify({ event: "pull_request", body })}\n\n`);
+  expect(publish("Publish check run", lookup)).toBe(0);
+  expect(readFileSync(path("superseded"), "utf8")).toBe("next\n");
+  const calls = readFileSync(path("reads"), "utf8");
+  expect(calls.match(/runs\/12$/gm)).toHaveLength(lookup === "behind" ? 1 : 2);
+  expect(calls).toContain("head_sha=fix");
+  expect(calls).toContain("head_sha=next");
+  expect(calls).toContain("compare/head...next");
 });
 
 test("a confirmed successor takes precedence over an inconclusive candidate", () => {
