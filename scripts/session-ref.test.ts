@@ -204,12 +204,29 @@ test("reports a missing ref without failing", () => {
   expect(() => readFileSync(join(f.root, "missing"))).toThrow();
 });
 
+test("a missing session needs only the prefetch when Git identifies the exact missing ref", () => {
+  const f = fixture(), env = traceReads(f);
+  const result = run(["find", "session-1"], env);
+  expect(result.status).toBe(0);
+  expect(existsSync(f.env.GITHUB_OUTPUT)).toBe(false);
+  expect(readFileSync(env.READS, "utf8")).toBe("fetch\n");
+});
+
+test("a rewritten snapshot URL is rejected before prefetch", () => {
+  const f = fixture(), env = traceReads(f);
+  const result = run(["find", "session-1"], { ...env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "url.unexpected.insteadOf", GIT_CONFIG_VALUE_0: f.remote });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Git resolved a different session snapshot destination");
+  expect(existsSync(env.READS)).toBe(false);
+});
+
 test("Actions uses the checked repository and the refreshed credential for session refs", () => {
   const f = fixture();
   writeFileSync(join(f.root, "git"), `#!/bin/sh
 case " $* " in
   *" ls-remote "*)
     [ -z "$GH_TOKEN$GITHUB_TOKEN" ] || exit 1
+    case " $* " in *" -c http.https://github.com/.proactiveAuth=basic "*) ;; *) exit 1 ;; esac
     case " $* " in
       *" ls-remote --get-url https://github.com/owner/repo.git "*) echo https://github.com/owner/repo.git ;;
       *" ls-remote https://github.com/owner/repo.git "*) exit 0 ;;
@@ -350,6 +367,9 @@ test("a branch sharing the ref's suffix leaves the session available for its fir
   const first = commitIn(f);
   expect(git(["--git-dir", f.remote, "update-ref", `refs/heads/${f.ref}`, first]).status).toBe(0);
   expect(git(["--git-dir", f.remote, "update-ref", "-d", f.ref]).status).toBe(0);
+  const lookup = join(f.root, "lookup");
+  expect(run(["find", "session-1"], { ...f.env, SESSION_REF_CACHE: join(f.root, "cache"), GITHUB_OUTPUT: lookup }).status).toBe(0);
+  expect(existsSync(lookup)).toBe(false);
   expect(run(["restore", "session-1", join(f.root, "missing")], f.env).status).not.toBe(0);
   appendFileSync(f.rollout, "fresh session\n");
   expect(run(["save", "session-1"], f.env).status).toBe(0);
@@ -449,6 +469,11 @@ function instrumentGit(f: ReturnType<typeof fixture>, body: string) {
   return { PATH: `${f.root}:${process.env.PATH}`, FIXTURE_GIT: realGit };
 }
 
+function traceReads(f: ReturnType<typeof fixture>) {
+  const wrapped = instrumentGit(f, `case " $* " in *" --get-url "*) ;; *" ls-remote "*) echo lookup >> "$READS";; *" fetch "*) echo fetch >> "$READS";; esac`);
+  return { ...f.env, ...wrapped, SESSION_REF_CACHE: join(f.root, "cache"), READS: join(f.root, "reads") };
+}
+
 test("a transient session ref lookup failure is retried instead of ending the review", () => {
   const f = fixture();
   expect(run(["save", "session-1"], f.env).status).toBe(0);
@@ -461,11 +486,24 @@ test("a transient session ref lookup failure is retried instead of ending the re
   expect(readFileSync(found, "utf8")).toContain(`ref=${f.ref}`);
 });
 
-test("the action restores the selected commit without a second lookup and still checks the live ref on save", () => {
-  const f = fixture(), calls = join(f.root, "lookups"), dir = join(f.root, "restored");
+test("a failed prefetch falls back to lookup and never treats a remote error as a missing ref", () => {
+  const f = fixture();
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const wrapped = instrumentGit(f, `case " $* " in
+  *" fetch "*) echo "fatal: couldn't find remote ref ${f.ref}-other" >&2; exit 128 ;;
+  *" ls-remote --get-url "*) ;;
+  *" ls-remote "*) if [ "$FAIL_LOOKUP" = true ]; then exit 128; fi ;;
+esac`);
+  writeFileSync(join(f.root, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  const env = { ...f.env, ...wrapped, SESSION_REF_CACHE: join(f.root, "cache"), GITHUB_OUTPUT: join(f.root, "lookup") };
+  expect(run(["find", "session-1"], { ...env, FAIL_LOOKUP: "false" }).status).toBe(0);
+  expect(commitIn(f, "lookup")).toBe(commitIn(f));
+  expect(run(["find", "session-1"], { ...env, FAIL_LOOKUP: "true" }).status).not.toBe(0);
+});
+
+test("the action fetches the selected snapshot once and still checks the live ref on save", () => {
+  const f = fixture(), env = traceReads(f), dir = join(f.root, "restored");
   const steps = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../action.yml"), "utf8")).runs.steps;
-  const wrapped = instrumentGit(f, `case " $* " in *" --get-url "*) ;; *" ls-remote "*) echo lookup >> "$LOOKUPS";; esac`);
-  const env = { ...f.env, ...wrapped, LOOKUPS: calls };
   expect(run(["save", "session-1"], f.env).status).toBe(0);
   expect(run(["find", "session-1"], { ...env, GITHUB_OUTPUT: join(f.root, "lookup") }).status).toBe(0);
   const selected = commitIn(f, "lookup");
@@ -481,10 +519,10 @@ test("the action restores the selected commit without a second lookup and still 
     expect(restore.status).toBe(0);
     expect(readFileSync(join(dir, id === "restore-fork-ref" ? "fork" : "", "last-thread-id"), "utf8")).toBe("thread-1\n");
   }
-  expect(readFileSync(calls, "utf8")).toBe("lookup\n");
+  expect(readFileSync(env.READS, "utf8")).toBe("fetch\n");
   expect(run(["save", "session-1"], { ...env, CODEX_HOME: dir, SESSION_REF_BASE: selected, GITHUB_OUTPUT: join(f.root, "stale") }).status).toBe(0);
   expect(readFileSync(join(f.root, "stale"), "utf8")).toContain("saved=false");
-  expect(readFileSync(calls, "utf8")).toBe("lookup\nlookup\n");
+  expect(readFileSync(env.READS, "utf8")).toBe("fetch\nlookup\nfetch\n");
 });
 
 test("restore and save reuse complete cached objects without downloading the snapshot again", () => {

@@ -283,7 +283,7 @@ runs:
         if cache=$(mktemp -d "${RUNNER_TEMP:?}/session-ref-cache.XXXXXX"); then
           printf 'cache=%s\n' "$cache" >> "$GITHUB_OUTPUT"
         fi
-        bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" find "$SESSION_KEY"
+        SESSION_REF_CACHE="$cache" bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" find "$SESSION_KEY"
 
     - name: Restore the session snapshot from its ref
       id: restore-session-ref
@@ -486,6 +486,7 @@ runs:
       shell: bash
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
+        SESSION_REF_CACHE: ${{ steps.ref-snapshot.outputs.cache }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         FORK_KEY: ${{ steps.check.outputs.fork-key }}
       run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" find "$FORK_KEY"
