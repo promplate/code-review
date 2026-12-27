@@ -290,8 +290,8 @@ save() {
 
 prefetch_tip() {
   local work=$1 ref=$2 error
-  if error=$(LC_ALL=C git_ref -C "$work" fetch -q --no-tags --depth 1 --refmap='refs/*:refs/session/*' origin "$ref" 2>&1); then
-    # A literal fetch can resolve a branch or tag with the same suffix. Check the mapped source name.
+  # Even a full ref can resolve to a prefixed name or refs/remotes/<ref>/HEAD. Exclude both before Git requests their objects.
+  if error=$(LC_ALL=C git_ref -C "$work" fetch -q --no-tags --depth 1 --refmap='refs/*:refs/session/*' origin "$ref" "^*/$ref" "^refs/remotes/$ref/HEAD" 2>&1); then
     git_ref -C "$work" show-ref --verify --hash "refs/session/${ref#refs/}" 2>/dev/null
   else
     # Only Git's exact missing-ref diagnostic is a clean miss. Recheck all other failures with ls-remote.
