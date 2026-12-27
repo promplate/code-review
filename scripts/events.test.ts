@@ -2091,13 +2091,30 @@ test("a comment deleted before the reaction is posted falls back to the PR body"
   }
 });
 
+test("a partial page cannot cause a reaction change", () => {
+  const { dir, env } = fixture();
+  writeFileSync(join(dir, "review.json"), JSON.stringify({ reactions: ["+1"] }));
+  executable(dir, "gh", `#!/usr/bin/env bash
+printf "%s\\n" "$*" >> "$RUNNER_TEMP/gh-args"
+if [[ "$*" == *--paginate* ]]; then
+  echo '[{"id":10,"content":"-1","user":{"login":"reviewer[bot]"}}]'
+  echo 'gh: Forbidden (HTTP 403)' >&2
+  exit 1
+fi`);
+  const result = Bun.spawnSync(["bash", join(scripts, "finish-reactions.sh")], { env, timeout: 3000 });
+  expect(result.exitCode).not.toBe(0);
+  expect(readFileSync(join(dir, "gh-args"), "utf8")).not.toMatch(/DELETE|content=/);
+});
+
 test.each(["issues/7/reactions/9", "issues/comments/77/reactions/9", "pulls/comments/77/reactions/9", "graphql:PRR_review", ""])("finish reactions removes the temporary eyes at most once (%s)", path => {
   const { dir, env } = fixture();
   const user = { login: env.BOT_LOGIN };
   const reactions = [{ id: 10, content: "-1", user }, { id: 11, content: "+1", user }, { id: 12, content: "-1", user: bot }];
   if (path === "issues/7/reactions/9") reactions.unshift({ id: 9, content: "eyes", user });
-  writeFileSync(join(dir, "review.json"), JSON.stringify({ reactions: ["+1"] }));
-  writeFileSync(join(dir, "reactions.json"), JSON.stringify(reactions));
+  writeFileSync(join(dir, "review.json"), JSON.stringify({ reactions: ["+1", "eyes", "heart", "heart"] }));
+  const more = [{ id: 13, content: "heart", user: { login: bot.login } }];
+  if (path !== "issues/7/reactions/9") more.push({ id: 9, content: "eyes", user });
+  writeFileSync(join(dir, "reactions.json"), [reactions, more].map(page => JSON.stringify(page)).join("\n"));
   executable(dir, "gh", '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$RUNNER_TEMP/gh-args"\nif [[ "$*" == *--paginate* ]]; then cat "$RUNNER_TEMP/reactions.json"; fi\n');
   const result = Bun.spawnSync(["bash", join(scripts, "finish-reactions.sh")], {
     env: { ...env, EYES_REACTION_PATH: path, EYES_REACTION_ID: path ? (path.startsWith("graphql:") ? "REA_9" : "9") : "" }, timeout: 3000,
@@ -2109,7 +2126,8 @@ test.each(["issues/7/reactions/9", "issues/comments/77/reactions/9", "pulls/comm
     "api repos/owner/repo/issues/7/reactions?per_page=100 --paginate",
     "api repos/owner/repo/issues/7/reactions/10 -X DELETE",
     ...(path ? [remove] : []),
-    "api repos/owner/repo/issues/7/reactions -f content=+1",
+    ...(path === "issues/7/reactions/9" ? ["api repos/owner/repo/issues/7/reactions -f content=eyes"] : []),
+    "api repos/owner/repo/issues/7/reactions -f content=heart",
   ]);
   expect(readFileSync(join(dir, "github-env"), "utf8")).toBe("EYES_REACTION_PATH=\nEYES_REACTION_ID=\n");
 });

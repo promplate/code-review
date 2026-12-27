@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 set -eo pipefail
-# Replace only this bot's reactions; earlier verdicts must not leave contradictory signals behind.
-[ -f "$RUNNER_TEMP/pr-closed" ] || bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions?per_page=100" --paginate </dev/null \
-  | jq -r --arg eyes "$EYES_REACTION_ID" --slurpfile review "$RUNNER_TEMP/review.json" '.[] | select(.user.login == env.BOT_LOGIN) | select((.id | tostring) != $eyes) | select(.content as $content | $review[0].reactions | index($content) | not) | .id' \
-  | while read -r id; do bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions/$id -X DELETE </dev/null; done
+if [ ! -f "$RUNNER_TEMP/pr-closed" ]; then
+  # Wait for every page before changing anything. A temporary PR-body eyes will be removed below.
+  changes=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions?per_page=100" --paginate </dev/null |
+    jq -cse --arg eyes "$EYES_REACTION_PATH" --arg prefix "issues/$PR_NUMBER/reactions/" --slurpfile review "$RUNNER_TEMP/review.json" '
+      select(length > 0 and all(.[]; type == "array")) |
+      [.[][] | select(.user.login == env.BOT_LOGIN and ($prefix + (.id | tostring)) != $eyes)] as $ours |
+      ($review[0].reactions | unique) as $wanted |
+      {remove: [$ours[] | select(.content as $content | $wanted | index($content) | not) | .id], add: ($wanted - [$ours[].content])}')
+  jq -r '.remove[]' <<< "$changes" | while read -r id; do
+    bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions/$id" -X DELETE </dev/null
+  done
+fi
 # The temporary eyes may be on a comment or review rather than the PR body.
 bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh"
-EYES_REACTION_ID= EYES_REACTION_PATH=
+export EYES_REACTION_ID='' EYES_REACTION_PATH=''
 if [ ! -f "$RUNNER_TEMP/pr-closed" ]; then
-  jq -r '.reactions | unique[]' "$RUNNER_TEMP/review.json" | while read -r reaction; do
-    bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions -f content="$reaction" </dev/null
+  jq -r '.add[]' <<< "$changes" | while read -r reaction; do
+    bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions" -f content="$reaction" </dev/null
   done
 fi
