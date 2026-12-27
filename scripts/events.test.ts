@@ -2923,7 +2923,7 @@ test("usage reads the root TOML tier and marks requested-tier prices as estimate
 });
 
 function gateStep() {
-  return step("Skip activity another review already handled").run.replaceAll("${{ github.repository }}", "owner/repo");
+  return ["Identify and authorize the triggering activity", "Skip activity another review already handled"].map(name => step(name).run.replaceAll("${{ github.repository }}", "owner/repo")).join("\n");
 }
 
 function runGate(dir: string, env: Record<string, string>) {
