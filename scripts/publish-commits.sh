@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
 . "$GITHUB_ACTION_PATH/scripts/successor.sh"
+review_workflow_id=null
 jq -c --arg head "$HEAD_SHA" '.commits[] | select(.sha != $head)' "$RUNNER_TEMP/review.json" | while read -r verdict; do
   sha=$(jq -r .sha <<< "$verdict")
   conclusion=$(jq -r .conclusion <<< "$verdict")
@@ -18,7 +19,7 @@ jq -c --arg head "$HEAD_SHA" '.commits[] | select(.sha != $head)' "$RUNNER_TEMP/
   # The newer review covers reviewed heads and commits with their own runs, but not commits CI pushed during this one.
   if [ "$SUPERSEDED" = true ] || [ "$SUCCESSOR_UNCERTAIN" = true ]; then
     [ -z "$id" ] || continue
-    covered=$(review_workflow "$sha") || { [ "$SUCCESSOR_UNCERTAIN" = true ] && continue; exit 1; }
+    review_workflow "$sha" || { [ "$SUCCESSOR_UNCERTAIN" = true ] && continue; exit 1; }
     [ "$covered" = false ] || continue
   fi
   bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
