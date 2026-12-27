@@ -78,7 +78,7 @@ const modes: Mode[] = [
   { name: "current-encrypted", root, cache: true, encrypted: true },
 ];
 const results: any[] = [];
-const fingerprints = ["scripts/session-ref.sh", "scripts/session-ref-chunks.ts", "scripts/session-ref-crypto.ts", "scripts/snapshot-crypto.ts"].filter(path => existsSync(join(root, path)));
+const fingerprints = ["scripts/session-ref.sh", "scripts/session-ref-chunks.ts", "scripts/session-ref-restore.ts", "scripts/session-ref-crypto.ts", "scripts/snapshot-crypto.ts"].filter(path => existsSync(join(root, path)));
 const output = {
   measured_at: new Date().toISOString(),
   environment: { os: `${process.platform} ${release()}`, arch: process.arch, cpu: cpus()[0]?.model, bun: Bun.version, git: command([git, "--version"]) },
@@ -110,7 +110,7 @@ try {
         BROKER: `http://127.0.0.1:${broker.port}`, ACTIONS_ID_TOKEN_REQUEST_URL: `http://127.0.0.1:${broker.port}/oidc?bench=1`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "synthetic-runner" };
       async function run(args: string[], extra: Record<string, string> = {}) {
         writeFileSync(out, ""); writeFileSync(trace, "");
-        const timer = existsSync("/usr/bin/time") ? ["/usr/bin/time", "-f", "%U %S %M", "-o", timing] : [];
+        const timer = process.platform === "linux" && existsSync("/usr/bin/time") ? ["/usr/bin/time", "-f", "%U %S %M", "-o", timing] : [];
         const started = performance.now();
         const proc = Bun.spawn([...timer, "bash", join(mode.root, "scripts/session-ref.sh"), ...args], { env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe" });
         const [exitCode, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
@@ -145,18 +145,26 @@ try {
           tip = saved.values.commit;
         }
       }
-      const finalDest = join(dir, "final-restore");
-      await run(["restore", key, finalDest]);
-      if (JSON.stringify(files(home)) !== JSON.stringify(files(finalDest))) throw new Error("Final restore changed paths or file bytes");
+      // The receiving Git may unpack small pushes. Compare cold fetches of the same tip on either side of GC.
+      async function finalRestore() {
+        const dest = join(dir, "final-restore");
+        const { values, measurement } = await run(["restore", key, dest]);
+        if (values.commit !== tip || JSON.stringify(files(home)) !== JSON.stringify(files(dest))) throw new Error("Final restore changed the commit, paths or file bytes");
+        rmSync(dest, { recursive: true });
+        return measurement;
+      }
+      const restoreBeforeGc = await finalRestore();
       const beforeGc = objectBytes(join(remote, "objects"));
       command([git, "--git-dir", remote, "gc", "--prune=now"]);
       const afterGc = objectBytes(join(remote, "objects"));
+      const restoreAfterGc = await finalRestore();
       results.push({ size_mib: size, mode: mode.name, initial_save: initial.measurement, samples,
         snapshots: Number(command([git, "--git-dir", remote, "rev-list", "--count", ref])),
         final_source_bytes: Object.keys(files(home)).reduce((sum, path) => sum + statSync(join(home, path)).size, 0),
         remote_objects_bytes_before_gc: beforeGc, remote_objects_bytes_after_gc: afterGc,
+        chunk_count: command([git, "--git-dir", remote, "ls-tree", "-r", "--name-only", ref, "--", "chunks"]).split("\n").length,
         unique_reachable_objects: command([git, "--git-dir", remote, "rev-list", "--objects", "--all"]).split("\n").length,
-        byte_exact_restores: repeats + 1 });
+        final_restore: { before_gc: restoreBeforeGc, after_gc: restoreAfterGc }, byte_exact_restores: repeats + 2 });
       if (options.output) writeFileSync(resolve(options.output), JSON.stringify(output, null, 2) + "\n");
       rmSync(dir, { recursive: true });
     }
