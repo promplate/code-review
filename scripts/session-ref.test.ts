@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { openSnapshotBytes } from "./snapshot-crypto";
 
@@ -49,7 +49,7 @@ function restoreTo(f: ReturnType<typeof fixture>, name: string) {
 test("appends a complete snapshot and restores its exact bytes", () => {
   const f = fixture();
   const callerIndex = join(f.root, "caller-index");
-  const save = run(["save", "session-1"], { ...f.env, GIT_INDEX_FILE: callerIndex });
+  const save = run(["save", "session-1"], { ...f.env, CODEX_HOME: relative(process.cwd(), f.home), GIT_INDEX_FILE: callerIndex });
   expect(save.status).toBe(0);
   expect(existsSync(callerIndex)).toBe(false);
   expect(readFileSync(join(f.root, "out"), "utf8")).toContain("saved=true");
@@ -65,36 +65,73 @@ test("appends a complete snapshot and restores its exact bytes", () => {
   expect(statSync(join(restored, "sessions/2026/11/30/empty.jsonl")).size).toBe(0);
 });
 
+test("a home containing a symlink followed by .. saves the files the shell listed", () => {
+  const f = fixture(), other = join(f.root, "other"), link = join(other, "link");
+  cpSync(f.home, other, { recursive: true });
+  symlinkSync(join(f.home, "sessions"), link);
+  writeFileSync(join(other, "last-thread-id"), "unrelated thread\n");
+  expect(run(["save", "session-1"], { ...f.env, CODEX_HOME: `${link}/..` }).status).toBe(0);
+  expect(readFileSync(join(restoreTo(f, "restore"), "last-thread-id"), "utf8")).toBe("thread-1\n");
+});
+
 const commitIn = (f: ReturnType<typeof fixture>, name = "out") => readFileSync(join(f.root, name), "utf8").match(/commit=([0-9a-f]+)/)![1];
 const chunkObjects = (f: ReturnType<typeof fixture>, commit: string) =>
   new Set(git(["--git-dir", f.remote, "ls-tree", "-r", "--name-only", commit, "chunks"]).stdout.trim().split("\n"));
 const expectSealedEnvelope = (f: ReturnType<typeof fixture>, commit: string, context: string) =>
   expect(JSON.parse(git(["--git-dir", f.remote, "show", `${commit}:manifest.json`]).stdout)).toEqual({ version: 3, context, bind: expect.any(String) });
 
-test("appends another commit and keeps the previous history", () => {
+function chunksFor(f: ReturnType<typeof fixture>, commit: string) {
+  const dir = "chunks/" + createHash("sha256").update(relative(f.home, f.rollout)).digest("hex");
+  const result = git(["--git-dir", f.remote, "ls-tree", "-rl", commit, "--", dir]);
+  expect(result.status).toBe(0);
+  return result.stdout.trim().split("\n").map(line => {
+    const [, , id, size] = line.split(/\s+/);
+    return { id, size: Number(size) };
+  });
+}
+
+test("each append groups new rows and keeps previous snapshot blobs", () => {
   const f = fixture();
   expect(run(["save", "session-1"], f.env).status).toBe(0);
-  const first = commitIn(f);
-  appendFileSync(f.rollout, "line three\n");
-  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: first, GITHUB_OUTPUT: join(f.root, "second") }).status).toBe(0);
-  const count = git(["--git-dir", f.remote, "rev-list", "--count", f.ref]);
-  expect(count.stdout.trim()).toBe("2");
-  const tree = (commit: string) => Object.fromEntries(git(["--git-dir", f.remote, "ls-tree", "-r", commit]).stdout.trim().split("\n").map(line => {
-    const [meta, path] = line.split("\t");
-    return [path, meta.split(" ")[2]];
-  }));
-  const before = tree(first), after = tree(commitIn(f, "second"));
-  const dir = `chunks/${createHash("sha256").update(f.rollout.replace(`${f.home}/`, "")).digest("hex")}/`;
-  // Appending one line adds one blob and reuses both earlier line blobs.
-  for (const chunk of ["00000000", "00000001"]) {
-    expect(before[dir + chunk]).toBeDefined();
-    expect(after[dir + chunk]).toBe(before[dir + chunk]);
+  let tip = commitIn(f), before = chunksFor(f, tip);
+  expect(before.map(chunk => chunk.size)).toEqual([statSync(f.rollout).size]);
+  for (const [i, rows] of ["line three\nline four\n", "尾行\r\n"].entries()) {
+    appendFileSync(f.rollout, rows);
+    expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: tip, GITHUB_OUTPUT: join(f.root, `out-${i}`) }).status).toBe(0);
+    tip = commitIn(f, `out-${i}`);
+    const after = chunksFor(f, tip);
+    expect(after).toEqual([...before, { id: expect.any(String), size: Buffer.byteLength(rows) }]);
+    before = after;
   }
-  expect(before[`${dir}00000002`]).toBeUndefined();
-  expect(after[`${dir}00000002`]).toBeDefined();
-  const restored = restoreTo(f, "restore");
-  expect(readFileSync(join(restored, "sessions/2026/11/30/rollout-2026-11-30T00-00-00-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl"), "utf8")).toContain("line three");
-});
+  expect(git(["--git-dir", f.remote, "rev-list", "--count", f.ref]).stdout.trim()).toBe("3");
+  expect(readFileSync(join(restoreTo(f, "restore"), relative(f.home, f.rollout)))).toEqual(readFileSync(f.rollout));
+}, 15_000);
+
+test("chunks at LF near 4 MiB and only splits a record above 16 MiB", () => {
+  const f = fixture(), target = 4 * 1024 * 1024, limit = 16 * 1024 * 1024;
+  const row = (length: number) => Buffer.alloc(length, 97).fill(10, length - 1);
+  const bytes = Buffer.concat([row(target - 3), Buffer.from("é\n"), row(7), row(target + 1), row(limit + 13), row(2), row(3)]);
+  writeFileSync(f.rollout, bytes);
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const before = chunksFor(f, f.ref);
+  expect(before.map(chunk => chunk.size)).toEqual([target, 7, target + 1, limit, 13, 5]);
+  expect(readFileSync(join(restoreTo(f, "restore"), relative(f.home, f.rollout))).equals(bytes)).toBe(true);
+  appendFileSync(f.rollout, "next\n");
+  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: commitIn(f) }).status).toBe(0);
+  expect(chunksFor(f, f.ref)).toEqual([...before, { id: expect.any(String), size: 5 }]);
+}, 15_000);
+
+test("completing a partial row, editing and truncating cannot splice stale bytes into a new snapshot", () => {
+  const f = fixture();
+  let tip = "";
+  for (const [i, text] of ["one\npart", "one\npartial\n", "a longer first line\nnew\n", "x"].entries()) {
+    writeFileSync(f.rollout, text);
+    expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: tip, GITHUB_OUTPUT: join(f.root, `out-${i}`) }).status).toBe(0);
+    tip = commitIn(f, `out-${i}`);
+    expect(chunksFor(f, tip).map(chunk => chunk.size)).toEqual([text.length]);
+    expect(readFileSync(join(restoreTo(f, `restore-${i}`), relative(f.home, f.rollout)), "utf8")).toBe(text);
+  }
+}, 20_000);
 
 test("a fork's first snapshot continues the snapshot it forked from", () => {
   const f = fixture();
@@ -137,13 +174,15 @@ test("a fork seeds from the commit it restored when the source advanced meanwhil
 test("a fork matching its source snapshot still creates its own ref", () => {
   const f = fixture();
   expect(run(["save", "session-1"], f.env).status).toBe(0);
-  const source = commitIn(f);
+  appendFileSync(f.rollout, "appended line\n");
+  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: commitIn(f), GITHUB_OUTPUT: join(f.root, "parent") }).status).toBe(0);
+  const source = commitIn(f, "parent");
   const out = join(f.root, "fork-out");
   expect(run(["save", "session-2"], { ...f.env, FORK_KEY: "session-1", GITHUB_OUTPUT: out }).status).toBe(0);
   const ref = `refs/agent-sessions/${key("test-model", "session-2")}`;
   expect(readFileSync(out, "utf8")).toContain("saved=true");
   expect(git(["--git-dir", f.remote, "rev-parse", ref]).stdout.trim()).toBe(source);
-  expect(git(["--git-dir", f.remote, "rev-list", "--count", ref]).stdout.trim()).toBe("1");
+  expect(git(["--git-dir", f.remote, "rev-list", "--count", ref]).stdout.trim()).toBe("2");
 });
 
 test("does not append a commit when the snapshot is unchanged", () => {
@@ -198,6 +237,18 @@ function publishManifest(f: ReturnType<typeof fixture>, manifest: string, chunks
   expect(git(["-c", "user.name=probe", "-c", "user.email=probe@example.com", "commit", "-q", "-m", "probe"], work).status).toBe(0);
   expect(git(["push", "-q", "origin", `HEAD:${f.ref}`], work).status).toBe(0);
 }
+
+test("an append keeps the line blobs of an existing v2 snapshot", () => {
+  const f = fixture(), path = relative(f.home, f.rollout);
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const dir = `chunks/${hash(path)}`, rows = "one\ntwo\n", append = "three\nfour\n";
+  const file = { path, size: rows.length, sha256: hash(rows) };
+  publishManifest(f, JSON.stringify({ version: 2, files: [file] }), { [dir + "/00000000"]: "one\n", [dir + "/00000001"]: "two\n" });
+  const tip = git(["--git-dir", f.remote, "rev-parse", f.ref]).stdout.trim();
+  writeFileSync(f.rollout, rows + append);
+  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: tip }).status).toBe(0);
+  expect(chunksFor(f, f.ref)).toEqual([...chunksFor(f, tip), { id: expect.any(String), size: append.length }]);
+});
 
 test.each([1, 2])("restores numbered blobs and a saved empty blob from manifest version %i", version => {
   const f = fixture();
@@ -409,6 +460,7 @@ test("restore and save reuse complete cached objects without downloading the sna
   const wrapped = instrumentGit(f, `case " $* " in *" fetch "*) printf 'fetch\\n' >> "$FETCH_LOG";; esac`);
   const env = { ...f.env, ...wrapped, SESSION_REF_CACHE: cache, FETCH_LOG: calls }, restored = join(f.root, "restored");
   expect(run(["restore", "session-1", restored], env).status).toBe(0);
+  expect(readdirSync(join(cache, readdirSync(cache)[0], "objects/pack")).some(file => file.endsWith(".pack"))).toBe(true);
   const rollout = f.rollout.slice(f.home.length + 1);
   appendFileSync(join(restored, rollout), "a new line\n");
   expect(run(["save", "session-1"], { ...env, CODEX_HOME: restored, SESSION_REF_BASE: first }).status).toBe(0);
@@ -576,7 +628,7 @@ test("encrypted Git snapshots migrate v2, reuse unchanged ciphertext and restore
     const previous = chunkObjects(f, first);
     expect((await runAsync(["save", "session-1"], { ...env, SESSION_REF_BASE: first, GITHUB_OUTPUT: join(f.root, "same") })).status).toBe(0);
     expect(commitIn(f, "same")).toBe(first);
-    appendFileSync(f.rollout, "one additional tool result\n");
+    appendFileSync(f.rollout, "another call\none additional tool result\n");
     expect((await runAsync(["save", "session-1"], { ...env, SESSION_REF_BASE: first, GITHUB_OUTPUT: join(f.root, "next") })).status).toBe(0);
     const next = commitIn(f, "next"), latest = chunkObjects(f, next);
     expect([...latest].filter(path => !previous.has(path))).toHaveLength(1);
@@ -597,7 +649,9 @@ test("a fork reuses inherited ciphertext and keeps its lineage's encryption iden
   try {
     const env = { ...f.env, ...provider.env(), SESSION_REF_CACHE: join(f.root, "cache") };
     expect((await runAsync(["save", "session-1"], { ...env, GITHUB_OUTPUT: join(f.root, "sealed") })).status).toBe(0);
-    const source = commitIn(f, "sealed");
+    appendFileSync(f.rollout, "before fork\n");
+    expect((await runAsync(["save", "session-1"], { ...env, SESSION_REF_BASE: commitIn(f, "sealed"), GITHUB_OUTPUT: join(f.root, "parent") })).status).toBe(0);
+    const source = commitIn(f, "parent");
     const objects = (commit: string) => chunkObjects(f, commit);
     const generation = (name: string) => `rollout-2026-12-01T00-00-00-${name}.jsonl`;
     const fork = async (home: string, key: string, base: string, name: string, line: string) => {
@@ -634,14 +688,18 @@ test.each(["false", "true"])("a 100 MiB unfinished JSONL record restores through
     const objects = git(["--git-dir", f.remote, "ls-tree", "-r", "-l", f.ref]).stdout.trim().split("\n");
     expect(objects.every(row => Number(row.trim().split(/\s+/)[3]) <= 100 * 1024 * 1024)).toBe(true);
     const path = f.rollout.slice(f.home.length + 1), prefix = `chunks/${createHash("sha256").update(path).digest("hex")}/`;
+    // The old writer used these paths in both formats. Encrypted chunks bind their path as associated data.
+    const names = Array.from({ length: 7 }, (_, i) => `${prefix}00000000-0000000${i}`);
     if (encryption === "true") {
       const envelope = spawnSync("git", ["--git-dir", f.remote, "show", `${f.ref}:manifest.bin`], { env: fixtureEnv }).stdout;
       const cryptoKey = await crypto.subtle.importKey("raw", provider.key, "AES-GCM", false, ["decrypt"]);
       const manifest = JSON.parse(gunzipSync(await openSnapshotBytes(envelope, cryptoKey, Buffer.from(`code-review-session-ref-v3\0${key("test-model", "session-1")}\0manifest`))).toString());
       const blocks = manifest.blocks.filter((block: { path: string }) => block.path.startsWith(prefix));
+      expect(blocks.map((block: { path: string }) => block.path)).toEqual(names);
       expect(blocks.map((block: { size: number }) => block.size)).toEqual([...Array(6).fill(16 * 1024 * 1024), 4 * 1024 * 1024 + 17]);
     } else {
       const blocks = objects.filter(row => row.includes(`\t${prefix}`));
+      expect(blocks.map(row => row.split("\t")[1])).toEqual(names);
       expect(blocks.map(row => Number(row.trim().split(/\s+/)[3]))).toEqual([...Array(6).fill(16 * 1024 * 1024), 4 * 1024 * 1024 + 17]);
     }
     const restored = join(f.root, "restored");

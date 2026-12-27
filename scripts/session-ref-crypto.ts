@@ -111,8 +111,7 @@ async function output(directory: string, build: (staging: string) => Promise<voi
   } finally { rmSync(staging, { recursive: true, force: true }); }
 }
 
-export async function sealTree(source: string, destination: string, context: string, key: CryptoKey, previous?: string, previousHash?: string) {
-  const snapshot = validSnapshot(JSON.parse(regular(join(source, "manifest.json")).toString()));
+export async function sealTree(source: string | ((older: ReadonlyMap<string, Block>) => string), destination: string, context: string, key: CryptoKey, previous?: string, previousHash?: string) {
   let identity = previousHash ?? context;
   let base: Awaited<ReturnType<typeof readManifest>> | undefined;
   if (previous) {
@@ -127,11 +126,14 @@ export async function sealTree(source: string, destination: string, context: str
     }
   }
   const older = new Map(base?.manifest.blocks.map(block => [block.path, block]) ?? []);
+  // Only the authenticated manifest knows the original lengths of the compressed chunks.
+  const tree = typeof source === "string" ? source : source(older);
+  const snapshot = validSnapshot(JSON.parse(regular(join(tree, "manifest.json")).toString()));
   await output(destination, async staging => {
     const blocks: Block[] = [];
     mkdirSync(join(staging, "chunks"));
     for (const file of snapshot.files) {
-      const prefix = `chunks/${digest(file.path)}`, directory = join(source, prefix);
+      const prefix = `chunks/${digest(file.path)}`, directory = join(tree, prefix);
       if (existsSync(directory) && !lstatSync(directory).isDirectory()) throw new Error("Invalid session chunk directory");
       const names = existsSync(directory) ? readdirSync(directory).sort() : [];
       const hash = createHash("sha256");
@@ -139,7 +141,7 @@ export async function sealTree(source: string, destination: string, context: str
       for (const name of names) {
         const path = `${prefix}/${name}`;
         if (!blockPath.test(path)) throw new Error("Invalid session chunk name");
-        const plain = regular(join(source, path));
+        const plain = regular(join(tree, path));
         if (plain.length > maxBlob) throw new Error("Session chunks must be split before encryption");
         hash.update(plain); size += plain.length;
         const sha256 = digest(plain), old = older.get(path);

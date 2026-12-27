@@ -64,9 +64,9 @@ emit() {
 tmpdir() { mktemp -d "${TMPDIR:-/tmp}/session-ref.XXXXXX"; }
 cleanup=""
 
-# Write manifest.json and chunks for the snapshot under codir into tree.
-build_tree() {
-  local codir=$1 work=$2 tree=$2/tree LC_ALL=C
+# Keep the NUL-delimited file list outside the tree that Git will publish.
+list_files() {
+  local codir=$1 work=$2 LC_ALL=C
   local files=() file name
   if [ -e "$codir/sessions" ] || [ -L "$codir/sessions" ]; then
     [ -d "$codir/sessions" ] && [ ! -L "$codir/sessions" ] || { echo "::error::Expected a directory at sessions" >&2; return 1; }
@@ -75,10 +75,8 @@ build_tree() {
   fi
   for name in last-thread-id check-runs.jsonl; do [ -e "$codir/$name" ] || [ -L "$codir/$name" ] && files+=("$codir/$name"); done
 
-  [ "${#files[@]}" -gt 0 ] || { echo "::error::No session files to save"; return 1; }
-  local entries=() rel hash path_hash size count limit=104857600
-  # Encryption needs headroom for its compression framing, nonce and authentication tag.
-  [ "$encryption" != true ] || limit=16777216
+  [ "${#files[@]}" -gt 0 ] || { echo "::error::No session files to save" >&2; return 1; }
+  local rel
   for file in "${files[@]}"; do
     rel=${file#"$codir"/}
     # A snapshot holds only the regular files Codex keeps. Storing a link would publish its target's
@@ -89,42 +87,8 @@ build_tree() {
       printf '::error::Refusing to snapshot a linked or special session file: %s\n' "$rel" >&2
       return 1
     fi
-    path_hash=$(printf '%s' "$rel" | hash_stream)
-    mkdir -p "$tree/chunks/$path_hash"
-    # Sessions are append-only JSONL, so each line becomes its own blob; other files stay whole.
-    if [ -s "$file" ]; then
-      case "$rel" in
-        *.jsonl) split -l 1 -d -a 8 "$file" "$tree/chunks/$path_hash/" ;;
-        *) cat "$file" > "$tree/chunks/$path_hash/00000000" ;;
-      esac
-    fi
-    # GitHub rejects blobs over 100 MiB. Keep each oversized record's pieces together in tree order.
-    find "$tree/chunks/$path_hash" -type f -size +"${limit}"c -exec sh -ec '
-      for chunk do
-        split -b 16777216 -d -a 8 "$chunk" "$chunk-"
-        rm "$chunk"
-      done
-    ' sh {} +
-    # Derive the manifest from the captured blobs even if the source changed during the save.
-    count=$(find "$tree/chunks/$path_hash" -maxdepth 1 -type f | wc -l | tr -d ' ')
-    if [ "$count" -gt 0 ]; then
-      size=$(find "$tree/chunks/$path_hash" -maxdepth 1 -type f -exec cat {} + | wc -c | tr -d ' ')
-      hash=$(find "$tree/chunks/$path_hash" -maxdepth 1 -type f -print0 | LC_ALL=C sort -z | xargs -0 cat | hash_stream)
-    else
-      size=0; hash=$(hash_stream < /dev/null)
-    fi
-    entries+=("$(printf '{"path":%s,"size":%s,"sha256":"%s"}' \
-      "$(printf '%s' "$rel" | jq -Rs .)" "$size" "$hash")")
+    printf '%s\0' "$rel"
   done
-  {
-    printf '{"version":2,"model":%s,"files":[' "$(printf '%s' "$MODEL_NAME" | jq -R .)"
-    local first=1 entry
-    for entry in "${entries[@]}"; do
-      [ "$first" = 1 ] || printf ','
-      printf '%s' "$entry"; first=0
-    done
-    printf ']}\n'
-  } > "$tree/manifest.json"
 }
 
 # ls-remote patterns also match suffixes. Only an exact match identifies this session.
@@ -152,6 +116,8 @@ prepare() {
   fi
   git_ref init -q --template= "$work" || return 1
   git_ref -C "$work" config core.autocrlf false || return 1
+  # A few chunks can hold many MiB. Keep their incoming pack to avoid recompressing them as loose objects.
+  git_ref -C "$work" config fetch.unpackLimit 1 || return 1
   git_ref -C "$work" remote add origin "$remote" || return 1
   require_snapshot_url -C "$work" remote get-url --all origin || return 1
   if [ -n "${SESSION_REF_CACHE:-}" ]; then
@@ -214,7 +180,7 @@ restore_files() {
     [[ "$size" =~ ^[0-9]+$ ]] || { echo "::error::Malformed session snapshot manifest entry"; return 1; }
     path_hash=$(printf '%s' "$path" | hash_stream)
     [[ "$path" != */* ]] || mkdir -p "$dest/${path%/*}"
-    # Archive order is Git tree order, so the zero-padded chunk names concatenate back in line order.
+    # Archive order is Git tree order, so the zero-padded chunk names concatenate back in byte order.
     if [ "$size" -gt 0 ]; then
       GIT_ATTR_NOSYSTEM=1 git_ref -C "$work" -c core.attributesFile=/dev/null archive --format=tar FETCH_HEAD "chunks/$path_hash" \
         | tar -xO -f - > "$dest/$path" || { echo "::error::Missing session snapshot chunks for $path"; return 1; }
@@ -256,10 +222,11 @@ encrypted_base() {
 }
 
 save() {
-  local key=$1 ref tree work attempt expected candidate tip seed seed_tip base_hash rc sealed=false base=()
+  local key=$1 ref tree work attempt expected candidate tip seed seed_tip rc built=false base=()
+  # Bun runs outside the checkout, even when a local caller supplies a relative home.
+  [[ "${CODEX_HOME:?}" = /* ]] || CODEX_HOME="$PWD/$CODEX_HOME"
   ref=$(ref_for "$key"); work=$(tmpdir); tree=$work/tree; mkdir -p "$tree"
   cleanup=$work; trap 'rm -rf "$cleanup"' EXIT
-  build_tree "$CODEX_HOME" "$work"
   # The snapshot belongs to the state this run restored. Never replace a newer ref with older state.
   expected=${SESSION_REF_BASE:-}
   candidate=""
@@ -283,11 +250,6 @@ save() {
         [ -n "$seed_tip" ] || seed_tip=$(lookup_tip "$seed") || seed_tip=""
         if [ -n "$seed_tip" ] && retry_read -C "$work/repo" fetch -q --no-tags --depth 1 origin "$seed_tip"; then
           git_ref -C "$work/repo" update-ref HEAD "$seed_tip"
-          # The fork keeps its source's chunk identity, so the ciphertext it inherited stays
-          # reusable instead of being re-encrypted under a fresh nonce.
-          if [ "$encryption" = true ] && [ "${#base[@]}" -eq 0 ] && encrypted_base "$work/repo" "$work/base-encrypted"; then
-            base=("$work/base-encrypted"); base_hash=$(key_hash "$FORK_KEY")
-          fi
         else
           echo "::notice::The session to fork from has no snapshot to continue; saving a root snapshot."
         fi
@@ -304,12 +266,20 @@ save() {
       fi
       git_ref -C "$work/repo" update-ref HEAD "$tip"
     fi
-    if [ "$encryption" = true ] && [ "$sealed" = false ]; then
-      if [ "$rc" = 0 ] && encrypted_base "$work/repo" "$work/base-encrypted"; then
-        base=("$work/base-encrypted")
+    # Use the exact parent selected above, including a fork's seed. Retry pushes with the same captured bytes.
+    if [ "$built" = false ]; then
+      list_files "$CODEX_HOME" "$work" > "$work/paths"
+      if git_ref -C "$work/repo" rev-parse --verify --quiet HEAD >/dev/null; then
+        if [ "$encryption" = false ]; then
+          git_ref -C "$work/repo" ls-tree -rl HEAD -- chunks > "$work/previous"
+        elif encrypted_base "$work/repo" "$work/base-encrypted"; then
+          base=(base-encrypted)
+          # A seeded fork keeps its source's chunk identity so it can reuse the inherited ciphertext.
+          if [ "$rc" = 3 ]; then base+=("$(key_hash "$FORK_KEY")"); fi
+        fi
       fi
-      crypt_tree seal "$tree" "$work/sealed" "$(key_hash "$key")" ${base[@]+"${base[@]}"} ${base_hash:+"$base_hash"}
-      tree=$work/sealed; sealed=true
+      (cd "$work" && bun "$script_dir/session-ref-chunks.ts" "$encryption" "$(key_hash "$key")" ${base[@]+"${base[@]}"})
+      built=true
     fi
     cp -R "$tree"/. "$work/repo"/
     # Stage all snapshot bytes, including paths global ignore rules or clean filters would change.
