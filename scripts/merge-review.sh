@@ -18,6 +18,8 @@ if [ "$require_ci" != true ] && [ "$require_ci" != false ]; then
   exit 0
 fi
 identity=
+policy_input=()
+valid_gate() { [[ "$gate_file" =~ ^\.github/scripts/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.sh$ ]]; }
 # The full identity already requires an open PR at the published head.
 if [ "$require_ci" = false ]; then
   # Check the lookup's exit status before parsing stdout, which can contain an HTTP error body.
@@ -28,7 +30,11 @@ if [ "$require_ci" = false ]; then
   [ "$head" = "$target" ] || { echo "::notice::Not merging: the branch moved past $target to $head."; exit 0; }
 else
   # A failed initial lookup must fail the step. A successful lookup can still reveal a closed or moved PR.
-  pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" </dev/null)
+  if valid_gate && pr=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$target" --with-policy "$gate_file"); then
+    policy_input=(--stdin)
+  else
+    pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" </dev/null)
+  fi
   if ! identity=$(bash "$GITHUB_ACTION_PATH/scripts/merge-pr-identity.sh" "$target" --stdin <<< "$pr"); then
     echo "::notice::Not merging: could not bind the configured gates to the current PR."
     exit 0
@@ -43,9 +49,9 @@ fi
 merge_command=(gh pr merge)
 if [ -n "$gate_file" ]; then
   gate_ready() {
-    [[ "$gate_file" =~ ^\.github/scripts/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.sh$ ]] || return 1
+    valid_gate || return 1
     script=$(mktemp) || return 1
-    base=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh" "$gate_file" "$script") || return 1
+    base=$(bash "$GITHUB_ACTION_PATH/scripts/default-branch-head.sh" "$gate_file" "$script" "${policy_input[@]}" <<< "$pr") || return 1
     [[ "$base" =~ ^[0-9a-f]{40}$ ]] && [ -s "$script" ]
   }
   if ! gate_ready; then
