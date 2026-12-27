@@ -14,11 +14,11 @@ if [ "${3:-}" = --stdin ]; then
   target=$(jq -ce .policy)
 else
   target=$(gh api graphql "${repo[@]}" -f path="$1" -f query='
-  query($owner: String!, $name: String!, $path: String!) {
-    repository(owner: $owner, name: $name) { defaultBranchRef { target { ... on Commit {
-      oid file(path: $path) { path mode oid object { ... on Blob { text isTruncated } } }
-    } } } }
-  }' </dev/null | jq -sce 'select(length == 1 and .[0].errors == null) | .[0].data.repository.defaultBranchRef.target')
+    query($owner: String!, $name: String!, $path: String!) {
+      repository(owner: $owner, name: $name) { defaultBranchRef { target { ... on Commit {
+        oid file(path: $path) { path mode oid object { ... on Blob { text isTruncated } } }
+      } } } }
+    }' </dev/null | jq -sce 'select(length == 1 and .[0].errors == null) | .[0].data.repository.defaultBranchRef.target')
 fi
 # Accept only regular files (100644 or 100755) and preserve every byte, including trailing newlines.
 jq -ej --arg path "$1" '
