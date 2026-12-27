@@ -62,6 +62,9 @@ function fixture({ checks = structuredClone(actual), statuses = [], required = [
     else if (path === "actions/runs?head_sha=" + head + "&per_page=100") data = { total_count: 2, workflow_runs: [format, before] };
     else if (path === "actions/runs/51773582115") data = before;
     else if (path === "actions/runs/51773435632") data = format;
+    else if (path === "actions/workflows?per_page=100") data = { total_count: 2, workflows: [
+      { id: 448, path: ".github/workflows/before-and-after.yml", state: "active" }, { id: 449, path: format.path, state: "active" },
+    ] };
     else if (path === "actions/workflows/format.yml") data = { id: 449, path: format.path };
     else if (path === "actions/runs/51773435632/jobs?filter=all&per_page=100") data = [{ total_count: 1, jobs: jobRows(51773435632) }];
     else if (path === "actions/runs/51773582102") data = ownRun ?? {
@@ -88,17 +91,44 @@ const required = [{ name: "check", app_id: 15368, workflow: ".github/workflows/b
 describe("exact-head inventory", () => {
   const list = "actions/runs?head_sha=" + head + "&per_page=100", before = "actions/runs/51773582115", format = "actions/runs/51773435632";
   const both = [...required, { name: "format", app_id: 15368, workflow: ".github/workflows/format.yml" }];
+  const directory = "actions/workflows?per_page=100";
   const pull = { id: 42, number: 3184, head: { sha: head, ref: "feature", repo: { id: 12 } }, base: { sha: "b".repeat(40), ref: "main", repo: { id: 12 } } };
   test("distinct workflows share the initial and final head lookups, with separate job histories", () => {
     const { calls, result } = fixture({ checks: green(), required: both, pull });
     for (let n = 1; n <= 2; n++) {
       expect(result().state).toBe("ready");
       expect(calls.filter(([path]) => path === list)).toHaveLength(2 * n);
+      expect(calls.filter(([path]) => path === directory)).toHaveLength(n);
+      expect(calls.some(([path]) => path.startsWith("actions/workflows/"))).toBe(false);
       for (const run of [before, format]) {
         expect(calls.some(([path]) => path === run)).toBe(false);
         expect(calls.filter(([path, paged]) => path === run + "/jobs?filter=all&per_page=100" && paged)).toHaveLength(n);
       }
     }
+  });
+  test("incomplete or ambiguous workflow lists fall back to the same direct identity checks", () => {
+    for (const change of [
+      () => { throw Error("Unavailable"); },
+      ([a]) => ({ total_count: 101, workflows: [a] }),
+      ([a, b]) => ({ total_count: 2, workflows: [a, { ...b, path: a.path }] }),
+      ([a, b]) => ({ total_count: 2, workflows: [a, { ...b, id: a.id }] }),
+      ([a]) => ({ total_count: 1, workflows: [a] }),
+    ]) {
+      const { calls, result } = fixture({ checks: green(), required: both, pull, mutate: (path, data) => {
+        if (path === directory) return change(data.workflows);
+        return path === "actions/workflows/format.yml" ? { ...data, id: 999 } : data;
+      } });
+      expect(result).toThrow("workflow identity");
+      expect(calls.some(([path]) => path === "actions/workflows/format.yml")).toBe(true);
+    }
+  });
+  test("listed workflows must match both the run and the configured ID", () => {
+    const { result } = fixture({ checks: green(), required: both, pull, mutate: (path, data) => {
+      if (path === directory) data.workflows[1].id = 999;
+      return data;
+    } });
+    expect(result).toThrow("workflow identity");
+    expect(fixture({ checks: green(), required: [required[0], { ...both[1], workflow_id: 999 }], pull }).result).toThrow("workflow identity");
   });
   test("one completed run alongside an active suite still uses direct reads", () => {
     const { calls, result } = fixture({ required: both, pull });
@@ -189,6 +219,7 @@ describe("exact-head inventory", () => {
     expect(result().state).toBe("ready");
     const reads = () => calls.map(([path]) => path).filter((path) => paths.includes(path));
     expect(reads()).toEqual([...paths, run]);
+    expect(calls.some(([path]) => path === directory)).toBe(false);
     expect(calls.some(([path]) => path === list)).toBe(false);
     rerun = true;
     expect(result().state).toBe("pending");

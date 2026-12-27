@@ -185,6 +185,19 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
       if (completed(run) && jobConclusions.has(run.conclusion)) listedRuns.set(path, run);
     }
   }
+  const paths = new Set(required.filter((r) => r.workflow && r.app_id === 15368).map((r) => r.workflow));
+  if (paths.size > 1 && new Set(runIds.values()).size > 1) {
+    // Seed only exact paths. The normal run and pinned-ID checks still reject a replacement workflow.
+    try {
+      const rows = pageRows([api("actions/workflows?per_page=100")], "workflows", 101);
+      require(new Set(rows.map((w) => w.path)).size === rows.length, "Ambiguous workflow paths");
+      for (const w of rows) {
+        if (paths.has(w.path) && w.state === "active") inventory.set("workflows/" + w.path.split("/").at(-1), w);
+      }
+    } catch {
+      // A larger repository or an unavailable directory keeps the individual reads.
+    }
+  }
   for (const r of required) {
     let matching = checks.filter((c) => c.app.id === r.app_id && c.name === r.name);
     if (r.workflow) matching = matching.filter((c) => {
