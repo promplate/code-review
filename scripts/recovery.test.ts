@@ -327,6 +327,16 @@ esac`);
   }
 });
 
+test("target resolution preserves JSON escapes in a closed PR with a multiline body", () => {
+  const setup = fixture();
+  executable(setup.dir, "gh", `#!/bin/sh
+[ "$2" = repos/owner/repo/pulls/7 ] || exit 1
+printf '%s' '{"number":7,"state":"closed","body":"first\\nsecond","head":{"ref":"deleted","sha":"old","repo":{"full_name":"owner/repo"}},"base":{"ref":"main"},"user":{"login":"writer"}}'`);
+  const result = run("Resolve the review target", setup, { BASHOPTS: "xpg_echo", CODEX_CONFIG: 'model = "deepseek-flash"' });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(readFileSync(setup.env.GITHUB_ENV, "utf8")).toContain("PR_STATE=closed\nHEAD_SHA=old\n");
+});
+
 test("target resolution follows the live branch ref while the PR API still reports the previous head", () => {
   const setup = fixture({ action: "synchronize", sender: writer, pull_request: { number: 7, head: { sha: "old" } } });
   executable(setup.dir, "gh", `#!/bin/sh

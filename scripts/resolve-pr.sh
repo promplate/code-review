@@ -21,7 +21,7 @@ if pr=$(gh api graphql -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPO
       and (.headRef.target.oid | type == "string" and test("^[0-9a-f]{40}$"))) |
     {number, state: "open", draft: .isDraft, user: {login: (.author | if .__typename == "Bot" then .login | rtrimstr("[bot]") + "[bot]" else .login end)},
       base: {ref: .baseRefName}, head: {ref: .headRefName, sha: .headRef.target.oid, repo: {full_name: .headRepository.nameWithOwner}}}'); then
-  echo "$pr"
+  printf '%s\n' "$pr"
   exit 0
 fi
 
@@ -32,5 +32,5 @@ if jq -e '.state == "open" and .head.repo.full_name == env.GITHUB_REPOSITORY' <<
     || { echo "Could not read the live head of PR #$1." >&2; exit 1; }
   jq -c --arg head "$head" '.head.sha = $head' <<< "$pr"
 else
-  echo "$pr"
+  printf '%s\n' "$pr"
 fi
