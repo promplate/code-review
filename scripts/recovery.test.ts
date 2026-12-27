@@ -30,7 +30,7 @@ function fixture(event: object = comment) {
     GITHUB_REPOSITORY: "owner/repo", GITHUB_REPOSITORY_ID: "23", GITHUB_ENV: join(dir, "github-env"), GITHUB_OUTPUT: join(dir, "github-output"), GITHUB_PATH: join(dir, "github-path"),
     GITHUB_EVENT_PATH: join(dir, "event.json"), GITHUB_EVENT_NAME: "issue_comment", ACTIVITY_ID: "", MODEL_NAME: "deepseek-flash", SESSION_KEY: "pr-7",
     PR_NUMBER: "7", HEAD_SHA: "head", HEAD_BRANCH: "", CHECK_ID: "10", REVIEW_ACTIONS_TOKEN: "token", BOT_LOGIN: "reviewer[bot]", PR_AUTHOR: "writer", GITHUB_RUN_ID: "12", GITHUB_WORKFLOW: "review", GITHUB_SERVER_URL: "https://github.com",
-    EYES_REACTION_ID: "", EYES_REACTION_PATH: "", DEFAULT_BRANCH: "main", DETAILS_URL: "" };
+    EYES_REACTION_ID: "", EYES_REACTION_PATH: "", EYES_BOT_ID: "", DEFAULT_BRANCH: "main", DETAILS_URL: "" };
   return { dir, env };
 }
 
@@ -69,6 +69,30 @@ function gate(setup: ReturnType<typeof fixture>, extraEnv: Record<string, string
 }
 
 afterEach(() => { for (const dir of homes.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+test.each(["valid", "other", "missing", "invalid"])("only the App's eyes response can supply the git identity (%s)", mode => {
+  const setup = fixture();
+  const user = mode === "missing" ? null : { login: mode === "other" ? "other[bot]" : "reviewer[bot]", type: "User", id: mode === "invalid" ? "999" : 456 };
+  executable(setup.dir, "gh", `#!/bin/bash
+echo "$2" >> "$RUNNER_TEMP/requests"
+case "$2" in
+  */reactions) echo '${JSON.stringify({ id: 7, content: "eyes", user })}' | jq -r "$6" ;;
+  */check-runs/10) exit 0 ;;
+  'users/reviewer[bot]') echo 123 ;;
+  *) exit 1 ;;
+esac`);
+  expect(run("Mark PR as reviewing", setup).exitCode).toBe(0);
+  const output = () => existsSync(setup.env.GITHUB_OUTPUT) ? readFileSync(setup.env.GITHUB_OUTPUT, "utf8") : "";
+  const EYES_BOT_ID = /^bot-id=(\d+)$/m.exec(output())?.[1] ?? "";
+  expect(EYES_BOT_ID).toBe(mode === "valid" ? "456" : "");
+  for (const name of ["Fetch config files", "Configure codex"]) expect(step(name).env.EYES_BOT_ID).toBe("${{ steps.mark.outputs.bot-id }}");
+  writeFileSync(setup.env.GITHUB_OUTPUT, "");
+  expect(run("Fetch config files", setup, { EYES_BOT_ID, AGENT: "false" }).exitCode).toBe(0);
+  const requests = readFileSync(join(setup.dir, "requests"), "utf8");
+  expect(requests).toContain("check-runs/10");
+  expect(requests.includes("users/reviewer[bot]")).toBe(mode !== "valid");
+  expect(output()).toContain("bot-id=" + (mode === "valid" ? 456 : 123));
+});
 
 function configApi(dir: string, files: string) {
   executable(dir, "gh", `#!/bin/sh
