@@ -36,8 +36,9 @@ ref_for() { printf 'refs/%s/%s' "$SESSION_REF_PREFIX" "$(key_hash "$1")"; }
 git_ref() {
   # gh reads the renewed installation token from GH_CONFIG_DIR on each request.
   # Snapshot commits are machine-written, so a runner's signing or hook config must never abort them.
-  GH_TOKEN= GITHUB_TOKEN= GIT_TERMINAL_PROMPT=0 command git \
+  GH_TOKEN='' GITHUB_TOKEN='' GIT_TERMINAL_PROMPT=0 command git \
     -c credential.https://github.com.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' \
+    -c http.https://github.com/.proactiveAuth=basic \
     -c gc.auto=0 -c maintenance.auto=false -c commit.gpgSign=false -c core.hooksPath=/dev/null "$@"
 }
 
@@ -98,16 +99,8 @@ require_snapshot_url() {
   [ "$resolved" = "$remote" ] || { echo "::error::Git resolved a different session snapshot destination" >&2; return 1; }
 }
 
-# Fetch by object ID so a concurrent ref change cannot substitute another commit.
-prepare() {
-  local work=$1 ref=$2 tip=${3:-} cache
-  unset GIT_OBJECT_DIRECTORY
-  # Only restore can reuse find's exact commit. Every save attempt must observe the live ref for its lease.
-  if [ -z "$tip" ]; then
-    tip=$(lookup_tip "$ref") || return 1
-  elif ! [[ "$tip" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
-    echo "::error::Invalid session snapshot commit" >&2; return 1
-  fi
+init_repo() {
+  local work=$1 ref=$2 cache
   git_ref init -q --template= "$work" || return 1
   git_ref -C "$work" config core.autocrlf false || return 1
   # A few chunks can hold many MiB. Keep their incoming pack to avoid recompressing them as loose objects.
@@ -124,6 +117,18 @@ prepare() {
       echo "::warning::Session object cache is unavailable; using a temporary object database." >&2
     fi
   fi
+}
+
+prepare() {
+  local work=$1 ref=$2 tip=${3:-}
+  unset GIT_OBJECT_DIRECTORY
+  # Only restore can reuse find's exact commit. Every save attempt must observe the live ref for its lease.
+  if [ -z "$tip" ]; then
+    tip=$(lookup_tip "$ref") || return 1
+  elif ! [[ "$tip" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+    echo "::error::Invalid session snapshot commit" >&2; return 1
+  fi
+  init_repo "$work" "$ref" || return 1
   [ -n "$tip" ] || return 3
   if [ -n "${GIT_OBJECT_DIRECTORY:-}" ] && git_ref -C "$work" cat-file -e "$tip^{commit}" 2>/dev/null; then
     # Cached fetches were shallow too. Do not require their unneeded parent history.
@@ -283,10 +288,27 @@ save() {
   return 1
 }
 
+prefetch_tip() {
+  local work=$1 ref=$2 error
+  if error=$(LC_ALL=C git_ref -C "$work" fetch -q --no-tags --depth 1 --refmap='refs/*:refs/session/*' origin "$ref" 2>&1); then
+    # A literal fetch can resolve a branch or tag with the same suffix. Check the mapped source name.
+    git_ref -C "$work" show-ref --verify --hash "refs/session/${ref#refs/}" 2>/dev/null
+  else
+    # Only Git's exact missing-ref diagnostic is a clean miss. Recheck all other failures with ls-remote.
+    [[ $? == 128 && "$error" == "fatal: couldn't find remote ref $ref" ]]
+  fi
+}
+
 find_ref() {
-  local ref sha
+  local ref sha work
   ref=$(ref_for "$1")
-  sha=$(lookup_tip "$ref") || { echo "::error::Could not query the session ref $ref" >&2; return 1; }
+  if [ -n "${SESSION_REF_CACHE:-}" ]; then
+    work=$(tmpdir); cleanup=$work; trap 'rm -rf "$cleanup"' EXIT
+    init_repo "$work" "$ref"
+  fi
+  if [ -z "${GIT_OBJECT_DIRECTORY:-}" ] || ! sha=$(prefetch_tip "$work" "$ref"); then
+    sha=$(lookup_tip "$ref") || { echo "::error::Could not query the session ref $ref" >&2; return 1; }
+  fi
   [ -z "$sha" ] || emit "ref=$ref" "commit=$sha"
 }
 

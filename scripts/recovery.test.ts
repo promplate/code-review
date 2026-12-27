@@ -463,8 +463,8 @@ test("Git snapshot objects and encryption settings stay in storage steps, outsid
     expect(step(name).env.ENCRYPT_SNAPSHOTS).toBe("${{ steps.storage.outputs.encryption }}");
   }
   const gitSteps = [...transfers, "Find the session snapshot ref", "Find the session to fork in refs"];
+  expect(step("Find the session to fork in refs").env.SESSION_REF_CACHE).toBe("${{ steps.ref-snapshot.outputs.cache }}");
   for (const entry of steps) {
-    if (!transfers.includes(entry.name)) expect(entry.env?.SESSION_REF_CACHE).toBeUndefined();
     if (!gitSteps.includes(entry.name)) expect(Object.keys(entry.env ?? {}).some(key => key.startsWith("SESSION_REF_"))).toBe(false);
     // Step exports are the only way these storage settings could reach a later Codex process.
     for (const line of (entry.run ?? "").split("\n")) {
@@ -518,7 +518,7 @@ test("final cache cleanup also runs after failure or skip and preserves the agen
 
   const scripts = join(setup.dir, "scripts");
   mkdirSync(scripts);
-  executable(scripts, "session-ref.sh", '#!/bin/sh\n[ "$*" = "find pr-7" ]\n');
+  executable(scripts, "session-ref.sh", '#!/bin/sh\n[ "$*" = "find pr-7" ] && [ "cache=$SESSION_REF_CACHE" = "$(cat "$GITHUB_OUTPUT")" ]\n');
   expect(run("Find the session snapshot ref", setup, { GITHUB_ACTION_PATH: setup.dir }).exitCode).toBe(0);
   const cache = readFileSync(setup.env.GITHUB_OUTPUT, "utf8").trim().match(/^cache=(.+)$/)![1];
   expect(dirname(cache)).toBe(setup.dir);
