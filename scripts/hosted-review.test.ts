@@ -53,7 +53,13 @@ import {appendFileSync, existsSync, readFileSync} from 'node:fs';
 const args=process.argv.slice(2), path=args[1], mode=process.env.TEST_MODE, temp=process.env.RUNNER_TEMP;
 appendFileSync(temp+'/calls', JSON.stringify(args)+'\\n');
 if(args[0]==='pr' && path==='merge' && mode==='merge-fails') process.exit(1);
-if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
+if(path==='graphql' && args.some(arg=>arg.includes('headRef {')) && ['success','initial-moved','initial-read-fails'].includes(mode)) {
+ if(mode==='initial-read-fails')process.exit(1);
+ const nameWithOwner='owner/repo',oid=mode==='initial-moved'?'e'.repeat(40):process.env.HEAD_SHA;
+ const pullRequest={number:7,state:'OPEN',isDraft:false,author:{__typename:'User',login:'author'},baseRefName:'main',headRefName:'feature',headRepository:{nameWithOwner},
+  headRef:{prefix:'refs/heads/',name:'feature',target:{__typename:'Commit',oid}}};
+ console.log(JSON.stringify({data:{repository:{nameWithOwner,pullRequest}}}));
+} else if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
  if(mode==='context-fallback') process.exit(1);
  const sha=mode==='context-head-moved'?'new-head':process.env.HEAD_SHA;
  const pageInfo={hasNextPage:false}, author={__typename:'User',login:'author'};
@@ -817,10 +823,9 @@ test("a consumed delivery preserves the existing published check", () => {
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"skipped",checkId:"42"});
   const calls=readFileSync(join(setup.temp,"calls"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
-  expect(calls).toHaveLength(3);
-  expect(calls[0]).toEqual(["api","repos/owner/repo/pulls/7"]);
-  expect(calls[1]).toEqual(["api","repos/owner/repo/git/ref/heads/feature"]);
-  expect(calls[2]).toEqual(["api","repos/owner/repo/check-runs/42","--jq",".status"]);
+  expect(calls).toHaveLength(2);
+  expect(calls[0].slice(0,2)).toEqual(["api","graphql"]);
+  expect(calls[1]).toEqual(["api","repos/owner/repo/check-runs/42","--jq",".status"]);
 });
 
 test("a connection reset while starting a supplied check lets the hosted review continue", () => {
@@ -834,7 +839,7 @@ test("a connection reset while starting a supplied check lets the hosted review 
 test.each(["queued", "in_progress", "completed"])("early supersession finalizes only unfinished supplied checks (%s)", status => {
   const setup=fixture("initial-moved"), result=setup.run({CHECK_ID:"42",TEST_CHECK_STATUS:status});
   expect(result.exitCode).toBe(0);
-  expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"superseded",currentHead:"new-head",checkId:"42",published:false});
+  expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"superseded",currentHead:"e".repeat(40),checkId:"42",published:false});
   const calls=readFileSync(join(setup.temp,"calls"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
   const patches=calls.filter(args=>args.includes("PATCH"));
   expect(patches).toHaveLength(status==="completed"?0:1);
@@ -843,7 +848,7 @@ test.each(["queued", "in_progress", "completed"])("early supersession finalizes 
     expect(patches[0]).toContain("status=completed");
     expect(patches[0]).toContain("conclusion=neutral");
   }
-  expect(calls).toHaveLength(status==="completed"?3:4);
+  expect(calls).toHaveLength(status==="completed"?2:3);
 });
 
 test.each(["opened", "reopened"])("a published %s delivery is skipped when replayed", action => {
@@ -953,8 +958,9 @@ test("initial lookup failures leave supplied published checks untouched", () => 
   expect(result.exitCode).not.toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"failed",checkId:"42",published:false});
   const calls=readFileSync(join(setup.temp,"calls"),"utf8").trim().split("\n").map(line=>JSON.parse(line));
-  expect(calls.length).toBeGreaterThan(0);
-  expect(calls.every(args=>args[0]==="api"&&args[1]==="repos/owner/repo/pulls/7")).toBe(true);
+  expect(calls[0].slice(0,2)).toEqual(["api","graphql"]);
+  expect(calls.length).toBeGreaterThan(1);
+  expect(calls.slice(1).every(args=>args[0]==="api"&&args[1]==="repos/owner/repo/pulls/7")).toBe(true);
 });
 
 test("the optional hosted step index points into the combined process log", () => {

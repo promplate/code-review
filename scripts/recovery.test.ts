@@ -303,6 +303,40 @@ esac`);
   }
 });
 
+test("the review target uses one live branch query and falls back on partial or failed responses", () => {
+  const tip = "a".repeat(40), ref = { name: "topic/x", prefix: "refs/heads/", target: { __typename: "Commit", oid: tip } };
+  const pr = { number: 7, state: "OPEN", isDraft: true, author: { __typename: "Bot", login: "reviewer" }, baseRefName: "main", headRefName: ref.name, headRef: ref, headRepository: { nameWithOwner: "owner/repo" } };
+  for (const mode of ["complete", "partial", "failed", "wrong-ref", "missing-ref", "fork"]) {
+    const setup = fixture(), headRef = mode === "wrong-ref" ? { ...ref, name: "other" } : mode === "missing-ref" ? null : ref;
+    const pullRequest = { ...pr, headRef, headRepository: mode === "fork" ? { nameWithOwner: "fork/repo" } : pr.headRepository };
+    const response = { data: { repository: { nameWithOwner: "owner/repo", pullRequest } }, errors: mode === "partial" ? [{}] : undefined };
+    executable(setup.dir, "gh", `#!/bin/sh
+echo "$2" >> "$RUNNER_TEMP/reads"
+case "$*" in
+  "api graphql "*"number=7"*"headRef {"*) echo '${JSON.stringify(response)}'; exit ${mode === "failed" ? 1 : 0} ;;
+  "api repos/owner/repo/pulls/7") echo '{"number":7,"state":"open","head":{"ref":"feature","sha":"old","repo":{"full_name":"owner/repo"}},"base":{"ref":"main"},"user":{"login":"writer"}}' ;;
+  "api repos/owner/repo/git/ref/heads/feature") echo '{"object":{"sha":"new"}}' ;;
+  *) exit 1 ;;
+esac`);
+    const result = run("Resolve the review target", setup, { CODEX_CONFIG: 'model = "deepseek-flash"' });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const env = readFileSync(setup.env.GITHUB_ENV, "utf8"), fast = mode === "complete";
+    expect(readFileSync(join(setup.dir, "reads"), "utf8").trim().split("\n")).toEqual(fast ? ["graphql"] : ["graphql", "repos/owner/repo/pulls/7", "repos/owner/repo/git/ref/heads/feature"]);
+    expect(env).toContain(fast ? `HEAD_SHA=${tip}\nHEAD_BRANCH=topic/x\nBASE=main\nPR_AUTHOR=reviewer[bot]\n` : "HEAD_SHA=new\n");
+    expect(env.includes("SKIP=true")).toBe(fast);
+  }
+});
+
+test("target resolution preserves JSON escapes in a closed PR with a multiline body", () => {
+  const setup = fixture();
+  executable(setup.dir, "gh", `#!/bin/sh
+[ "$2" = repos/owner/repo/pulls/7 ] || exit 1
+printf '%s' '{"number":7,"state":"closed","body":"first\\nsecond","head":{"ref":"deleted","sha":"old","repo":{"full_name":"owner/repo"}},"base":{"ref":"main"},"user":{"login":"writer"}}'`);
+  const result = run("Resolve the review target", setup, { BASHOPTS: "xpg_echo", CODEX_CONFIG: 'model = "deepseek-flash"' });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(readFileSync(setup.env.GITHUB_ENV, "utf8")).toContain("PR_STATE=closed\nHEAD_SHA=old\n");
+});
+
 test("target resolution follows the live branch ref while the PR API still reports the previous head", () => {
   const setup = fixture({ action: "synchronize", sender: writer, pull_request: { number: 7, head: { sha: "old" } } });
   executable(setup.dir, "gh", `#!/bin/sh
