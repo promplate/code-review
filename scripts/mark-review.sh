@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Source to retain the reaction identifiers for cleanup.
+export EYES_BOT_ID=''
 # Reviews are reactable only through GraphQL. Removal needs the review node, not the reaction ID.
 if [ "$GITHUB_EVENT_NAME" = pull_request_review ]; then
   export EYES_REACTION_PATH='' EYES_REACTION_ID=''
@@ -23,11 +24,18 @@ if [ "$(jq -r '.action // ""' "$GITHUB_EVENT_PATH")" != deleted ]; then
     pull_request_review_comment) [ -z "$comment" ] || subject="pulls/comments/$comment/reactions" ;;
   esac
 fi
-id=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api "repos/$GITHUB_REPOSITORY/$subject" -f content=eyes --jq .id </dev/null) || {
+mark_eyes() {
+  bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api "repos/$GITHUB_REPOSITORY/$subject" -f content=eyes \
+    --jq '[.id, (select(.content == "eyes" and (.user.id | type) == "number") | .user.login, .user.id)] | @tsv' </dev/null
+}
+reaction=$(mark_eyes) || {
   # A comment can disappear after its webhook was queued; the PR body remains a usable target.
   [ "$subject" != "issues/$PR_NUMBER/reactions" ] || exit 1
   subject="issues/$PR_NUMBER/reactions"
-  id=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api "repos/$GITHUB_REPOSITORY/$subject" -f content=eyes --jq .id </dev/null)
+  reaction=$(mark_eyes)
 }
-[ -n "$id" ] || exit 1
+IFS=$'\t' read -r id eyes_login eyes_id <<< "$reaction"
+[[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1
+# REST can label an App as a User. Match the authenticated login, never the webhook sender.
+if [[ -n "$eyes_login" && "$eyes_login" == "$BOT_LOGIN" && "$eyes_id" =~ ^[1-9][0-9]*$ ]]; then EYES_BOT_ID=$eyes_id; fi
 export EYES_REACTION_PATH="$subject/$id" EYES_REACTION_ID="$id"
