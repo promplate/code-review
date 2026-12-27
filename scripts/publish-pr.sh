@@ -1,44 +1,61 @@
 #!/usr/bin/env bash
 set -eo pipefail
-reviews=
+reviews='' discussion=''
 publication_snapshot() {
+  local threads=false
+  if [ "$1" = true ]; then threads=$with_findings; fi
   # Query the live branch separately from the PR's potentially lagging headRefOid.
   # Only the first checkpoint needs the verdict history. A second request still guards the POST.
   # shellcheck disable=SC2016 # GraphQL variables are bound by gh.
   gh api graphql -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" \
-    -f ref="refs/heads/$HEAD_BRANCH" -F reviews="$1" -f query='
-      query($owner: String!, $name: String!, $number: Int!, $ref: String!, $reviews: Boolean!) {
+    -f ref="refs/heads/$HEAD_BRANCH" -F reviews="$1" -F threads="$threads" -f query='
+      query($owner: String!, $name: String!, $number: Int!, $ref: String!, $reviews: Boolean!, $threads: Boolean!) {
         repository(owner: $owner, name: $name) {
           nameWithOwner
           ref(qualifiedName: $ref) { prefix name target { __typename oid } }
           pullRequest(number: $number) {
             number state headRefName headRepository { nameWithOwner }
+            reviewThreads(first: 100) @include(if: $threads) {
+              totalCount pageInfo { hasNextPage }
+              nodes { id path line isResolved comments(first: 1) { nodes { body author { login } } } }
+            }
             reviews(last: 100) @include(if: $reviews) {
               totalCount pageInfo { hasPreviousPage }
               nodes { id author { __typename login } state body commit { oid } }
             }
           }
         }
-      }' </dev/null | jq -ers --argjson reviews "$1" '
+      }' </dev/null | jq -ers --argjson reviews "$1" --argjson threads "$threads" '
     def oid: type == "string" and test("^[0-9a-f]{40}$");
     def complete:
       .pageInfo.hasPreviousPage == false and (.nodes | type == "array") and .totalCount == (.nodes | length)
       and .totalCount == (.nodes | unique_by(.id) | length) and all(.nodes[];
         (.id | type == "string" and length > 0) and (.author.__typename | IN("Bot", "User")) and (.author.login | type == "string" and length > 0)
         and (.state | IN("APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING")) and (.body | type == "string") and (.commit.oid | oid));
+    def complete_threads:
+      .pageInfo.hasNextPage == false and (.nodes | type == "array") and .totalCount == (.nodes | length)
+      and .totalCount == (.nodes | unique_by(.id) | length) and all(.nodes[];
+        (.id | type == "string" and length > 0) and (.isResolved | type == "boolean") and (.path | type == "string" and length > 0)
+        and has("line") and (.line == null or (.line | type == "number"))
+        and (.comments.nodes | type == "array" and length == 1) and (.comments.nodes[0].body | type == "string")
+        and (.comments.nodes[0].author.login | type == "string" and length > 0));
     select(length == 1) | .[0] | select(.errors == null) | .data.repository as $repo | $repo.pullRequest as $pr | $repo.ref as $ref |
     select($repo.nameWithOwner == env.GITHUB_REPOSITORY and $pr.headRepository.nameWithOwner == $repo.nameWithOwner
       and ($pr.number | tostring) == env.PR_NUMBER and $pr.state == "OPEN" and $pr.headRefName == env.HEAD_BRANCH
       and $ref.prefix == "refs/heads/" and $ref.name == $pr.headRefName and $ref.target.__typename == "Commit" and ($ref.target.oid | oid)) |
-    if $reviews then $pr.reviews | select(complete) | [.nodes[] | {state, body, commit_id: .commit.oid,
+    (if $reviews then $pr.reviews | select(complete) | [.nodes[] | {state, body, commit_id: .commit.oid,
       user: {login: (.author | if .__typename == "Bot" then .login | rtrimstr("[bot]") + "[bot]" else .login end)}}]
-    else [] end | "\($ref.target.oid) \(tojson)"'
+    else [] end) as $history |
+    (if $threads and ($pr.reviewThreads | complete_threads) then
+      [$pr.reviewThreads.nodes[] | {threadId: .id, path, line, isResolved, firstComment: (.comments.nodes[0] | {body, author: .author.login})}] | tojson
+    else "" end) as $discussion |
+    "\($ref.target.oid)\t\($history | tojson)\t\($discussion)"'
 }
 refresh_pr() {
   local pr ref
   if [ -n "$HEAD_BRANCH" ] && pr=$(publication_snapshot "$1"); then
     state=open
-    read -r latest reviews <<< "$pr"
+    IFS=$'\t' read -r latest reviews discussion <<< "$pr"
     return
   fi
   # A partial snapshot (including more than 100 reviews) falls back to the original paginated reads.
@@ -60,6 +77,7 @@ skip_closed_pr() {
   exit 0
 }
 # A review publishes only onto the checkout it judged: the PR may have moved since, and a failed read must stay retryable.
+with_findings=$(jq -r '.conclusion == "failure" and any(.annotations[]; .level == "failure")' "$RUNNER_TEMP/review.json")
 refresh_pr true || { echo "::error::Could not refresh PR #$PR_NUMBER before publication."; exit 1; }
 current=$latest
 tree=$(git rev-parse HEAD)
@@ -76,15 +94,14 @@ if [ -z "$reviews" ]; then
 fi
 # On the App's own PRs use the last COMMENT review, otherwise use the last formal verdict, including dismissals.
 VERDICT=$(jq -c '[.[] | select(.user.login == env.BOT_LOGIN and ((.state == "COMMENTED") == (env.PR_AUTHOR == env.BOT_LOGIN)))] | last // {}' <<< "$reviews")
-with_findings=$(jq -r '.conclusion == "failure" and any(.annotations[]; .level == "failure")' "$RUNNER_TEMP/review.json")
 if [ "$with_findings" = true ]; then
   # Review comments must sit inside diff hunks, so must-fix issues elsewhere go into the body as permalinks, which GitHub renders as snippets.
   HUNKS=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
     --jq '.[] | {(.filename): [.patch // "" | scan("@@ -\\d+(?:,\\d+)? \\+(\\d+)(?:,(\\d+))? @@") | (.[0] | tonumber) as $start | [$start, $start + (.[1] // "1" | tonumber)]]}' </dev/null | jq -cs add)
   # A finding an earlier review posted and nobody resolved is already on the pull request; posting it again would open a second thread for one root cause.
   # GraphQL bot logins omit the [bot] suffix used by REST.
-  THREADS=$(bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null \
-    | jq -c --arg bot "$BOT_LOGIN" '[.[] | select(.isResolved == false) | {threadId, path, line, body: .firstComment.body, own: (.firstComment.author == ($bot | rtrimstr("[bot]")))}]')
+  if [ -z "$discussion" ]; then discussion=$(bash "$GITHUB_ACTION_PATH/scripts/review-threads.sh" list </dev/null); fi
+  THREADS=$(jq -c --arg bot "$BOT_LOGIN" '[.[] | select(.isResolved == false) | {threadId, path, line, body: .firstComment.body, own: (.firstComment.author == ($bot | rtrimstr("[bot]")))}]' <<< "$discussion")
 else
   HUNKS='{}' THREADS='[]'
 fi
