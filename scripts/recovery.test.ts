@@ -1583,8 +1583,8 @@ case "$2" in
   graphql)
     case "$*" in *'ref=refs/heads/${branch}'*) ;; *) exit 1;; esac
     case "$*" in
-      *'reviews=true'*) printf '%s\\n' '${response(true)}' ;;
-      *'reviews=false'*)
+      *'reviews=true'*'threads=false'*) printf '%s\\n' '${response(true)}' ;;
+      *'reviews=false'*'threads=false'*)
         if [ "${mode}" = reconnect ]; then echo gap > "$RUNNER_TEMP/sse-replay.gap"; fi
         printf '%s\\n' '${response(false)}' ;;
       *) exit 1 ;;
@@ -1609,6 +1609,39 @@ esac`);
   if (mode === "push") expect(readFileSync(path("superseded"), "utf8").trim()).toBe(other);
   expect(existsSync(path("pr-closed"))).toBe(mode === "closed");
   expect(existsSync(path("published-head"))).toBe(!failed && mode !== "push" && mode !== "closed");
+});
+
+test.each(["open", "resolved", "outdated", "other", "empty", "paged", "partial", "duplicate", "missing-body", "missing-line"])("publication reuses only complete finding threads (%s)", mode => {
+  const setup = fixture(), path = (name: string) => join(setup.dir, name), head = "a".repeat(40);
+  const old = "Old finding\twith a quote \" and a newline\n第二行";
+  const thread = { id: "T1", isResolved: mode === "resolved", path: "a.py", line: mode === "outdated" ? null : 12,
+    comments: { nodes: [{ author: { login: mode === "other" ? "helper" : "reviewer" }, body: old }] } };
+  const nodes = mode === "empty" ? [] : mode === "duplicate" ? [thread, thread] : mode === "missing-body" ? [{ ...thread, comments: { nodes: [{}] } }]
+    : mode === "missing-line" ? [{ ...thread, line: undefined }] : [thread];
+  const pullRequest = { number: 7, state: "OPEN", headRefName: "feature", headRepository: { nameWithOwner: "owner/repo" },
+    reviews: { totalCount: 0, pageInfo: { hasPreviousPage: false }, nodes: [] },
+    reviewThreads: { totalCount: nodes.length + Number(mode === "partial"), pageInfo: { hasNextPage: mode === "paged" }, nodes } };
+  const repository = { nameWithOwner: "owner/repo", ref: { prefix: "refs/heads/", name: "feature", target: { __typename: "Commit", oid: head } }, pullRequest };
+  executable(setup.dir, "git", "#!/bin/sh\necho " + head + "\n");
+  executable(setup.dir, "gh", `#!/bin/sh
+echo "$2" >> "$RUNNER_TEMP/reads"
+case "$*" in
+  *'reviews=true'*'threads=true'*'reviewThreads(first: 100)'*|*'reviews=false'*'threads=false'*) printf '%s\\n' '${JSON.stringify({ data: { repository } })}' ;;
+  *'graphql --paginate'*) printf '%s\\n' '${JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [thread] } } } } })}' ;;
+  *'/files?'*) echo '{"a.py":[[10,14]]}' ;;
+  *'/reviews --input'*) cp "$4" "$RUNNER_TEMP/posted.json" ;;
+  *) exit 1 ;;
+esac`);
+  const annotations = [old, "New finding"].map(message => ({ level: "failure", path: "a.py", line: 12, message }));
+  writeFileSync(path("review.json"), JSON.stringify({ conclusion: "failure", summary: "Please fix", annotations, commits: [{ sha: head, conclusion: "failure" }] }));
+  const result = run("Publish PR review", setup, { HEAD_BRANCH: "feature", HEAD_SHA: head });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const fallback = !["open", "resolved", "outdated", "other", "empty"].includes(mode);
+  expect(readFileSync(path("reads"), "utf8").trim().split("\n")).toEqual([
+    "graphql", "repos/owner/repo/pulls/7/files?per_page=100", ...(fallback ? ["graphql"] : []), "graphql", "repos/owner/repo/pulls/7/reviews",
+  ]);
+  const posted = JSON.parse(readFileSync(path("posted.json"), "utf8"));
+  expect(posted.comments.map((c: { body: string }) => c.body)).toEqual(["resolved", "other", "empty"].includes(mode) ? [old, "New finding"] : ["New finding"]);
 });
 
 test("an approval publishes only while the live branch head still matches the reviewed commit", () => {
