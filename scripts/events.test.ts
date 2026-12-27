@@ -3095,6 +3095,24 @@ test("a custom task ignores a previous review's event stream", () => {
   expect(hook.output).toBe("");
 });
 
+test("this repository only skips authorization for the review app's own submitted approvals", () => {
+  const { authorize, review } = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/agent.yml"), "utf8")).jobs;
+  const runs = new Function("github", "return (" + authorize.if + ")");
+  const bot = 349105566;
+  const check = (state = "approved", sender = bot, author = bot, action = "submitted", repository = "promplate/code-review") =>
+    runs({ repository, event_name: "pull_request_review", event: { action, sender: { id: sender }, review: { state, user: { id: author } } } });
+  expect(check()).toBe(false);
+  expect(check("approved", 42)).toBe(true);
+  expect(check("approved", bot, 42)).toBe(true);
+  expect(check("approved", 199175422, 199175422)).toBe(true);
+  expect(check("approved", bot, bot, "submitted", "owner/fork")).toBe(true);
+  for (const state of ["commented", "changes_requested"]) expect(check(state)).toBe(true);
+  for (const action of ["edited", "dismissed"]) expect(check("approved", bot, bot, action)).toBe(true);
+  for (const event_name of ["issue_comment", "pull_request_review_comment", "pull_request_target", "push"]) expect(runs({ repository: "promplate/code-review", event_name })).toBe(true);
+  expect(review.needs).toBe("authorize");
+  expect(review.if).toContain("needs.authorize.outputs.writer == 'true'");
+});
+
 test.each(["pull_request", "pull_request_target"])("custom tasks on a fork require a writer for %s", event => {
   const { dir, env } = fixture(), output = join(dir, "github-output");
   const authorize = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/authorize.yml"), "utf8")).jobs.authorize.steps[0].run
