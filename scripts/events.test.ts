@@ -668,6 +668,40 @@ test("a pending check on a later page waits, and unrelated events do not trigger
   expectTailReleased(dir);
 });
 
+test("buffered CI notifications share a refresh without hiding replay gaps", () => {
+  const pending = { pages: [{ check_runs: [check({ status: "in_progress" })] }] };
+  const events = frame("status", { sha: "head" }).repeat(5) + frame("workflow_run", { workflow_run: { head_sha: "other" } });
+  // Older Bash still handles each notification individually. A busy buffer must still yield to a fresh API read.
+  const modern = Bun.spawnSync(["bash", "-c", "(( BASH_VERSINFO[0] >= 5 ))"]).success;
+  for (const extra of ["", ": ping\n".repeat(65)]) {
+    const { result, calls, dir } = runCI(Array(6).fill(pending), events + extra + ": review-replay-gap\n", [], { WAIT_CI_TIMEOUT: "5" });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("lost replay continuity");
+    expect(calls).toBe(modern ? (extra ? 2 : 1) : 6);
+    expectTailReleased(dir);
+  }
+});
+
+test("a partial line at the end of a burst survives the next API read", () => {
+  const { dir, env } = fixture();
+  executable(dir, "gh", `#!/usr/bin/env bash
+case "$2" in
+  */actions/runs\\?*) echo '{"workflow_runs":[]}' ;;
+  */actions/runs/*) echo '{"workflow_id":42}' ;;
+  *) if [ -e "$RUNNER_TEMP/first" ]; then touch "$RUNNER_TEMP/refreshed"; fi
+     touch "$RUNNER_TEMP/first"; echo '{"check_runs":[]}' ;;
+esac`);
+  executable(dir, "tail", `#!/usr/bin/env bash
+echo "$$" > "$RUNNER_TEMP/tail-pid"
+printf '%s' '${frame("status", { sha: "head" })}: review-replay'
+while [ ! -e "$RUNNER_TEMP/refreshed" ]; do sleep 0.02; done
+echo '-gap'`);
+  const result = Bun.spawnSync(["bash", join(scripts, "wait-ci.sh"), "head"], { env: { ...env, WAIT_CI_TIMEOUT: "4" }, timeout: 6000 });
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("lost replay continuity");
+  expectTailReleased(dir);
+});
+
 test("API errors, including failure after a partial page, fail visibly and release tail", () => {
   for (const pages of [undefined, [{ check_runs: [check()] }]]) {
     const { result, calls, dir } = runCI([{ pages, error: "HTTP 502: later page failed" }]);

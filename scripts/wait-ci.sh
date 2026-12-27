@@ -54,13 +54,14 @@ trap 'exec 3<&-; kill "$tail_pid" 2>/dev/null || true; wait "$tail_pid" 2>/dev/n
 trap 'exit 130' INT
 trap 'exit 143' TERM
 deadline=$((SECONDS + ${WAIT_CI_TIMEOUT:-1800}))
-dead=
+dead='' partial=''
 expired() { echo "No CI checks matching \"$NAME\" completed on $SHA within ${WAIT_CI_TIMEOUT:-1800}s" >&2; exit 1; }
 while true; do
   current=$(checks) || { echo "Could not read CI checks for $SHA" >&2; exit 1; }
   first_runs=
   # An empty list usually means the checks have not appeared yet, except for callers that may proceed without any.
   if jq -e '(length > 0 or env.WAIT_CI_ALLOW_EMPTY == "1") and all(.status == "completed")' <<< "$current" > /dev/null; then break; fi
+  buffered=0
   while true; do
     # Heartbeats cannot postpone the deadline; the API is read again only when a frame says events may have been missed.
     [ "$SECONDS" -lt "$deadline" ] || expired
@@ -70,18 +71,32 @@ while true; do
       window=$((window / 2 < 30 ? window / 2 : 30))
       [ "$window" -gt 0 ] || window=1
     fi
+    if (( buffered )); then
+      # One fresh inventory covers events already buffered before that read. Bound a busy stream
+      # and never wait for another event or for a partial line to finish before refreshing.
+      if (( buffered >= 64 )) || ! IFS= read -r -t 0 <&3; then break; fi
+      window=0.05
+    fi
     if IFS= read -r -t "$window" line <&3; then
+      line=$partial$line
+      partial=
       [[ "$line" != *subscription_failed* ]] || dead=1
       if [ "$line" = ': review-replay-gap' ]; then echo 'The event subscription lost replay continuity.' >&2; exit 1; fi
       # During a reconnect, re-read CI without inserting transport state into the review.
       [[ "$line" != *subscription_recovery* && "$line" != ': review-replay-paused' ]] || break
+      if (( buffered )); then ((++buffered)); continue; fi
       # Most frames are for other commits, and jq per line costs more than the match that rejects them.
       [[ "$line" == *"$SHA"* ]] || continue
       if jq -eR 'select(startswith("data: ")) | .[6:] | fromjson? | .event as $event | .body | fromjson
-        | ($event == "check_run" and .check_run.head_sha == env.SHA) or ($event == "workflow_run" and .workflow_run.head_sha == env.SHA) or ($event == "status" and .sha == env.SHA)' <<< "$line" > /dev/null; then break; fi
+        | ($event == "check_run" and .check_run.head_sha == env.SHA) or ($event == "workflow_run" and .workflow_run.head_sha == env.SHA) or ($event == "status" and .sha == env.SHA)' <<< "$line" > /dev/null; then
+        # Keep the original one-event path on older Bash without reliable nonblocking reads.
+        (( BASH_VERSINFO[0] >= 5 )) || break
+        buffered=1
+      fi
     else
       status=$?
       [ "$SECONDS" -lt "$deadline" ] || expired
+      if (( buffered )); then partial=${line:-}; break; fi
       if [ "$status" -le 128 ]; then
         [ -n "$dead" ] || { echo "CI event stream closed before checks completed" >&2; exit 1; }
         # EOF is immediate on every read, so a closed tail needs the delay the read would otherwise supply.
