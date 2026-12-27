@@ -617,12 +617,12 @@ test("a queued check from another workflow still blocks the wait", () => {
 
 test("this run's own other jobs are still CI", () => {
   const { result, dir } = runCI([
-    { pages: [{ check_runs: [check({ status: "in_progress", check_suite: { id: 7 } }), check({ id: 101, status: "queued", check_suite: { id: 8 } })] }] },
+    { pages: [{ check_runs: [check({ conclusion: "failure", check_suite: { id: 7 } }), check({ id: 101, status: "queued", check_suite: { id: 8 } })] }] },
   ], "", [".", "pass"], { WAIT_CI_TIMEOUT: "1" }, [
     { pages: [{ total_count: 2, workflow_runs: [{ ...selfRun, check_suite_id: 7 }, { id: 1, workflow_id: 42, check_suite_id: 8 }] }] },
   ]);
   expect(result.exitCode).toBe(1);
-  expect(result.stderr.toString()).toContain("No CI checks matching");
+  expect(result.stdout.toString()).toBe("test: failure\n");
   expectTailReleased(dir);
 });
 
@@ -640,8 +640,10 @@ test.each(["workflow", "runs"])("unreadable %s keeps queued checks in the wait",
 });
 
 test("unavailable Actions access still allows completed CI to pass", () => {
-  const { result } = runCI([{ pages: [{ check_runs: [check()] }] }], "", [".", "pass"], {}, [{ error: "HTTP 403: Actions unavailable" }]);
+  const denied = { error: "HTTP 403: Actions unavailable" };
+  const { result } = runCI([{ pages: [{ check_runs: [check()] }] }], "", [".", "pass"], {}, [denied, denied]);
   expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("other runs are not readable");
   expect(result.stdout.toString()).toContain("test: success");
 });
 
