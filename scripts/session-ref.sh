@@ -155,7 +155,9 @@ crypt_tree() {
 restore_files() {
   local work=$1
   # Keep Git tree order and stream the raw blobs for every file through a single batch.
-  git_ref -C "$work" ls-tree -r --format='%(objectname) %(objectmode) %(path)' FETCH_HEAD -- chunks \
+  # Git before 2.36 lacks ls-tree --format. Preserve the entire path after the tab for validation.
+  git_ref -C "$work" ls-tree -r FETCH_HEAD -- chunks \
+    | LC_ALL=C awk '{ print $3, $1, substr($0, index($0, "\t") + 1) }' \
     | git_ref -C "$work" cat-file --batch='%(rest) %(objecttype) %(objectsize)' --buffer \
     | (cd "$work" && bun "$script_dir/session-ref-restore.ts")
 }

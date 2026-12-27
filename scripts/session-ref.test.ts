@@ -539,7 +539,10 @@ test("the restored home contains only original files and preserves Unicode, CRLF
   const f = fixture(), bytes = Buffer.from('{"output":"历史工具输出 🧪"}\r\n{"type":"compacted"}\n{"partial":"尾');
   writeFileSync(f.rollout, bytes);
   writeFileSync(join(f.home, "sessions/binary"), Buffer.alloc(300_001, Buffer.from([0, 255, 128, 13, 10])));
-  const wrapped = instrumentGit(f, `case " $* " in *" cat-file --batch="*) echo batch >> "$BATCH_LOG" ;; *" archive "*) exit 1 ;; esac`);
+  const wrapped = instrumentGit(f, `case " $* " in
+    *" cat-file --batch="*) echo batch >> "$BATCH_LOG" ;;
+    *" archive "*|*" ls-tree "*--format*) exit 1 ;;
+  esac`);
   const env = { ...f.env, ...wrapped, BATCH_LOG: join(f.root, "calls"), SESSION_REF_CACHE: join(f.root, "cache") };
   expect(run(["save", "session-1"], env).status).toBe(0);
   const restored = join(f.root, "restored"); expect(run(["restore", "session-1", restored], env).status).toBe(0);
