@@ -90,6 +90,11 @@ if (import.meta.main) {
   const event = webhook(env.GITHUB_EVENT_NAME);
   const body = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
   const id = activityId(event, body, env.REVIEW_HOSTED === "true" ? env.ACTIVITY_ID : undefined) ?? `trigger:${env.GITHUB_RUN_ID}`;
+  // The stream needs its seed before the session (and its delivery receipts) exists.
+  if (process.argv[2] === "--identify") {
+    console.log(`EVENT_NAME=${event}\nACTIVITY_ID=${id}`);
+    process.exit(0);
+  }
   const read = (file, empty) => {
     const path = join(env.CODEX_HOME, "sessions", file);
     return existsSync(path) ? readFileSync(path, "utf8").trim() : empty;

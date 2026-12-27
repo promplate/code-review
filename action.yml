@@ -238,6 +238,47 @@ runs:
       with:
         bun-version: ${{ inputs.bun-version }}
 
+    - name: Identify and authorize the triggering activity
+      if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
+      shell: bash
+      env:
+        GH_CONFIG_DIR: ${{ runner.temp }}/gh
+        TASK_RUN: ${{ inputs.override-instructions != '' }}
+      run: |
+        "$GITHUB_ACTION_PATH/scripts/review-bun.sh" --no-env-file "$GITHUB_ACTION_PATH/scripts/activity.mjs" --identify >> "$GITHUB_ENV"
+        check_writer=false
+        case $GITHUB_EVENT_NAME in
+          issue_comment|issues|pull_request_review|pull_request_review_comment|pull_request_review_thread)
+            check_writer=true ;;
+          pull_request|pull_request_target)
+            # A task bypasses PR target resolution, so check fork activity before running setup or Codex.
+            if [ "$TASK_RUN" = true ] && ! jq -e --arg repo "$GITHUB_REPOSITORY" '.pull_request.head.repo.full_name == $repo' "$GITHUB_EVENT_PATH" > /dev/null; then
+              check_writer=true
+            fi ;;
+        esac
+        if [ "$check_writer" = true ]; then
+          sender=$(jq -r .sender.login "$GITHUB_EVENT_PATH")
+          if [ "$sender" = "$BOT_LOGIN" ]; then echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::Ignoring the App's own activity."
+          else
+            permission=$(gh api "repos/${{ github.repository }}/collaborators/$sender/permission" --jq .permission </dev/null 2>/dev/null || echo none)
+            case $permission in admin|write|maintain) echo "ACTIVITY_WRITER=true" >> "$GITHUB_ENV" ;; *) echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::$sender may not steer this run." ;; esac
+          fi
+        fi
+
+    # Drain the cursor acquired during target resolution before a slow snapshot restore can exhaust replay.
+    - name: Subscribe PR updates via SSE
+      if: steps.app-token.outputs.skip != 'true' && inputs.override-instructions == '' && env.SKIP != 'true'
+      shell: bash
+      run: |
+        rm -f -- "$RUNNER_TEMP/sse-response" "$RUNNER_TEMP"/sse-replay.{cursor,ready,gap,scanned}
+        # The webhook that started this run has the shape the broker relays, so the hooks read one stream and dedupe by id.
+        jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event "${EVENT_NAME:-$GITHUB_EVENT_NAME}" --arg delivery "$ACTIVITY_ID" --arg id "$ACTIVITY_ID" --argjson writer "${ACTIVITY_WRITER:-false}" --rawfile body "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/sse.jsonl"
+        # GitHub supplies current state; the subscription only supplies live activity.
+        # The runner holds the step open for 5 seconds while a background child keeps its output pipe, so point the subscription at a file.
+        : > "$RUNNER_TEMP/sse.err"
+        bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" >> "$RUNNER_TEMP/sse.err" 2>&1 &
+        echo "SSE_PID=$!" >> "$GITHUB_ENV"
+
     - name: Find the session snapshot ref
       id: ref-snapshot
       if: steps.app-token.outputs.skip != 'true' && (steps.storage.outputs.type == 'git-refs' && env.SKIP != 'true')
@@ -342,29 +383,11 @@ runs:
         TASK_RUN: ${{ inputs.override-instructions != '' }}
       run: |
         activity=$("$GITHUB_ACTION_PATH/scripts/review-bun.sh" --no-env-file "$GITHUB_ACTION_PATH/scripts/activity.mjs")
-        read -r event id handled <<< "$activity"
-        printf 'EVENT_NAME=%s\nACTIVITY_ID=%s\n' "$event" "$id" >> "$GITHUB_ENV"
+        read -r _ _ handled <<< "$activity"
         if [ "$handled" = true ]; then
           echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::A previous review already handled this activity."
         fi
-        check_writer=false
-        case $GITHUB_EVENT_NAME in
-          issue_comment|issues|pull_request_review|pull_request_review_comment|pull_request_review_thread)
-            check_writer=true ;;
-          pull_request|pull_request_target)
-            # A task bypasses PR target resolution, so check fork activity before running setup or Codex.
-            if [ "$TASK_RUN" = true ] && ! jq -e --arg repo "$GITHUB_REPOSITORY" '.pull_request.head.repo.full_name == $repo' "$GITHUB_EVENT_PATH" > /dev/null; then
-              check_writer=true
-            fi ;;
-        esac
-        if [ "$check_writer" = true ]; then
-          sender=$(jq -r .sender.login "$GITHUB_EVENT_PATH")
-          if [ "$sender" = "$BOT_LOGIN" ]; then echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::Ignoring the App's own activity."
-          else
-            permission=$(gh api "repos/${{ github.repository }}/collaborators/$sender/permission" --jq .permission </dev/null 2>/dev/null || echo none)
-            case $permission in admin|write|maintain) echo "ACTIVITY_WRITER=true" >> "$GITHUB_ENV" ;; *) echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::$sender may not steer this run." ;; esac
-          fi
-        fi
+        if [ "$TASK_RUN" != true ]; then mkdir -p "$CODEX_HOME/sessions"; fi
 
     - uses: actions/checkout@v7
       if: steps.app-token.outputs.skip != 'true' && (env.SKIP != 'true')
@@ -463,20 +486,6 @@ runs:
       run: |
         . "$GITHUB_ACTION_PATH/scripts/mark-review.sh"
         printf 'EYES_REACTION_PATH=%s\nEYES_REACTION_ID=%s\n' "$EYES_REACTION_PATH" "$EYES_REACTION_ID" >> "$GITHUB_ENV"
-
-    - name: Subscribe PR updates via SSE
-      if: steps.app-token.outputs.skip != 'true' && inputs.override-instructions == '' && env.SKIP != 'true'
-      shell: bash
-      run: |
-        rm -f -- "$RUNNER_TEMP/sse-response" "$RUNNER_TEMP"/sse-replay.{cursor,ready,gap,scanned}
-        # The webhook that started this run has the shape the broker relays, so the hooks read one stream and dedupe by id.
-        mkdir -p "$CODEX_HOME/sessions"
-        jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event "${EVENT_NAME:-$GITHUB_EVENT_NAME}" --arg delivery "$ACTIVITY_ID" --arg id "$ACTIVITY_ID" --argjson writer "${ACTIVITY_WRITER:-false}" --rawfile body "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/sse.jsonl"
-        # GitHub supplies current state; the subscription only supplies live activity.
-        # The runner holds the step open for 5 seconds while a background child keeps its output pipe, so point the subscription at a file.
-        : > "$RUNNER_TEMP/sse.err"
-        bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" >> "$RUNNER_TEMP/sse.err" 2>&1 &
-        echo "SSE_PID=$!" >> "$GITHUB_ENV"
 
     - name: Find the session to fork in refs
       id: fork-ref-snapshot

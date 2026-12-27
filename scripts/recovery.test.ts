@@ -62,6 +62,7 @@ function checkout(files: Record<string, string>) {
 
 function gate(setup: ReturnType<typeof fixture>, extraEnv: Record<string, string> = {}) {
   writeFileSync(join(setup.dir, "github-env"), "");
+  expect(run("Identify and authorize the triggering activity", setup, extraEnv).exitCode).toBe(0);
   const result = run("Skip activity another review already handled", setup, extraEnv);
   expect(result.exitCode).toBe(0);
   return readFileSync(join(setup.dir, "github-env"), "utf8");
@@ -403,6 +404,10 @@ test("every publication precedes checkpointing and snapshot upload, while merge 
   expect(step("Save codex session")["continue-on-error"]).toBe(true);
   expect(step("Save the session snapshot to its ref")["continue-on-error"]).toBe(true);
   const restored = step("Restore the session snapshot from its ref");
+  const subscribe = index("Subscribe PR updates via SSE");
+  expect(index("Identify and authorize the triggering activity")).toBeLessThan(subscribe);
+  expect(subscribe).toBeLessThan(index("Find the session snapshot ref"));
+  expect(index("Restore the session snapshot from its ref")).toBeLessThan(index("Skip activity another review already handled"));
   expect(step("Save the session snapshot to its ref").env.SESSION_REF_BASE).toBe(`\${{ steps.${restored.id}.outputs.commit }}`);
   expect(index("Restore the session snapshot from its ref")).toBeLessThan(index("Run codex review"));
   expect(index("Restore the session to fork from its ref")).toBeLessThan(index("Run codex review"));
