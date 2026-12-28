@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { decodeFrame, maxChunk, MiB } from "./session-ref-format";
 import { openSnapshotBytes } from "./snapshot-crypto";
 
 const directories: string[] = [];
@@ -112,10 +113,12 @@ test("new cuts keep parallel calls with their outputs while saved cuts stay put"
   const event = (type: string, call_id: string) => JSON.stringify({ type: "response_item", payload: { type, call_id } }) + "\n";
   const group = event("function_call", "a") + event("custom_tool_call", "b") + event("function_call_output", "a");
   const lead = "x".repeat(target - group.length - 1) + "\n", answer = event("custom_tool_call_output", "b");
-  writeFileSync(f.rollout, lead + group + answer);
+  // Fill the rest of the read buffer so the initial read ends one byte into the output.
+  const full = "x".repeat(target - 1) + "\n";
+  writeFileSync(f.rollout, full.repeat(3) + lead + group + answer);
   expect(run(["save", "session-1"], f.env).status).toBe(0);
   const before = chunksFor(f, f.ref);
-  expect(before.map(chunk => chunk.size)).toEqual([lead.length, group.length + answer.length]);
+  expect(before.map(chunk => chunk.size)).toEqual([target, target, target, lead.length, group.length + answer.length]);
   const more = "more\n";
   appendFileSync(f.rollout, more);
   appendFileSync(join(f.home, "check-runs.jsonl"), '{"sha":"next"}\n');
@@ -138,6 +141,39 @@ test("chunks at LF near 4 MiB and only splits a record above 16 MiB", () => {
   expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: commitIn(f) }).status).toBe(0);
   expect(chunksFor(f, f.ref)).toEqual([...before, { id: expect.any(String), size: 5 }]);
 }, 15_000);
+
+test("at 128 MiB only session JSONL switches to zstd and new cuts target 8 MiB", () => {
+  const f = fixture(), path = relative(f.home, f.rollout), prefix = "chunks/" + createHash("sha256").update(path).digest("hex");
+  const manifest = () => JSON.parse(git(["--git-dir", f.remote, "show", f.ref + ":manifest.json"]).stdout);
+  const original = statSync(f.rollout).size;
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  expect(manifest().version).toBe(2);
+  const row = Buffer.alloc(4 * MiB, 97).fill(10, 4 * MiB - 1);
+  appendFileSync(f.rollout, Buffer.concat([row, row, Buffer.from("end\n")]));
+  const filler = join(f.rollout, "..", "empty.jsonl");
+  // A sparse, unterminated row exercises hard splits without allocating a 128 MiB fixture in memory.
+  truncateSync(filler, 128 * MiB - statSync(f.rollout).size - statSync(join(f.home, "last-thread-id")).size - statSync(join(f.home, "check-runs.jsonl")).size);
+  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: commitIn(f), GITHUB_OUTPUT: join(f.root, "large") }).status).toBe(0);
+  expect(manifest().version).toBe(4);
+  const before = chunksFor(f, f.ref), names = chunkObjects(f, f.ref);
+  expect(names.has(prefix + "/00000000." + original + ".zst")).toBe(true);
+  expect(names.has(prefix + "/00000001." + 8 * MiB + ".zst")).toBe(true);
+  expect(before).toHaveLength(3);
+  expect([...names].filter(name => !name.endsWith(".zst"))).toHaveLength(2);
+  appendFileSync(f.rollout, "new\n");
+  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: commitIn(f, "large") }).status).toBe(0);
+  expect(chunksFor(f, f.ref)).toEqual([...before, { id: expect.any(String), size: expect.any(Number) }]);
+  const dest = restoreTo(f, "restored");
+  for (const name of [path, "check-runs.jsonl", "last-thread-id"]) expect(readFileSync(join(dest, name)).equals(readFileSync(join(f.home, name)))).toBe(true);
+  expect(statSync(join(dest, relative(f.home, filler))).size).toBe(statSync(filler).size);
+}, 30_000);
+
+test("zstd blocks must decode to exactly their bounded length and consume the whole blob", () => {
+  const frame = Buffer.from(Bun.zstdCompressSync(Buffer.alloc(8192)));
+  for (const size of [0, 8191, 8193, maxChunk + 1]) expect(() => decodeFrame(frame, size)).toThrow();
+  expect(() => decodeFrame(frame.subarray(0, -1), 8192)).toThrow();
+  expect(() => decodeFrame(Buffer.concat([frame, Buffer.from("extra")]), 8192)).toThrow();
+});
 
 test("completing a partial row, editing and truncating cannot splice stale bytes into a new snapshot", () => {
   const f = fixture();
