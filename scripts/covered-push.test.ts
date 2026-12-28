@@ -51,8 +51,9 @@ function fixture() {
   writeFileSync(join(dir, "requests"), "");
   writeFileSync(join(dir, "github-env"), "");
   writeFileSync(join(bin, "gh"), `#!/bin/bash
-echo "$*" >> "$RUNNER_TEMP/requests"
+echo "$2" >> "$RUNNER_TEMP/requests"
 case "$2" in
+  graphql) kind=graphql ;;
   repos/owner/repo/commits/*/pulls*) kind=pulls ;;
   repos/owner/repo/git/commits/*) kind=commit ;;
   repos/owner/repo/pulls/7/reviews*) kind=reviews ;;
@@ -82,21 +83,59 @@ fi
   const run = (from = base, to = head, extra: Record<string, string> = {}) => Bun.spawnSync(
     ["bash", join(root, "scripts/covered-push.sh"), from, to], { cwd: repo, env: { ...env, ...extra }, timeout: 3000 });
   const action = () => Bun.spawnSync(["bash", "-eo", "pipefail", "-c", skipStep], { cwd: repo, env, timeout: 3000 });
-  return { dir, repo, env, base, blocker, tip, head, tree, git, write, reviews, run, action };
+  const association = (oid = tip, treeOid = tree) => {
+    const pull = { number: 7, merged: true, headRefOid: tip, commits: { nodes: [{ commit: { oid, tree: { oid: treeOid } } }] } };
+    const associatedPullRequests = { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [pull] };
+    return { data: { repository: { nameWithOwner: "owner/repo", object: { oid: head, associatedPullRequests } } } };
+  };
+  const requests = () => readFileSync(join(dir, "requests"), "utf8").trim().split("\n");
+  return { dir, repo, env, base, blocker, tip, head, tree, git, write, reviews, run, action, association, requests };
 }
 
 afterEach(() => { for (const dir of homes.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 test("a squash preserves the whole PR's blocker despite the formatter's successful check", () => {
   const setup = fixture();
+  setup.write("graphql", setup.association());
   expect(setup.head).not.toBe(setup.tip);
   expect(setup.git("rev-parse", `${setup.tip}^{tree}`)).toBe(setup.tree);
   const result = setup.run();
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toBe(`failure ${setup.tip}\n`);
-  const requests = readFileSync(join(setup.dir, "requests"), "utf8");
-  expect(requests).not.toContain("/check-runs?");
-  expect(requests.trim().split("\n")).toHaveLength(3);
+  expect(setup.requests()).toEqual(["graphql", "repos/owner/repo/pulls/7/reviews?per_page=100"]);
+});
+
+test("an empty association list needs no further GitHub reads", () => {
+  const setup = fixture();
+  const response = setup.association();
+  const pulls = response.data.repository.object.associatedPullRequests;
+  pulls.nodes = [];
+  pulls.totalCount = 0;
+  setup.write("graphql", response);
+  expect(setup.run().exitCode).toBe(1);
+  expect(setup.requests()).toEqual(["graphql"]);
+});
+
+test("a different PR tree needs no further GitHub reads", () => {
+  const setup = fixture();
+  setup.write("graphql", setup.association(setup.tip, setup.git("rev-parse", setup.base + "^{tree}")));
+  expect(setup.run().exitCode).toBe(1);
+  expect(setup.requests()).toEqual(["graphql"]);
+});
+
+test.each(["partial", "wrong commit", "failed request", "wrong push", "unmerged", "truncated"])("%s association still checks all REST pages for conflicting verdicts", scenario => {
+  const setup = fixture();
+  const response = setup.association(scenario === "wrong commit" ? setup.blocker : setup.tip);
+  const commit = response.data.repository.object;
+  if (scenario === "wrong push") commit.oid = setup.tip;
+  if (scenario === "unmerged") commit.associatedPullRequests.nodes[0].merged = false;
+  if (scenario === "truncated") commit.associatedPullRequests.pageInfo.hasNextPage = true;
+  setup.write("graphql", scenario === "partial" ? { ...response, errors: [{ message: "incomplete" }] } : response);
+  setup.write("pulls", [7, 8].map(number => [{ number, merged_at: "2026-11-28T20:00:00Z", head: { sha: setup.tip } }]));
+  setup.write("reviews8", [[review("APPROVED", setup.tip)]]);
+  const result = setup.run(setup.base, setup.head, { FAIL_API: scenario === "failed request" ? "graphql" : "" });
+  expect(result.exitCode).toBe(1);
+  expect(setup.requests()).toContain("repos/owner/repo/pulls/8/reviews?per_page=100");
 });
 
 test("a merged PR on a later association page can still cover the push", () => {
@@ -113,6 +152,7 @@ test("a merged PR on a later association page can still cover the push", () => {
 
 test.each(["APPROVED", "CHANGES_REQUESTED"])("a paginated %s on the exact PR head safely reuses its tree verdict", state => {
   const setup = fixture();
+  setup.write("graphql", setup.association());
   setup.reviews([
     [review(state === "APPROVED" ? "CHANGES_REQUESTED" : "APPROVED", setup.tip)],
     [review(state, setup.tip), review("COMMENTED", setup.tip), review("APPROVED", setup.tip, "another-bot[bot]")],
@@ -204,6 +244,9 @@ test.each([false, true])("the push step records a skip only with a full-tree ver
 
 test("two merged PRs on one head must agree before their tree reuses a verdict", () => {
   const setup = fixture();
+  const response = setup.association();
+  response.data.repository.object.associatedPullRequests.totalCount = 2;
+  setup.write("graphql", response);
   // The same commit is the head of two merged PRs, one that asked for changes and one that approved.
   setup.write("pulls", [[
     { number: 7, merged_at: "2026-11-28T20:00:00Z", head: { sha: setup.tip } },
