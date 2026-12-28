@@ -84,8 +84,8 @@ function captureFile(tree: string, path: string, previousSize: PreviousSize, buf
       while (offset < buffered) {
         const data = buffer.subarray(offset, buffered);
         // The parent only suggests boundaries. Always hash and store the current bytes.
-        // Appending one tiny receipt per review should not create one Git blob per review.
-        const length = chunkSize(data, eof, jsonl, part, target, path === "check-runs.jsonl" ? undefined : previousSize(prefix, index));
+        // Coalescing even small check-runs.jsonl chunks can slow down server-side packing on fetch.
+        const length = chunkSize(data, eof, jsonl, part, target, previousSize(prefix, index));
         if (!length) break;
         const bytes = data.subarray(0, length);
         // Keep the old split suffixes so a long record never renumbers the records after it.

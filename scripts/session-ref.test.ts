@@ -138,13 +138,13 @@ test("new cuts keep parallel calls with their outputs while saved cuts stay put"
   expect(run(["save", "session-1"], f.env).status).toBe(0);
   const before = chunksFor(f, f.ref);
   expect(before.map(chunk => chunk.size)).toEqual([target, target, target, lead.length, group.length + answer.length]);
-  const more = "more\n";
+  const receipt = { ...f, rollout: join(f.home, "check-runs.jsonl") };
+  const saved = chunksFor(receipt, f.ref), next = '{"sha":"next"}\n', more = "more\n";
   appendFileSync(f.rollout, more);
-  appendFileSync(join(f.home, "check-runs.jsonl"), '{"sha":"next"}\n');
+  appendFileSync(receipt.rollout, next);
   expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: commitIn(f) }).status).toBe(0);
   expect(chunksFor(f, f.ref)).toEqual([...before, { id: expect.any(String), size: more.length }]);
-  const receipt = { ...f, rollout: join(f.home, "check-runs.jsonl") };
-  expect(chunksFor(receipt, f.ref).map(chunk => chunk.size)).toEqual([statSync(receipt.rollout).size]);
+  expect(chunksFor(receipt, f.ref)).toEqual([...saved, { id: expect.any(String), size: next.length }]);
 }, 15_000);
 
 test("chunks at LF near 4 MiB and only splits a record above 16 MiB", () => {
