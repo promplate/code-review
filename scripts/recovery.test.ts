@@ -1202,9 +1202,10 @@ case "$*" in
     echo 42 ;;
   *'/collaborators/'*) echo write ;;
   *'/pulls/7 --jq .state'*) echo open fix ;;
+  *'/git/ref/heads/feature') [ "$TIP" != unreadable ] || exit 1; printf '{"object":{"sha":"%s"}}\\n' "$TIP" ;;
   *'/actions/runs?head_sha=ci&per_page=100 --paginate') echo '{"workflow_runs":[]}' ;;
   *'/actions/runs?head_sha=next&per_page=100 --paginate') echo '{"workflow_runs":[{"id":99,"workflow_id":42,"name":"renamed review","event":"pull_request_target"}]}' ;;
-  *'/compare/head...next --jq .status') echo ahead ;;
+  *"/compare/$HEAD_SHA...next --jq .status") echo ahead ;;
   *'/actions/runs?head_sha=fix&per_page=100 --paginate')
     [ "$GH_TOKEN" = token ] || exit 1
     case "$LOOKUP" in
@@ -1260,6 +1261,27 @@ esac
   };
   return { setup, path, publish };
 }
+
+test.each(["fix", "next", "unreadable"])("a queued review for an intermediate push takes over only while its head is live (%s)", tip => {
+  const { setup, path, publish } = advancedHead();
+  Object.assign(setup.env, { HEAD_SHA: "fix", HEAD_BRANCH: "feature", TIP: tip });
+  writeFileSync(path("sse.jsonl"), ["next", "fix"].map(after => {
+    const body = JSON.stringify({ action: "synchronize", number: 7, after });
+    return `data: ${JSON.stringify({ event: "pull_request", body })}\n\n`;
+  }).join(""));
+  expect(publish("Publish check run", "ahead")).toBe(0);
+  expect(existsSync(path("superseded"))).toBe(tip === "next");
+  if (tip === "unreadable") {
+    expect(readFileSync(path("github-env"), "utf8")).toBe("SUCCESSOR_UNCERTAIN=true\n");
+    expect(publish("Publish other commit verdicts", "ahead")).toBe(1);
+    return;
+  }
+  if (tip === "next") return;
+  expect(publish("Publish PR review", "ahead")).toBe(0);
+  expect(JSON.parse(readFileSync(path("posted"), "utf8")).commit_id).toBe("fix");
+  expect(publish("Checkpoint published review", "ahead")).toBe(0);
+  expect(gate(setup)).toContain("SKIP=true");
+});
 
 test.each(["list", "partial", "empty", "malformed", "missing-id", "missing-event", "invalid-workflow", "truncated", "capped", "compare", "invalid", "identity-error", "identity-missing"])("an inconclusive successor lookup retains the check and leaves the delivery retryable (%s)", lookup => {
   const { setup, path, publish } = advancedHead();

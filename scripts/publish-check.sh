@@ -2,7 +2,7 @@
 set -eo pipefail
 PUSHED=$(jq -Rrs '[split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty | .event as $event | .body | fromjson
   | select(if env.PR_NUMBER then $event == "pull_request" and .number == (env.PR_NUMBER | tonumber) and .action == "synchronize" and .after != null else $event == "push" and .ref == env.GITHUB_REF end)
-  | .after] | .[]' < "$RUNNER_TEMP/sse.jsonl")
+  | .after | select(. != env.HEAD_SHA)] | .[]' < "$RUNNER_TEMP/sse.jsonl")
 tree=$(git rev-parse HEAD)
 # Pushes made with GITHUB_TOKEN, such as CI autofixes, start no workflow, so this review covers them instead of leaving them to a newer run.
 # The branch may move after the last Stop hook, before the SSE writer catches up.
@@ -15,7 +15,7 @@ if [ -n "$PR_NUMBER" ]; then
     echo "::warning::Could not refresh PR #$PR_NUMBER before publication."; current=
     [ "${REVIEW_HOSTED:-}" != true ] || exit 1
   fi
-  [ -z "$current" ] || PUSHED="$PUSHED $current"
+  [ -z "$current" ] || [ "$current" = "$HEAD_SHA" ] || PUSHED="$PUSHED $current"
 fi
 # Hosted scheduling owns the next head, including force pushes that have no ancestry relation.
 if [ "$REVIEW_HOSTED" = true ]; then
@@ -27,7 +27,12 @@ if [ "$REVIEW_HOSTED" = true ]; then
 else
   . "$GITHUB_ACTION_PATH/scripts/successor.sh"
   # Finish the commit checks before failing an inconclusive lookup. Never record it as a handoff.
-  NEWER=$(review_successor "$tree" $PUSHED) || echo "SUCCESSOR_UNCERTAIN=true" >> "$GITHUB_ENV"
+  if [[ -n $PR_NUMBER && $PR_STATE = open && -n $HEAD_BRANCH && -n $PUSHED ]]; then
+    # Both the stream and the PR API can still name a descendant the branch has already left.
+    current=$(bash "$GITHUB_ACTION_PATH/scripts/branch-head.sh" "$HEAD_BRANCH") && NEWER=$(review_successor "$tree" "$current")
+  else
+    NEWER=$(review_successor "$tree" $PUSHED)
+  fi || echo "SUCCESSOR_UNCERTAIN=true" >> "$GITHUB_ENV"
 fi
 if [ -n "$NEWER" ]; then
   bash "$GITHUB_ACTION_PATH/scripts/supersede.sh" "$NEWER"
