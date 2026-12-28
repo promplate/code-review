@@ -206,7 +206,7 @@ export function evaluateCI(options, api, refreshedRuns) {
       // A larger repository or an unavailable directory keeps the individual reads.
     }
   }
-  const requiredRuns = new Set();
+  const requiredSuites = new Set();
   for (const r of required) {
     let matching = checks.filter((c) => c.app.id === r.app_id && c.name === r.name);
     if (r.workflow) matching = matching.filter((c) => {
@@ -216,7 +216,6 @@ export function evaluateCI(options, api, refreshedRuns) {
       require(String(run.id) === id && run.repository?.full_name === repository && run.head_repository?.full_name === repository &&
         run.head_sha === head, "Uncertain required workflow association");
       if (run.path !== r.workflow || run.event !== (r.event || "pull_request")) return false;
-      requiredRuns.add(run.id);
       const workflow = readActions("workflows/" + r.workflow.split("/").at(-1));
       require(positive(workflow.id) && workflow.id === run.workflow_id && workflow.path === r.workflow &&
         (r.workflow_id === undefined || r.workflow_id === workflow.id), "Uncertain required workflow identity");
@@ -233,6 +232,7 @@ export function evaluateCI(options, api, refreshedRuns) {
     else if (!matching.length) pending.push("Missing required check " + r.name);
     else if (!completed(matching[0])) pending.push("Required check " + r.name + " is still running");
     else if (matching[0].conclusion !== "success") failures.push("Required check " + r.name + " was not successful");
+    else requiredSuites.add(matching[0].check_suite.id);
   }
   if (failures.length || pending.length) return veto();
   // A context already read can change without changing the number of contexts.
@@ -246,7 +246,7 @@ export function evaluateCI(options, api, refreshedRuns) {
   const reruns = new Map();
   for (const [path, seen] of refreshedRuns ?? []) {
     const run = listedRuns.get(path);
-    if (!run || !sameRun(run, seen) || run.run_attempt !== seen.run_attempt || run.conclusion !== "success") return changed;
+    if (!run || !sameRun(run, seen) || run.run_attempt !== seen.run_attempt || run.conclusion !== seen.conclusion || !allowed.has(run.conclusion)) return changed;
   }
   // A rerun can queue while we read another workflow's jobs, before its own
   // jobs change. Recheck even listed runs used by just one required check.
@@ -265,7 +265,7 @@ export function evaluateCI(options, api, refreshedRuns) {
     if (current.run_attempt !== seen.run_attempt || current.status !== seen.status || current.conclusion !== seen.conclusion) {
       // A same-named job in another workflow supplied no required-job evidence. Rebuild the full
       // inventory once if its rerun is already green: the workflow result alone cannot clear a failed job.
-      if (refreshedRuns || !listedRuns.has(path) || requiredRuns.has(seen.id) || !completed(current) || current.conclusion !== "success" ||
+      if (refreshedRuns || !listedRuns.has(path) || requiredSuites.has(seen.check_suite_id) || !completed(current) || current.conclusion !== "success" ||
         !positive(current.run_attempt) || current.run_attempt <= seen.run_attempt) return changed;
       reruns.set(path, current);
     }
@@ -275,7 +275,8 @@ export function evaluateCI(options, api, refreshedRuns) {
       require(ownOnly(current, jobs), "Review is no longer the only active job");
     }
   }
-  return reruns.size ? evaluateCI(options, api, reruns) : { state: "ready" };
+  // A different run can queue between inventories and drop out of the completed runs on the retry.
+  return reruns.size ? evaluateCI(options, api, new Map([...listedRuns, ...reruns])) : { state: "ready" };
 }
 
 function main() {
