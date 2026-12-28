@@ -46,9 +46,10 @@ try {
     const payload = ({ installation, ...data }) => data; // The App webhook can also include its installation.
     first.echo = Bun.deepEquals(payload(JSON.parse(first.body)), payload(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"))));
   }
-  // Only the first push can echo the checkout. A later push back to it is a real head change.
-  const firstPush = candidates.find(({ context }) => context.event === "push");
-  if (firstPush && firstPush.context.after === process.env.HEAD_SHA) firstPush.echo = true;
+  // A synchronize can announce a move away from the checkout before the first push arrives.
+  const initial = candidates.find(({ context }) => context.event === "push"
+    || (context.event === "pull_request" && context.action === "synchronize" && context.pull_request.head.sha !== process.env.HEAD_SHA));
+  if (initial?.context.event === "push" && initial.context.after === process.env.HEAD_SHA) initial.echo = true;
   const fresh = [], events = [];
   for (const { context, workflow, body, delivery, receivedAt, echo } of candidates) {
     if (delivery === process.env.ACTIVITY_ID) continue;

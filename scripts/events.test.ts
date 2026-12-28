@@ -284,6 +284,16 @@ test.each(["push", "pull_request"])("%s delivers a return to an earlier head onc
   expect(run().stdout.toString()).toBe("");
 });
 
+test("a synchronize can move the branch away from the checkout before the first push arrives", () => {
+  const change = frame("pull_request", { action: "synchronize", after: "next", pull_request: { number: 7, head: { sha: "next" } } }, "webhook:1");
+  const back = frame("push", { ref: "refs/heads/feature", before: "next", after: "head" }, "webhook:2");
+  const { dir, output, run } = runHook(change);
+  expect(output).toContain("next");
+  writeFileSync(join(dir, "sse.jsonl"), change + back);
+  expect(run().stdout.toString()).toContain("refs/heads/feature");
+  expect(run().stdout.toString()).toBe("");
+});
+
 test("duplicate live deliveries are deduplicated within one Stop and across Stops", () => {
   const event = frame("issue_comment", { issue: { number: 7 }, comment: { body: "once-only" } }, "same-delivery");
   const { output, run, dir } = runHook(event + event);
