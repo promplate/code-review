@@ -142,8 +142,10 @@ esac`);
   const result = run("Fetch config files", setup, { AUTH_FILE: "auth.json", CATALOG_FILE: path, CATALOG_OID: mode === "missing" ? "f".repeat(40) : oid }, dir);
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   expect(readFileSync(join(setup.dir, "auth.json"), "utf8")).toBe("remote auth");
-  expect(readFileSync(join(setup.dir, "models.json"), "utf8")).toBe(mode === "present" ? trusted : "remote catalog");
-  expect(readFileSync(join(setup.dir, "reads"), "utf8").includes(path)).toBe(mode !== "present");
+  // Git before 2.45 rejects --no-lazy-fetch, so even a local hit goes through the Contents API.
+  const local = mode === "present" && git("--no-lazy-fetch", "--version").exitCode === 0;
+  expect(readFileSync(join(setup.dir, "models.json"), "utf8")).toBe(local ? trusted : "remote catalog");
+  expect(readFileSync(join(setup.dir, "reads"), "utf8").includes(path)).toBe(!local);
   expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toContain("loaded=true");
 });
 
