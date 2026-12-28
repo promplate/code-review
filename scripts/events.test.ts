@@ -63,7 +63,7 @@ function runLoggedHook(log: string, overrides = {}) {
 
 type CIResponse = { pages?: object[]; error?: string };
 
-function runCI(responses: CIResponse[], events = "", args: string[] = [], extraEnv: Record<string, string> = {}, workflowResponses: CIResponse[] = []) {
+function runCI(responses: CIResponse[], events = "", args: string[] = [], extraEnv: Record<string, string> = {}, workflowResponses: CIResponse[] = [], sha = "head") {
   const setup = fixture();
   writeFileSync(join(setup.dir, "sse.jsonl"), events);
   writeFileSync(join(setup.dir, "responses.json"), JSON.stringify(responses));
@@ -100,8 +100,8 @@ if (response.error) { console.error(response.error); process.exit(1); }
   executable(setup.dir, "tail", `#!/usr/bin/env bash\nprintf '%s' "$$" > "$RUNNER_TEMP/tail-pid"\nexec '${realTail}' "$@"\n`);
   const timeout = Math.max(3000, (Number(extraEnv.WAIT_CI_TIMEOUT) || 0) * 1000 + 2000);
   const env = { ...setup.env, GH_CONFIG_DIR: join(setup.dir, "gh-config"), GH_TOKEN: "", GITHUB_TOKEN: "", ACTIONS_TOKEN: "", ...extraEnv, MOCK_DEADLINE: String(Date.now() + timeout) };
-  const result = Bun.spawnSync(["bash", join(scripts, "wait-ci.sh"), "head", ...args], { env, timeout });
-  return { ...setup, result, calls: Number(readFileSync(join(setup.dir, "calls"), "utf8")) };
+  const result = Bun.spawnSync(["bash", join(scripts, "wait-ci.sh"), sha, ...args], { env, timeout });
+  return { ...setup, result, calls: existsSync(join(setup.dir, "calls")) ? Number(readFileSync(join(setup.dir, "calls"), "utf8")) : 0 };
 }
 
 function expectTailReleased(dir: string) {
@@ -567,6 +567,44 @@ test("CI wait paginates, excludes both owned IDs and only its own App review che
 });
 
 const selfRun = { id: 12, workflow_id: 42, head_sha: "head", repository: { full_name: "owner/repo" } };
+
+test("a review can stop following a newer head only when that PR has its own live successor", () => {
+  const { dir } = fixture();
+  const git = (...args: string[]) => {
+    const r = Bun.spawnSync(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.com", ...args], { cwd: dir });
+    expect(r.exitCode).toBe(0);
+    return r.stdout.toString().trim();
+  };
+  git("init", "-q");
+  const tree = git("write-tree"), original = git("commit-tree", tree, "-m", "original"), next = git("commit-tree", tree, "-p", original, "-m", "next");
+  const env = { GIT_DIR: join(dir, ".git"), HEAD_SHA: original, BASE: "main", PR_STATE: "open", GITHUB_REPOSITORY_ID: "1",
+    AGENT: "false", OVERRIDE_INSTRUCTIONS: "", WAIT_CI_TIMEOUT: "2" };
+  const repo = { id: 1 }, pr = { number: 7, head: { repo, ref: "feature", sha: next }, base: { repo, ref: "main" } };
+  const run = { ...selfRun, id: 13, head_sha: next, head_branch: "feature", head_repository: selfRun.repository, event: "pull_request_target", status: "pending", conclusion: null, pull_requests: [pr] };
+  const page = (runs: object[], count = runs.length) => ({ pages: [{ total_count: count, workflow_runs: runs }] });
+  const lookup = { pages: [{ workflow_id: 42 }] }, done = { pages: [{ check_runs: [check()] }] };
+  const wait = (listing: CIResponse, values = {}, args: string[] = []) => runCI([done], "", args, { ...env, ...values }, [listing, lookup], next);
+  const yielded = wait(page([run]));
+  expect(yielded.result.exitCode).toBe(2);
+  expect(yielded.result.stderr.toString()).toContain("successor");
+  expect(yielded.calls).toBe(0);
+  expect(existsSync(yielded.env.GITHUB_ENV)).toBe(false);
+  const others = [{ workflow_id: 43 }, { event: "schedule" }, { status: "completed" }, { pull_requests: [] }, { pull_requests: [pr, pr] },
+    { pull_requests: [{ ...pr, number: 8 }] }, { pull_requests: [{ ...pr, head: { ...pr.head, sha: original } }] }, { head_repository: { full_name: "fork/repo" } }];
+  const unrelated = page(others.map((change, i) => ({ ...run, id: i + 20, ...change })));
+  const late = runCI([{ pages: [{ check_runs: [check({ status: "in_progress" })] }] }], frame("status", { sha: next }), [], env, [unrelated, lookup, page([run])], next);
+  expect(late.result.exitCode).toBe(2);
+  expect(late.calls).toBe(1);
+  expectTailReleased(late.dir);
+  for (const listing of [page([]), page([{ ...run, id: 11 }]), page([run], 2), page([run, run])]) {
+    expect(wait(listing).result.stdout.toString()).toBe("test: success\n");
+  }
+  for (const values of [{ HEAD_SHA: next }, { HEAD_SHA: git("commit-tree", tree, "-m", "unrelated") }, { AGENT: "true" }, { OVERRIDE_INSTRUCTIONS: "custom" }]) {
+    expect(wait(page([run]), values).result.stdout.toString()).toBe("test: success\n");
+  }
+  expect(wait(page([run]), {}, [".", "pass"]).result.stdout.toString()).toBe("test: success\n");
+  expect(runCI([done], "", [], { ...env, REVIEW_HOSTED: "true" }, [page([run])], next).result.stdout.toString()).toBe("test: success\n");
+}, 15000);
 
 test("CI wait resolves its workflow on a later page and refreshes queued runs on wake", () => {
   const queued = { id: 1, workflow_id: 42, check_suite_id: 7 };
