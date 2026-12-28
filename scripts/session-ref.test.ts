@@ -255,12 +255,14 @@ function publishManifest(f: ReturnType<typeof fixture>, manifest: string, chunks
   expect(git(["push", "-q", "origin", `HEAD:${f.ref}`], work).status).toBe(0);
 }
 
-test("an append keeps the line blobs of an existing v2 snapshot", () => {
+test.each([1, 2])("an append keeps the line blobs of an existing v%i snapshot", version => {
   const f = fixture(), path = relative(f.home, f.rollout);
   const hash = (value: string) => createHash("sha256").update(value).digest("hex");
   const dir = `chunks/${hash(path)}`, rows = "one\ntwo\n", append = "three\nfour\n";
-  const file = { path, size: rows.length, sha256: hash(rows) };
-  publishManifest(f, JSON.stringify({ version: 2, files: [file] }), { [dir + "/00000000"]: "one\n", [dir + "/00000001"]: "two\n" });
+  const prefix = dir + (version === 1 ? "/00000" : "/0000000");
+  const blobs = { [prefix + "0"]: "one\n", [prefix + "1"]: "two\n" };
+  const file = { path, size: rows.length, sha256: hash(rows), chunks: version === 1 ? Object.entries(blobs).map(([path, text]) => ({ path, size: text.length, sha256: hash(text) })) : undefined };
+  publishManifest(f, JSON.stringify({ version, files: [file] }), blobs);
   const tip = git(["--git-dir", f.remote, "rev-parse", f.ref]).stdout.trim();
   writeFileSync(f.rollout, rows + append);
   expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: tip }).status).toBe(0);
