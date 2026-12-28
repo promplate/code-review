@@ -10,6 +10,40 @@ const LF = 10, target = 4 * 1024 * 1024, limit = 16 * 1024 * 1024;
 const ordinal = (index: number) => String(index).padStart(8, "0");
 type PreviousSize = (prefix: string, index: number) => number | undefined;
 
+// Only inspect short Codex headers near new cuts. Unrecognized rows keep their ordinary LF boundaries.
+function toolBoundary(data: Buffer, cut: number, target: number) {
+  if (cut <= target / 2) return cut;
+  function event(start: number, end: number) {
+    const header = data.toString("utf8", start, Math.min(end, start + 768));
+    const match = /"type":"response_item","payload":\{"type":"((?:function|custom_tool|local_shell|computer)_call(?:_output)?|tool_search_(?:call|output))".*?"call_id":"([^"\\]+)"/.exec(header);
+    if (match) return { output: match[1].endsWith("_output"), id: match[2] };
+  }
+  const pending = new Set<string>();
+  for (let i = 0, start = cut; i < 48 && start < data.length; i++) {
+    const lf = data.indexOf(LF, start);
+    const item = event(start, lf < 0 ? data.length : lf);
+    if (item?.output) pending.add(item.id);
+    if (lf < 0) break;
+    start = lf + 1;
+  }
+  if (!pending.size) return cut;
+  const moved: string[] = [];
+  for (let i = 0, end = cut; i < 48 && end > target / 2; i++) {
+    const start = data.lastIndexOf(LF, end - 2) + 1;
+    if (start < target / 2) break;
+    const item = event(start, end);
+    if (item?.output) moved.push(item.id);
+    else if (item && pending.has(item.id)) {
+      cut = start;
+      // Moving a call can take another parallel call's output across the new boundary.
+      for (const id of moved) pending.add(id);
+      moved.length = 0;
+    }
+    end = start;
+  }
+  return cut;
+}
+
 // Zero means the buffer ends before we can decide where to cut.
 function chunkSize(data: Buffer, eof: boolean, jsonl: boolean, part: number, previous?: number): number {
   if (jsonl) {
@@ -18,7 +52,7 @@ function chunkSize(data: Buffer, eof: boolean, jsonl: boolean, part: number, pre
       if (previous && previous <= target && data[previous - 1] === LF) return previous;
       if (data.length <= target) return eof ? data.length : 0;
       const last = data.lastIndexOf(LF, target - 1);
-      if (last !== -1) return last + 1;
+      if (last !== -1) return toolBoundary(data, last + 1, target);
     }
     // A long line gets its own chunk, including its final fragment after a hard split.
     const first = data.indexOf(LF);
@@ -46,7 +80,8 @@ function captureFile(tree: string, path: string, previousSize: PreviousSize, buf
       while (offset < buffered) {
         const data = buffer.subarray(offset, buffered);
         // The parent only suggests boundaries. Always hash and store the current bytes.
-        const length: number = chunkSize(data, eof, jsonl, part, previousSize(prefix, index));
+        // Appending one tiny receipt per review should not create one Git blob per review.
+        const length: number = chunkSize(data, eof, jsonl, part, path === "check-runs.jsonl" ? undefined : previousSize(prefix, index));
         if (!length) break;
         const bytes = data.subarray(0, length);
         // Keep the old split suffixes so a long record never renumbers the records after it.

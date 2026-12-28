@@ -107,6 +107,24 @@ test("each append groups new rows and keeps previous snapshot blobs", () => {
   expect(readFileSync(join(restoreTo(f, "restore"), relative(f.home, f.rollout)))).toEqual(readFileSync(f.rollout));
 }, 15_000);
 
+test("new cuts keep parallel calls with their outputs while saved cuts stay put", () => {
+  const f = fixture(), target = 4 * 1024 * 1024;
+  const event = (type: string, call_id: string) => JSON.stringify({ type: "response_item", payload: { type, call_id } }) + "\n";
+  const group = event("function_call", "a") + event("custom_tool_call", "b") + event("function_call_output", "a");
+  const lead = "x".repeat(target - group.length - 1) + "\n", answer = event("custom_tool_call_output", "b");
+  writeFileSync(f.rollout, lead + group + answer);
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const before = chunksFor(f, f.ref);
+  expect(before.map(chunk => chunk.size)).toEqual([lead.length, group.length + answer.length]);
+  const more = "more\n";
+  appendFileSync(f.rollout, more);
+  appendFileSync(join(f.home, "check-runs.jsonl"), '{"sha":"next"}\n');
+  expect(run(["save", "session-1"], { ...f.env, SESSION_REF_BASE: commitIn(f) }).status).toBe(0);
+  expect(chunksFor(f, f.ref)).toEqual([...before, { id: expect.any(String), size: more.length }]);
+  const receipt = { ...f, rollout: join(f.home, "check-runs.jsonl") };
+  expect(chunksFor(receipt, f.ref).map(chunk => chunk.size)).toEqual([statSync(receipt.rollout).size]);
+}, 15_000);
+
 test("chunks at LF near 4 MiB and only splits a record above 16 MiB", () => {
   const f = fixture(), target = 4 * 1024 * 1024, limit = 16 * 1024 * 1024;
   const row = (length: number) => Buffer.alloc(length, 97).fill(10, length - 1);
