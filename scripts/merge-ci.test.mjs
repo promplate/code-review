@@ -50,6 +50,7 @@ function fixture({ checks = structuredClone(actual), statuses = [], required = [
     status: "completed", conclusion: "success", run_attempt: 2, event: "pull_request", workflow_id: 448, pull_requests: pull ? [pull] : [],
   };
   const format = { ...before, id: 51773435632, path: ".github/workflows/format.yml", workflow_id: 449, check_suite_id: suiteIds[51773435632] };
+  const third = { ...before, id: 51774741369, path: ".github/workflows/third.yml", workflow_id: 450, check_suite_id: suiteIds[51774741369] };
   const api = (path, paginated) => {
     calls.push([path, paginated]);
     let data;
@@ -59,9 +60,13 @@ function fixture({ checks = structuredClone(actual), statuses = [], required = [
       ? [{ total_count: suites.length, check_suites: suites.slice(0, 2) }, { total_count: suites.length, check_suites: suites.slice(2) }]
       : { total_count: suites.length };
     else if (path.includes("/status?")) data = [{ total_count: statuses.length, sha: head, state: statuses.length ? "success" : "pending", statuses }];
-    else if (path === "actions/runs?head_sha=" + head + "&per_page=100") data = { total_count: 2, workflow_runs: [format, before] };
+    else if (path === "actions/runs?head_sha=" + head + "&per_page=100") {
+      const runs = suites.some((s) => s.id === third.check_suite_id) ? [format, before, third] : [format, before];
+      data = { total_count: runs.length, workflow_runs: runs };
+    }
     else if (path === "actions/runs/51773582115") data = before;
     else if (path === "actions/runs/51773435632") data = format;
+    else if (path === "actions/runs/51774741369") data = third;
     else if (path === "actions/workflows?per_page=100") data = { total_count: 2, workflows: [
       { id: 448, path: ".github/workflows/before-and-after.yml", state: "active" }, { id: 449, path: format.path, state: "active" },
     ] };
@@ -191,6 +196,70 @@ describe("exact-head inventory", () => {
       expect(result().state).toBe("pending");
       expect(calls.some(([path]) => path === format)).toBe(incomplete);
     }
+  });
+  test.each([
+    ["success", "ready"], ["queued", "pending"], ["failure", "pending"], ["failed job", "blocked"],
+    ["required", "pending"], ["both", "pending"], ["unstable", "pending"], ["stale", "pending"], ["missing", "pending"],
+    ["replaced", "pending"], ["queued again", "pending"], ["failed again", "pending"], ["lost PR", "pending"],
+  ])("same-named jobs in different workflows need a fresh inventory after a green rerun (%s)", (outcome, expected) => {
+    const checks = green().map((c) => c.name === "format" ? { ...c, name: "check" } : c);
+    let reads = 0;
+    const { result } = fixture({ checks, required, pull, mutate: (path, data) => {
+      if (path === list && ++reads >= 2) {
+        if (reads > 2 && outcome === "stale") return data;
+        if (reads > 2 && outcome === "missing") return { total_count: 1, workflow_runs: data.workflow_runs.slice(1) };
+        const i = outcome === "required" ? 1 : 0;
+        const run = { ...data.workflow_runs[i], run_attempt: outcome === "unstable" ? reads + 1 : 3 };
+        if (outcome === "both") data.workflow_runs[1] = { ...data.workflow_runs[1], run_attempt: 3 };
+        if (outcome === "queued" || (reads > 2 && outcome === "queued again")) Object.assign(run, { run_attempt: reads > 2 ? 4 : 3, status: "queued", conclusion: null });
+        if (outcome === "failure" || (reads > 2 && outcome === "failed again")) Object.assign(run, { run_attempt: reads > 2 ? 4 : 3, conclusion: "failure" });
+        if (reads > 2 && outcome === "replaced") run.workflow_id++;
+        if (reads > 2 && outcome === "lost PR") run.pull_requests = [];
+        data.workflow_runs[i] = run;
+      }
+      if (reads >= 2 && outcome === "failed job" && path.includes("/check-runs?")) data.at(-1).check_runs.at(-1).conclusion = "failure";
+      return data;
+    } });
+    expect(result(true).state).toBe(expected);
+    expect(reads).toBeLessThanOrEqual(4);
+  });
+  test("a same-named job can share a run with a sibling required by name and app alone", () => {
+    const checks = [...green(), check(160056046688, "check", "completed", "success", 51773435632)];
+    const siblings = [...required, { name: "format", app_id: 15368 }];
+    let reads = 0;
+    const { result } = fixture({ checks, required: siblings, pull, mutate: (path, data) => {
+      if (path === list && ++reads >= 2) data.workflow_runs[0] = { ...data.workflow_runs[0], run_attempt: 3 };
+      return data;
+    } });
+    expect(result(true).state).toBe("pending");
+    expect(reads).toBe(2);
+  });
+  test.each([
+    ["listed", "queued"], ["listed", "failure"], ["direct", "queued"], ["direct", "failure"], ["direct", "success"],
+    ["direct", "stable"], ["new", "queued"], ["new", "failure"], ["new", "stable"],
+  ])("another same-named job can change after the retry reads its green suite (%s, %s)", (source, outcome) => {
+    const checks = [...green(), check(160060225312, "check", "completed", "success", 51773435632),
+      check(160060225313, "check", "completed", "success", 51774741369)];
+    let reads = 0;
+    const rerun = (run) => outcome === "stable" ? run : {
+      ...run, run_attempt: 3, status: outcome === "queued" ? "queued" : "completed", conclusion: outcome === "queued" ? null : outcome,
+    };
+    const { result } = fixture({ checks, required, pull, mutate: (path, data) => {
+      if (source === "new" && reads < 2) {
+        if (path.includes("/check-runs?")) return [{ total_count: checks.length - 1, check_runs: checks.slice(0, -1) }];
+        if (path.includes("/check-suites?")) {
+          const suites = suiteInventory(checks.slice(0, -1));
+          return [{ total_count: suites.length, check_suites: suites }];
+        }
+      }
+      if (path === list) {
+        if (++reads >= 2) data.workflow_runs[0] = { ...data.workflow_runs[0], run_attempt: 3 };
+        if ((source === "new" && reads <= 2) || (source === "direct" && reads === 1)) return { total_count: 2, workflow_runs: data.workflow_runs.slice(0, 2) };
+        if (reads > 2) data.workflow_runs[2] = rerun(data.workflow_runs[2]);
+      }
+      return path === "actions/runs/51774741369" && reads > 2 ? rerun(data) : data;
+    } });
+    expect(result(true).state).toBe(outcome === "stable" ? "ready" : "pending");
   });
   test("a batched run shared by siblings still gets a fresh attempt check", () => {
     const checks = green().map((c) => c.name === "dispatch" ? { ...c, conclusion: "success" } : c);

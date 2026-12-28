@@ -23,7 +23,8 @@ function pageRows(pages, key, limit = 1000) {
 // A check may be skipped by GitHub's actual workflow condition, or neutral.
 // Required checks must separately be present and actually successful. Review
 // authorization is always an exact successful check, never a skipped one.
-export function evaluateCI({ head, resolveReview, ownJob, required = [], repository, server, pull, mergeOnly = false }, api) {
+export function evaluateCI(options, api, refreshedRuns) {
+  const { head, resolveReview, ownJob, required = [], repository, server, pull, mergeOnly = false } = options;
   require(sha.test(head), "Invalid reviewed head");
   require(Array.isArray(required) && required.every((r) => positive(r.app_id) && typeof r.name === "string" && r.name &&
     (r.workflow === undefined || /^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(r.workflow)) &&
@@ -205,6 +206,7 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
       // A larger repository or an unavailable directory keeps the individual reads.
     }
   }
+  const requiredSuites = new Set();
   for (const r of required) {
     let matching = checks.filter((c) => c.app.id === r.app_id && c.name === r.name);
     if (r.workflow) matching = matching.filter((c) => {
@@ -230,12 +232,28 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
     else if (!matching.length) pending.push("Missing required check " + r.name);
     else if (!completed(matching[0])) pending.push("Required check " + r.name + " is still running");
     else if (matching[0].conclusion !== "success") failures.push("Required check " + r.name + " was not successful");
+    else requiredSuites.add(matching[0].check_suite.id);
   }
   if (failures.length || pending.length) return veto();
   // A context already read can change without changing the number of contexts.
   require(statusPages.every((p) => p.state === (statuses.length ? "success" : "pending")), "Inconsistent combined status");
+  function sameRun(current, seen) {
+    return current.id === seen.id && current.head_sha === head && current.check_suite_id === seen.check_suite_id &&
+      current.repository?.full_name === repository && current.head_repository?.full_name === repository &&
+      current.workflow_id === seen.workflow_id && current.path === seen.path && current.event === seen.event;
+  }
+  const changed = { state: "pending", reason: "Workflow changed during CI inventory" };
+  if (refreshedRuns) {
+    // Even a run first seen on the retry can queue after its suite was read.
+    if (listedRuns.size !== completedSuites.size || [...listedRuns.values()].some((run) => !allowed.has(run.conclusion))) return changed;
+    for (const [path, seen] of refreshedRuns) {
+      const run = listedRuns.get(path);
+      if (!run || !sameRun(run, seen) || run.run_attempt !== seen.run_attempt || run.conclusion !== seen.conclusion) return changed;
+    }
+  }
   // A rerun can queue while we read another workflow's jobs, before its own
   // jobs change. Recheck even listed runs used by just one required check.
+  const reruns = new Map();
   let latest;
   for (const path of new Set([...sharedRuns, ...listedRuns.keys()])) {
     const seen = inventory.get(path);
@@ -247,12 +265,13 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
       latest?.clear();
       current = api("actions/" + path);
     }
-    require(current.id === seen.id && current.head_sha === head && current.check_suite_id === seen.check_suite_id &&
-      current.repository?.full_name === repository && current.head_repository?.full_name === repository &&
-      (!listedRuns.has(path) || matchesPull(current)) &&
-      current.workflow_id === seen.workflow_id && current.path === seen.path && current.event === seen.event, "Uncertain shared workflow identity");
+    require(sameRun(current, seen) && (!listedRuns.has(path) || matchesPull(current)), "Uncertain shared workflow identity");
     if (current.run_attempt !== seen.run_attempt || current.status !== seen.status || current.conclusion !== seen.conclusion) {
-      return { state: "pending", reason: "Workflow changed during CI inventory" };
+      // A same-named job in another workflow supplied no required-job evidence. Rebuild the full
+      // inventory once if its rerun is already green: the workflow result alone cannot clear a failed job.
+      if (refreshedRuns || !listedRuns.has(path) || requiredSuites.has(seen.check_suite_id) || !completed(current) || current.conclusion !== "success" ||
+        !positive(current.run_attempt) || current.run_attempt <= seen.run_attempt) return changed;
+      reruns.set(path, current);
     }
     // The review run can gain another job without changing its attempt or status.
     if (!completed(current)) {
@@ -260,7 +279,13 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
       require(ownOnly(current, jobs), "Review is no longer the only active job");
     }
   }
-  return { state: "ready" };
+  if (!reruns.size) return { state: "ready" };
+  // Keep the observed attempt even when the first list needed a direct lookup.
+  for (const id of completedSuites.keys()) {
+    const path = "runs/" + id;
+    if (!reruns.has(path)) reruns.set(path, inventory.get(path));
+  }
+  return evaluateCI(options, api, reruns);
 }
 
 function main() {
