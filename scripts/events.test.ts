@@ -1757,9 +1757,7 @@ test("GraphQL MCP calls highlight their query and jq filter before the YAML resu
   const output = mcpLog(call);
   expect(Bun.stripANSI(output)).toBe(`::group::gh.github_graphql Q
 query Q($id: ID!) {
-  node(id: $id) {
-    id
-  }
+  node(id: $id) { id }
 } # c
 | jq .a.b | select(.c)
 
@@ -1912,6 +1910,33 @@ test("GraphQL titles follow the selected operation and preserve field boundaries
   }
 });
 
+test("GraphQL logs keep short field groups inline without flattening the query", async () => {
+  const { highlightGraphQL } = await import("./graphql-log.mjs");
+  const { parse } = await import("./vendor/graphql.mjs");
+  const source = `query { comments(first:50){ nodes{author{login} body} pageInfo{endCursor\n hasNextPage} } }`;
+  const { code } = highlightGraphQL(source);
+  const plain = Bun.stripANSI(code);
+  expect(plain).toBe(`query {
+  comments(first: 50) {
+    nodes { author { login } body }
+    pageInfo { endCursor hasNextPage }
+  }
+}`);
+  expect(code).toContain("\x1b[36mlogin\x1b[0m");
+  expect(highlightGraphQL(plain).code).toBe(code);
+  expect(parse(plain, { noLocation: true })).toEqual(parse(source, { noLocation: true }));
+});
+
+test("GraphQL groups expand past 100 columns or around comments and spreads", async () => {
+  const { highlightGraphQL } = await import("./graphql-log.mjs");
+  const format = (body: string) => Bun.stripANSI(highlightGraphQL(`{viewer{${body}}}`).code);
+  const name = "x".repeat(83);
+  expect(format(`id,${name}`)).toContain(`  viewer { id, ${name} }`);
+  expect(format(`id,${name}x`)).toContain(`  viewer {\n    id,\n    ${name}x\n  }`);
+  expect(format("id # key\n login")).toContain("  viewer {\n    id # key\n    login\n  }");
+  expect(format("id ...fields")).toContain("  viewer {\n    id\n    ...fields\n  }");
+});
+
 test("standalone GraphQL highlighting preserves layout and recognizes schema definitions", async () => {
   const { highlightGraphQL } = await import("./graphql-log.mjs");
   const schema = "interface node { id: ID! }\ntype User implements node { id: ID!, tags: [String!]! }\nenum State { OPEN CLOSED }\n";
@@ -1954,7 +1979,7 @@ test("GraphQL anonymous calls name the root field and keep input objects inline"
   const rendered = mcpLog({ type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query, variables: { login: "demo" } }, result: { structured_content: { count: 7 } } });
   const plain = Bun.stripANSI(rendered);
   expect(plain).toStartWith("::group::gh.graphql user\n# query Fake { ignored }\nquery($login: String!) {\n  userAlias: user(login: $login) {");
-  expect(plain).toContain("\n    repositories(orderBy: {field: CREATED_AT, direction: DESC}) {\n      totalCount\n    }\n  }\n}");
+  expect(plain).toContain("\n    repositories(orderBy: {field: CREATED_AT, direction: DESC}) { totalCount }\n  }\n}");
   expect(plain).toEndWith('\n{\n  "variables": {\n    "login": "demo"\n  }\n}\n\n{"count":7}\n::endgroup::\n');
 });
 
