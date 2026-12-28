@@ -171,7 +171,7 @@ test("subscription control frames do not break CI waiting or publishing newer he
   const { dir, env } = fixture();
   writeFileSync(join(dir, "sse.jsonl"), recovery + frame("pull_request", { action: "synchronize", number: 7, after: "newer" }));
   // Only the event parser is under test. Publication also reads HEAD from the checkout.
-  const publish = step("Publish check run").run.match(/^PUSHED=[\s\S]*?sse\.jsonl"\)$/m)![0] + '\nprintf "%s" "$PUSHED"';
+  const publish = step("Publish check run").run.match(/^ *PUSHED=[\s\S]*?sse\.jsonl"\)$/m)![0] + '\nprintf "%s" "$PUSHED"';
   const result = Bun.spawnSync(["bash", "-ec", publish], { cwd: dir, env });
   expect(result.exitCode).toBe(0); expect(result.stdout.toString()).toBe("newer");
 });

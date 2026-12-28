@@ -1501,7 +1501,7 @@ test("a hosted review closes its own check without publishing a verdict", () => 
   executable(setup.dir, "git", "#!/bin/sh\nprintf 'head\\n'\n");
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
-  *'/pulls/7 --jq .state'*) printf 'open newer\\n' ;;
+  *'/pulls/7') echo '{"state":"open","head":{"sha":"head","ref":"feature","repo":{"full_name":"owner/repo"}}}' ;;
   *'/git/ref/heads/feature') echo '{"object":{"sha":"newer"}}' ;;
   *'/check-runs/10 -X PATCH'*) cat > "$RUNNER_TEMP/published.json" ;;
   *) exit 1 ;;

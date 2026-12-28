@@ -53,11 +53,12 @@ import {appendFileSync, existsSync, readFileSync} from 'node:fs';
 const args=process.argv.slice(2), path=args[1], mode=process.env.TEST_MODE, temp=process.env.RUNNER_TEMP;
 appendFileSync(temp+'/calls', JSON.stringify(args)+'\\n');
 if(args[0]==='pr' && path==='merge' && mode==='merge-fails') process.exit(1);
-if(path==='graphql' && args.some(arg=>arg.includes('headRef {')) && ['success','initial-moved','initial-read-fails'].includes(mode)) {
+if(path==='graphql' && args.some(arg=>arg.includes('headRef {')) && ['success','initial-moved','initial-read-fails','branch-renamed'].includes(mode)) {
  if(mode==='initial-read-fails')process.exit(1);
  const nameWithOwner='owner/repo',oid=mode==='initial-moved'?'e'.repeat(40):process.env.HEAD_SHA;
  const pullRequest={number:7,state:'OPEN',isDraft:false,author:{__typename:'User',login:'author'},baseRefName:'main',headRefName:'feature',headRepository:{nameWithOwner},
   headRef:{prefix:'refs/heads/',name:'feature',target:{__typename:'Commit',oid}}};
+ if(mode==='branch-renamed'&&existsSync(temp+'/prompt.txt')) pullRequest.headRef.name=pullRequest.headRefName='renamed';
  console.log(JSON.stringify({data:{repository:{nameWithOwner,pullRequest}}}));
 } else if(path==='graphql' && args.some(arg=>arg.includes('statusCheckRollup'))) {
  if(mode==='context-fallback') process.exit(1);
@@ -94,7 +95,7 @@ if(path==='graphql' && args.some(arg=>arg.includes('headRef {')) && ['success','
   console.log(query==='.user.login'?author:query.includes('.state')?(mode.startsWith('closed')?'closed ':'open ')+head+(query.includes('.user.login')?' '+(author||''):''):head);
   process.exit(0);
  }
- console.log(JSON.stringify({state:mode==='closed'?'closed':'open',head:{sha:mode==='initial-moved'?'new-head':mode==='pr-lag'?'previous':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:author},draft:mode==='app-draft'}));
+ console.log(JSON.stringify({state:mode==='closed'||(mode==='closed-during-review'&&existsSync(temp+'/prompt.txt'))?'closed':'open',head:{sha:mode==='initial-moved'?'new-head':mode==='pr-lag'?'previous':process.env.HEAD_SHA,ref:'feature',repo:{full_name:'owner/repo'}},base:{ref:'main'},user:{login:author},draft:mode==='app-draft'}));
 } else if(path==='repos/owner/repo/git/ref/heads/feature') {
  const moved=mode==='initial-moved'||mode==='branch-moved'||((mode==='moved'||mode==='stale-verdict')&&existsSync(temp+'/prompt.txt'))||(mode.startsWith('moved-on-retry')&&existsSync(temp+'/retried'));
  console.log(JSON.stringify({object:{sha:moved?'new-head':process.env.HEAD_SHA}}));
@@ -362,9 +363,12 @@ test("hosted entry runs shared review, publishes at the exact head and returns r
     matcher: "Bash|mcp__gh__github_graphql",
     hooks: [{ type: "command", command: expect.stringContaining("guard-review-merge.mjs"), timeout: 5, onFailure: "block" }],
   }]);
-  const checkWrites = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[])
-    .filter(args => args[1] === "repos/owner/repo/check-runs/10" && args.includes("PATCH"));
+  const calls = readFileSync(join(setup.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
+  const checkWrites = calls.filter(args => args[1] === "repos/owner/repo/check-runs/10" && args.includes("PATCH"));
   expect(checkWrites).toHaveLength(2);
+  const publication = calls.slice(calls.indexOf(checkWrites[0]) + 1, calls.indexOf(checkWrites[1]));
+  expect(publication.filter(args => args[1] === "graphql" && args.some(arg => arg.includes("headRef {")))).toHaveLength(1);
+  expect(publication.some(args => ["repos/owner/repo/pulls/7", "repos/owner/repo/git/ref/heads/feature"].includes(args[1]))).toBe(false);
   expect(checkWrites[0]).toContain("output[title]=Review in progress…");
   expect(checkWrites[1]).toContain("--input");
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"completed",headSha:setup.head,published:true});
@@ -457,6 +461,13 @@ exec '${process.execPath}' --config="$RUNNER_TEMP/mock-bun.toml" "$RUNNER_TEMP/d
   expect(calls.filter(call => call[2] !== patches && call[2] !== mux)).toEqual([
     "--no-env-file", ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "--no-env-file", ...(entry === "hosted" ? ["-e", "--no-env-file"] : []), ...launch,
   ].map(args));
+});
+
+test("hosted check publication stops if the scheduled branch changes name", () => {
+  const setup = fixture("branch-renamed");
+  expect(setup.run().exitCode).not.toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8"))).toMatchObject({ status: "failed", published: false });
+  expect(existsSync(join(setup.temp, "reviews"))).toBe(false);
 });
 
 test("a head that moves during hosted review is superseded without publishing a review", () => {
