@@ -7,6 +7,28 @@ const names = {
 const tokens = { Name: "35", Int: "33", Float: "33", String: "32", BlockString: "32" };
 const paint = (tone, text) => `\x1b[${tone}m${text}\x1b[0m`;
 
+// Only plain fields and one level of children can share a line. Count the rendered
+// prefix and preserved commas, not the original whitespace or ANSI escapes.
+function inlineEnd(open, source, parts) {
+  const prefix = parts.slice(parts.lastIndexOf("\n") + 1).join("");
+  let depth = 1, width = Bun.stringWidth(prefix.split(/[\r\n]/).at(-1));
+  for (let token = open.next; token; token = token.next) {
+    if (token.kind === "{") depth++;
+    else if (token.kind === "}") depth--;
+    else if (token.kind !== "Name") return;
+    width += 1 + token.end - token.start + (source.slice(token.prev.end, token.start).match(/,/g)?.length ?? 0);
+    if (depth > 2 || width > 100) return;
+    if (!depth) {
+      // The renderer appends commas and a same-line comment after the closing brace.
+      const { next } = token;
+      const gap = source.slice(token.end, next.start);
+      width += gap.match(/,/g)?.length ?? 0;
+      if (next.kind === "Comment" && !/[\r\n]/.test(gap)) width += 1 + Bun.stringWidth(source.slice(next.start, next.end));
+      return width <= 100 ? token : undefined;
+    }
+  }
+}
+
 // print(ast) drops comments and rewrites strings. Use the AST for roles and layout and the tokens for text.
 export function highlightGraphQL(source, operationName) {
   if (!source || Buffer.byteLength(source) > 32768) return { code: source };
@@ -33,7 +55,7 @@ export function highlightGraphQL(source, operationName) {
   });
 
   const parts = [];
-  let depth = 0;
+  let depth = 0, inlineUntil;
   for (let token = doc.loc.startToken.next; token.kind !== "<EOF>"; token = token.next) {
     const { prev, start, kind } = token;
     const gap = source.slice(prev.end, start);
@@ -44,7 +66,8 @@ export function highlightGraphQL(source, operationName) {
       // GraphQL treats commas as whitespace. Keep a comma following a comment on the next line.
       const commas = gap.includes(",") ? paint("90", gap.replace(/[^,]/g, "")) : "";
       if (commas && prev.kind !== "Comment") parts.push(commas);
-      if (prev.kind === "Comment") parts.push("\n", "  ".repeat(depth), commas, commas ? " " : "");
+      if (inlineUntil) parts.push(" ");
+      else if (prev.kind === "Comment") parts.push("\n", "  ".repeat(depth), commas, commas ? " " : "");
       else if (kind === "Comment" && !/[\r\n]/.test(gap)) parts.push(" ");
       else if (close || selections.has(token) || kind === "Comment") parts.push("\n", "  ".repeat(depth));
       else if (!depth && prev.kind === "}" && braces.has(prev)) parts.push("\n\n");
@@ -57,6 +80,8 @@ export function highlightGraphQL(source, operationName) {
     if (depth > 64) return { code: source };
     if ((kind === "$" || kind === "@") && token.next.kind === "Name" && token.end === token.next.start) token = token.next;
     parts.push(paint(tones.get(token) ?? tokens[kind] ?? "90", source.slice(start, token.end)));
+    if (token === inlineUntil) inlineUntil = undefined;
+    else if (layout && depth > 1 && kind === "{" && braces.has(token) && !inlineUntil) inlineUntil = inlineEnd(token, source, parts);
   }
   if (!layout) parts.push(source.slice(doc.loc.endToken.prev.end));
   return { title, code: parts.join("") };
