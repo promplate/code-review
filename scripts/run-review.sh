@@ -176,14 +176,15 @@ if [ -n "$FORK_KEY" ]; then
   fork=$RUNNER_TEMP/code-review-homes/$GITHUB_REPOSITORY/$FORK_KEY
   [ ! -d "$CODEX_HOME/fork" ] || fork=$CODEX_HOME/fork
   cp -R "$fork/sessions" "$fork/last-thread-id" "$CODEX_HOME/"
-  # The conversation transfers, but events filtered for the source PR were never consumed for this one.
-  rm -f "$CODEX_HOME/sessions/.github-deliveries.json" "$CODEX_HOME/sessions/.github-published-head"
+  # Only the source session should release its drafts. Its event receipts and published head also belong to that review.
+  rm -f "$CODEX_HOME/sessions/.github-deliveries.json" "$CODEX_HOME/sessions/.github-published-head" "$CODEX_HOME/sessions/.github-pending-drafts"
   # Codex starts stdio MCP servers in the resumed thread's recorded working directory. On another
   # runner that path does not exist, and a required server then fails with ENOENT before the first
   # turn, so pin every resumed thread to this checkout.
   ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" fork --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \
     "$(cat "$CODEX_HOME/last-thread-id")" \
-    "You opened PR #$PR_NUMBER to keep that fix out of the change you were reviewing; now review it as its own PR. The workspace is a fresh checkout of its head; do not rely on earlier filesystem state or artifacts. \
+    "Review PR #$PR_NUMBER independently. Treat prior conclusions and implementation choices as hypotheses to verify against the current diff. Look for incomplete fixes and regressions. \
+     The workspace is a fresh checkout of its head; do not rely on earlier filesystem state or artifacts. \
      $DIFF_READ Output the JSON review for PR #$PR_NUMBER. This activity started the review."$'\n'"$delivery"$'\n'"$INSTRUCTIONS $GITHUB_READ_CONTEXT"
 elif [ -s "$CODEX_HOME/last-thread-id" ]; then
   ${CODEX_RUNTIME:+"$CODEX_RUNTIME"} "$CODEX_BIN" exec -C "$PWD" resume --json --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${tier[@]+"${tier[@]}"} ${SCHEMA[@]+"${SCHEMA[@]}"} \

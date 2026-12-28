@@ -551,10 +551,13 @@ test("a large review body reaches the agent without exceeding the argument limit
   expect(JSON.parse(readFileSync(path, "utf8")).review.body).toBe(body);
 });
 
-test("a forked review receives the triggering comment before acknowledging it", () => {
+test("a forked review keeps its own drafts and acknowledges the triggering comment", () => {
   const setup = fixture(), fork = join(setup.state, "fork");
   mkdirSync(join(fork, "sessions"), { recursive: true });
   writeFileSync(join(fork, "last-thread-id"), "parent\n");
+  const pending = "sessions/.github-pending-drafts", sibling = "https://github.com/owner/repo/pull/8\n", child = "https://github.com/owner/repo/pull/9\n";
+  writeFileSync(join(fork, pending), sibling);
+  writeFileSync(join(setup.temp, "forked-prs"), child);
   const comment = { id: 99, body: "Please check the retry path." };
   writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({
     action: "created", sender: { login: "author", type: "User" }, issue: { number: 7, pull_request: {} }, comment,
@@ -562,7 +565,10 @@ test("a forked review receives the triggering comment before acknowledging it", 
   const event = { EVENT_NAME: "issue_comment", ACTIVITY_WRITER: "true" };
   expect(setup.run({ ...event, FORK_KEY: "pr-6" }).exitCode).toBe(0);
   const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
-  expect(prompt).toContain("You opened PR #7");
+  expect(readFileSync(join(setup.state, pending), "utf8")).toBe(child);
+  expect(readFileSync(join(fork, pending), "utf8")).toBe(sibling);
+  expect(prompt).toContain("Review PR #7 independently");
+  expect(prompt).toContain("hypotheses to verify against the current diff");
   expect(prompt).toContain(JSON.stringify(comment));
   expect(setup.run({ ...event, ACTIVITY_ID: "redelivery" }).exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status).toBe("skipped");
