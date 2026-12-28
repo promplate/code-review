@@ -217,3 +217,19 @@ test.each([false, true])("Stop injects recovered webhooks but never a replay tim
   expect(finalize.exitCode).toBe(1);
   expect(finalize.stdout.toString()).toContain("final event scan");
 });
+
+test.each([
+  { name: "publishes when the PR head is unchanged", gh: "head", pr: "7", want: 0 },
+  { name: "refuses when the head moved inside the gap", gh: "moved", pr: "7", want: 1 },
+  { name: "refuses when the head lookup fails", gh: "", pr: "7", want: 1 },
+  { name: "refuses a review with no PR head to compare", gh: "head", pr: "", want: 1 },
+])("a replay gap reconciles against the PR head: $name", ({ gh, pr, want }) => {
+  const { dir, env } = fixture();
+  writeFileSync(join(dir, "sse-replay.cursor"), cursor(1) + "\n");
+  writeFileSync(join(dir, "sse-replay.gap"), "The broker cannot replay the saved event cursor (HTTP 410).\n");
+  // The guard reads `gh api repos/o/r/pulls/$PR_NUMBER --jq .head.sha`; an empty answer models a failed lookup.
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' '${gh}'\n`, { mode: 0o755 });
+  const result = Bun.spawnSync(["bash", join(scripts, "replay-guard.sh")], { env: { ...env, GITHUB_REPOSITORY: "o/r", PR_NUMBER: pr } });
+  expect(result.exitCode, result.stdout.toString()).toBe(want);
+  expect(result.stdout.toString().includes("publishing anyway")).toBe(want === 0);
+});
