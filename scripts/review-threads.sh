@@ -31,9 +31,15 @@ case "${1:-}" in
     ;;
   lookup)
     [[ $# == 2 && $2 =~ ^[1-9][0-9]*$ ]] || usage
-    # REST points replies at the first comment, even when the reply is on a later page.
-    root=$(read_api "repos/$GITHUB_REPOSITORY/pulls/comments/$2" --jq '.in_reply_to_id // .id')
-    list_threads | jq -er --arg id "$root" 'first(.[] | select(.firstComment.id == $id) | .threadId) // error("Comment has no thread on this PR")'
+    threads=$(list_threads)
+    thread_for_root() {
+      jq -er --arg id "$1" 'first(.[] | select(.firstComment.id == $id) | .threadId) // empty' <<< "$threads"
+    }
+    if ! thread_for_root "$2"; then
+      # REST points replies at the first comment, even when the reply is on a later page.
+      root=$(read_api "repos/$GITHUB_REPOSITORY/pulls/comments/$2" --jq '.in_reply_to_id // .id')
+      thread_for_root "$root" || { echo "Comment has no thread on this PR" >&2; exit 1; }
+    fi
     ;;
   resolve|unresolve)
     [[ $# == 2 || ( $1 == resolve && $# == 4 && $3 == --reply && -n $4 ) ]] || usage

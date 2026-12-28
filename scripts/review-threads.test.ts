@@ -19,6 +19,7 @@ function fixture({ failReply = false, failReads = false } = {}) {
   writeFileSync(join(dir, "writes"), "");
   writeFileSync(join(dir, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(dir, "gh"), `#!/bin/sh
+printf '%s\\n' "$2" >> "$FIXTURE/reads"
 if [ "$FAIL_READS" = true ]; then
   case "$*" in
     *'reviewThreads(first:'*) marker=graphql ;;
@@ -49,6 +50,7 @@ esac
     GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "82", FAIL_READS: String(failReads) };
   const run = (script: string, ...args: string[]) => Bun.spawnSync(["bash", join(import.meta.dir, script), ...args], { env });
   return { run: (...args: string[]) => run("review-threads.sh", ...args), legacy: (...args: string[]) => run("resolve-thread.sh", ...args),
+    reads: () => readFileSync(join(dir, "reads"), "utf8").trim().split("\n"),
     writes: () => readFileSync(join(dir, "writes"), "utf8") };
 }
 
@@ -65,6 +67,14 @@ test("list and lookup include open and resolved threads across pages", () => {
   expect(f.run("lookup", "999").exitCode).not.toBe(0);
   expect(f.run("resolve", "another-pr", "--reply", "Fixed").exitCode).not.toBe(0);
   expect(f.writes()).toBe("");
+});
+
+test("lookup reads REST only for replies and reuses the paginated thread list", () => {
+  const f = fixture();
+  expect(f.run("lookup", "4577334863").stdout.toString().trim()).toBe("thread-4577334863");
+  expect(f.reads()).toEqual(["graphql"]);
+  expect(f.run("lookup", "4577337965").stdout.toString().trim()).toBe("thread-4577334863");
+  expect(f.reads()).toEqual(["graphql", "graphql", "repos/owner/repo/pulls/comments/4577337965"]);
 });
 
 test("resolve by comment replies once, and thread IDs can change state without a reply", () => {
