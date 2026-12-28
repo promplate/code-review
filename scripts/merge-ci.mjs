@@ -116,12 +116,8 @@ export function evaluateCI(options, api, refreshedRuns) {
       job.status === "in_progress" && job.conclusion === null) &&
       selected.filter((job) => job.id !== ownCheck.id).every((job) => completed(job) && allowed.has(job.conclusion));
   }
-  let ownProven = false;
-  if (ownMatch && ownSuite.status === "in_progress" && positive(ownJob.runAttempt)) {
-    const run = readActions("runs/" + ownMatch[1]);
-    const jobs = pageRows(readActions("runs/" + ownMatch[1] + "/jobs?filter=all&per_page=100", true), "jobs");
-    ownProven = ownOnly(run, jobs);
-  }
+  // Defer the review's own in-progress check and suite until we know a merge is still possible.
+  const verifyOwn = ownMatch && ownSuite.status === "in_progress" && positive(ownJob.runAttempt);
   for (const suite of suites) {
     // Installed Apps can have a default queued suite with zero check runs.
     // Such third-party suites are not evidence of rerunning an existing
@@ -129,14 +125,14 @@ export function evaluateCI(options, api, refreshedRuns) {
     // always block its queued suite. Required policy also blocks missing checks.
     if (suite.status === "queued" && suite.latest_check_runs_count === 0 &&
       suite.app.id !== 15368 && suite.app.slug !== "github-actions") continue;
-    if (suite.status === "in_progress" && ownProven && suite.id === ownSuite.id) continue;
+    if (verifyOwn && suite === ownSuite) continue;
     if (!completed(suite)) pending.push("check suite " + suite.app.slug);
     else if (!allowed.has(suite.conclusion)) failures.push("check suite " + suite.app.slug + " (" + suite.conclusion + ")");
   }
   for (const c of checks) {
     // Only this exact runner job is necessarily still in progress while it
     // executes merge-review.sh. Do not ignore another agent or an old attempt.
-    if (ownProven && c.id === ownCheck.id) continue;
+    if (verifyOwn && c === ownCheck) continue;
     if (!completed(c)) pending.push(c.name);
     else if (!allowed.has(c.conclusion)) failures.push(c.name + " (" + c.conclusion + ")");
   }
@@ -151,6 +147,17 @@ export function evaluateCI(options, api, refreshedRuns) {
     if (pending.length) return { state: "pending", reason: pending.join(", ") };
   }
   if (mergeOnly && (failures.length || pending.length)) return veto();
+
+  let ownProven = false;
+  if (verifyOwn) {
+    const run = readActions("runs/" + ownMatch[1]);
+    const jobs = pageRows(readActions("runs/" + ownMatch[1] + "/jobs?filter=all&per_page=100", true), "jobs");
+    ownProven = ownOnly(run, jobs);
+    if (!ownProven) {
+      pending.push("check suite " + ownSuite.app.slug, ownCheck.name);
+      if (mergeOnly) return veto();
+    }
+  }
 
   function matchesPull(run) {
     return !pull || run.event !== "pull_request" || run.pull_requests?.some((entry) =>

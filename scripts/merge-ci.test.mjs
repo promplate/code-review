@@ -100,16 +100,23 @@ describe("exact-head inventory", () => {
   const pull = { id: 42, number: 3184, head: { sha: head, ref: "feature", repo: { id: 12 } }, base: { sha: "b".repeat(40), ref: "main", repo: { id: 12 } } };
   test("merge attempts stop after the general inventory rules out approval", () => {
     const failed = green().map((c) => c.name === "format" ? { ...c, conclusion: "failure" } : c);
+    const sibling = green().map((c) => c.id === 160056518598 ? { ...c, status: "queued", conclusion: null } : c);
     for (const [checks, requiredChecks, state, statuses] of [
       [actual, required, "pending"], [actual, both, "pending"], [failed, both, "blocked"],
+      [sibling, both, "pending"], [green(), both, "pending", [{ id: 1, context: "external", state: "pending" }]],
       [actual, both, "blocked", [{ id: 1, context: "external", state: "failure" }]],
     ]) {
       const { result, calls } = fixture({ checks, required: requiredChecks, statuses, pull });
       expect(result(true).state).toBe(state);
-      expect(calls.filter(([path]) => path.startsWith("actions/")).map(([path]) => path)).toEqual([
-        "actions/runs/51773582102", "actions/runs/51773582102/jobs?filter=all&per_page=100",
-      ]);
+      expect(calls.filter(([path]) => path.startsWith("actions/"))).toEqual([]);
     }
+  });
+  test("an otherwise green merge still needs proof of the current review attempt", () => {
+    const { result, calls } = fixture({ checks: green(), own: { ...ownJob, runAttempt: 2 } });
+    expect(result(true).state).toBe("pending");
+    expect(calls.filter(([path]) => path.startsWith("actions/")).map(([path]) => path)).toEqual([
+      "actions/runs/51773582102", "actions/runs/51773582102/jobs?filter=all&per_page=100",
+    ]);
   });
   test("only the merge decision can skip later failures when another check is pending", () => {
     const { result } = fixture({ checks: green(), required: both, statuses: [{ id: 1, context: "external", state: "pending" }],
