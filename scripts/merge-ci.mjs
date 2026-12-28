@@ -243,13 +243,17 @@ export function evaluateCI(options, api, refreshedRuns) {
       current.workflow_id === seen.workflow_id && current.path === seen.path && current.event === seen.event;
   }
   const changed = { state: "pending", reason: "Workflow changed during CI inventory" };
-  const reruns = new Map();
-  for (const [path, seen] of refreshedRuns ?? []) {
-    const run = listedRuns.get(path);
-    if (!run || !sameRun(run, seen) || run.run_attempt !== seen.run_attempt || run.conclusion !== seen.conclusion || !allowed.has(run.conclusion)) return changed;
+  if (refreshedRuns) {
+    // Even a run first seen on the retry can queue after its suite was read.
+    if (listedRuns.size !== completedSuites.size || [...listedRuns.values()].some((run) => !allowed.has(run.conclusion))) return changed;
+    for (const [path, seen] of refreshedRuns) {
+      const run = listedRuns.get(path);
+      if (!run || !sameRun(run, seen) || run.run_attempt !== seen.run_attempt || run.conclusion !== seen.conclusion) return changed;
+    }
   }
   // A rerun can queue while we read another workflow's jobs, before its own
   // jobs change. Recheck even listed runs used by just one required check.
+  const reruns = new Map();
   let latest;
   for (const path of new Set([...sharedRuns, ...listedRuns.keys()])) {
     const seen = inventory.get(path);
@@ -275,8 +279,13 @@ export function evaluateCI(options, api, refreshedRuns) {
       require(ownOnly(current, jobs), "Review is no longer the only active job");
     }
   }
-  // A different run can queue between inventories and drop out of the completed runs on the retry.
-  return reruns.size ? evaluateCI(options, api, new Map([...listedRuns, ...reruns])) : { state: "ready" };
+  if (!reruns.size) return { state: "ready" };
+  // Keep the observed attempt even when the first list needed a direct lookup.
+  for (const id of completedSuites.keys()) {
+    const path = "runs/" + id;
+    if (!reruns.has(path)) reruns.set(path, inventory.get(path));
+  }
+  return evaluateCI(options, api, reruns);
 }
 
 function main() {
