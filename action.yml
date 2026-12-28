@@ -1030,7 +1030,7 @@ runs:
         fi
         # upload-artifact truncates fractions, so a sub-day value would select the repository default.
         if [[ -n "$DEBUG_RETENTION_DAYS" && ! "$DEBUG_RETENTION_DAYS" =~ ^0*[1-9][0-9]*$ ]]; then
-          echo "::warning::Skipping debug events: debug-retention-days must be a positive whole number."
+          echo "::warning::Skipping debug events: set debug-retention-days to a positive whole number of days, use 0 to disable retention, or leave it empty for the repository default."
           exit 0
         fi
         bash "$GITHUB_ACTION_PATH/scripts/snapshot.sh" save "$RUNNER_TEMP/codex.jsonl.bin" "$RUNNER_TEMP" codex.jsonl
