@@ -6,7 +6,7 @@ The [action](../action.yml) requires a token exchange and a live event stream. C
 
 Set `with.broker` to an HTTPS origin without a trailing slash. With `id-token: write`, the [job](../scripts/oidc.sh) requests that exact audience. Every POST from the action carries `Authorization: Bearer <GitHub Actions OIDC token>`. Verify the signature, issuer, audience and validity period, then authorize the repository and workflow from the signed claims.
 
-`POST /token` has an empty body. `X-Review-Target` is a routing hint, `pull_request` for PR reviews and `other` otherwise. Return HTTP 200 with `{"skip":true}` to skip this invocation or the following JSON to run it.
+`POST /token` has an empty body by default. `X-Review-Target` is a routing hint, `pull_request` for PR reviews and `other` otherwise. Return HTTP 200 with `{"skip":true}` to skip this invocation or the following JSON to run it.
 
 ```json
 {
@@ -18,6 +18,8 @@ Set `with.broker` to an HTTPS origin without a trailing slash. With `id-token: w
 ```
 
 Limit the [App token](../README.md#options) to the authorized repository. Omit `workflows` and keep **Actions** write access on the broker. Return the App login in `bot` and a UTC expiry in whole seconds as shown.
+
+With `token-permissions`, each exchange instead posts a JSON body such as `{"permissions":{"contents":"read"}}`. Treat this nonempty map as the complete request, not overrides of the default. Accept only `read` or `write` within both the installation and the broker's review policy. Reject invalid or unavailable permissions rather than falling back to the default. Verify GitHub's grant and include the confirmed `permissions` map in the response, excluding implicit `metadata: read`. The action refuses to save a scoped token without an exact match, including from an older broker.
 
 The action refreshes the token after 90% of its remaining lifetime but reuses the original `events_url` throughout the run. Keep this signed URL, tokens and keys secret.
 

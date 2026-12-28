@@ -1260,6 +1260,41 @@ test("SSE cleanup warns once without echoing broker headers or signed URLs", () 
   expect(cleanup("")).toBe("");
 });
 
+test("explicit App permissions apply to the first grant and every refresh", () => {
+  const { dir, env } = fixture(), step = Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8")).runs.steps[0];
+  const workflow = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/review.yml"), "utf8"));
+  expect(workflow.on.workflow_call.inputs["token-permissions"].default).toBe("");
+  expect(workflow.jobs.agent.steps[0].with["token-permissions"]).toBe("${{ inputs.token-permissions }}");
+  expect(step.env.TOKEN_PERMISSIONS).toBe("${{ inputs.token-permissions }}");
+  const permissions = { contents: "write", pull_requests: "write" };
+  executable(dir, "curl", `#!/bin/sh
+case "$*" in */oidc*) echo '{"value":"fixture-oidc"}'; exit ;; esac
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --json ]; then printf '%s\\n' "$2" >> "$RUNNER_TEMP/requests"; break; fi
+  shift
+done
+printf '%s\\n' "$RESPONSE"`);
+  const script = step.run.split("# Installation tokens expire")[0];
+  const response = (token: string, permissions?: object) => JSON.stringify({ token, permissions, expires_at: "2030-01-01T01:00:00Z" });
+  const run = (request: string, reply: string, extra = "") => Bun.spawnSync(["bash", "-eo", "pipefail", "-c", script + extra], { env: { ...env, GITHUB_OUTPUT: join(dir, "output"),
+    BROKER: "https://example.test", ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.test/oidc?fixture=1", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture-token", TOKEN_PERMISSIONS: request, RESPONSE: reply } });
+  const path = join(dir, "gh/hosts.yml");
+  for (const invalid of ["{}", "null", "[]", '{"contents":true}', '{"contents":"read"} {}']) expect(run(invalid, response("bad")).exitCode).not.toBe(0);
+  expect(existsSync(join(dir, "requests"))).toBe(false);
+  const requested = JSON.stringify(permissions, null, 2);
+  for (const grant of [undefined, { ...permissions, actions: "write" }]) {
+    const result = run(requested, response("unconfirmed", grant));
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stdout.toString() + result.stderr.toString()).not.toContain("unconfirmed");
+    expect(existsSync(path)).toBe(false);
+  }
+  const result = run(requested, response("first", permissions), `\nRESPONSE='${response("second", permissions)}' bash -c refill\nRESPONSE='${response("broader")}' bash -c refill`);
+  expect(result.exitCode).toBe(1);
+  expect(existsSync(path), result.stderr.toString()).toBe(true);
+  expect(readFileSync(path, "utf8")).toContain("oauth_token: second");
+  expect(readFileSync(join(dir, "requests"), "utf8").trim().split("\n").map(s => JSON.parse(s))).toEqual(Array(5).fill({ permissions }));
+});
+
 test("token setup backs off within and between failed refresh batches", () => {
   const { dir, env } = fixture();
   executable(dir, "curl", `#!${process.execPath}
