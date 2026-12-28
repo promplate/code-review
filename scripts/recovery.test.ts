@@ -26,7 +26,7 @@ function fixture(event: object = comment) {
   for (const file of ["github-env", "sse.jsonl", "check-runs.jsonl"]) writeFileSync(join(dir, file), "");
   writeFileSync(join(dir, "event.json"), JSON.stringify(event));
   const env = { ...process.env, REVIEW_HOSTED: "", FORK_KEY: "", PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, CODEX_HOME: dir, GITHUB_ACTION_PATH: root,
-    CODEX_AUTH: "", AUTH_FILE: "", CATALOG: "", CATALOG_FILE: "",
+    CODEX_AUTH: "", AUTH_FILE: "", CATALOG: "", CATALOG_FILE: "", CATALOG_OID: "",
     GITHUB_REPOSITORY: "owner/repo", GITHUB_REPOSITORY_ID: "23", GITHUB_ENV: join(dir, "github-env"), GITHUB_OUTPUT: join(dir, "github-output"), GITHUB_PATH: join(dir, "github-path"),
     GITHUB_EVENT_PATH: join(dir, "event.json"), GITHUB_EVENT_NAME: "issue_comment", ACTIVITY_ID: "", MODEL_NAME: "deepseek-flash", SESSION_KEY: "pr-7",
     PR_NUMBER: "7", HEAD_SHA: "head", HEAD_BRANCH: "", CHECK_ID: "10", REVIEW_ACTIONS_TOKEN: "token", BOT_LOGIN: "reviewer[bot]", PR_AUTHOR: "writer", GITHUB_RUN_ID: "12", GITHUB_WORKFLOW: "review", GITHUB_SERVER_URL: "https://github.com",
@@ -121,6 +121,34 @@ console.log(name === "identity" ? "12345" : "{}");
   expect(existsSync(join(setup.dir, "models.json"))).toBe(!failed);
 });
 
+test.each(["present", "missing", "corrupt"])("only the verified default-branch blob can replace a catalog download (%s)", mode => {
+  const setup = fixture(), path = ".github/models.json", trusted = '{"models":[]}\n';
+  const dir = checkout({ [path]: "from the PR", trusted, "auth.json": "untrusted" });
+  const git = (...args: string[]) => Bun.spawnSync(["git", "-C", dir, ...args]);
+  const oid = git("rev-parse", "HEAD:trusted").stdout.toString().trim(), other = git("rev-parse", "HEAD:" + path).stdout.toString().trim();
+  if (mode === "present") expect(git("replace", oid, other).exitCode).toBe(0);
+  if (mode === "corrupt") {
+    const object = (id: string) => join(dir, ".git/objects", id.slice(0, 2), id.slice(2));
+    rmSync(object(oid));
+    cpSync(object(other), object(oid));
+  }
+  configApi(setup.dir, `
+echo "$2" >> "$RUNNER_TEMP/reads"
+case "$2" in
+  */contents/auth.json) printf 'remote auth' ;;
+  */contents/.github/models.json) printf 'remote catalog' ;;
+  *) exit 1 ;;
+esac`);
+  const result = run("Fetch config files", setup, { AUTH_FILE: "auth.json", CATALOG_FILE: path, CATALOG_OID: mode === "missing" ? "f".repeat(40) : oid }, dir);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(readFileSync(join(setup.dir, "auth.json"), "utf8")).toBe("remote auth");
+  // Git before 2.45 rejects --no-lazy-fetch, so even a local hit goes through the Contents API.
+  const local = mode === "present" && git("--no-lazy-fetch", "--version").exitCode === 0;
+  expect(readFileSync(join(setup.dir, "models.json"), "utf8")).toBe(local ? trusted : "remote catalog");
+  expect(readFileSync(join(setup.dir, "reads"), "utf8").includes(path)).toBe(!local);
+  expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toContain("loaded=true");
+});
+
 test("a model catalog download discards a failed attempt's response", () => {
   const setup = fixture();
   configApi(setup.dir, `
@@ -158,6 +186,8 @@ exit 1
   expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toBe("bot-id=12345\n");
   // The config keeps whatever catalog it names, since nothing points Codex at a file that never landed.
   expect(step("Fetch config files").id).toBe("catalog");
+  expect(step("Resolve the review target").id).toBe("target");
+  expect(step("Fetch config files").env.CATALOG_OID).toBe("${{ steps.target.outputs.catalog-oid }}");
   expect(step("Configure codex").env.MODEL_CATALOG).toBe("${{ inputs.model-catalog || steps.catalog.outputs.loaded }}");
   const output = existsSync(setup.env.GITHUB_OUTPUT) ? readFileSync(setup.env.GITHUB_OUTPUT, "utf8") : "";
   const loaded = /^loaded=(.*)$/m.exec(output)?.[1] ?? "";
@@ -327,28 +357,30 @@ esac`);
   }
 });
 
-test("the review target uses one live branch query and falls back on partial or failed responses", () => {
+test.each(["complete", "absent", "symlink", "wrong-path", "invalid-oid", "partial", "failed", "wrong-ref", "missing-ref", "fork"])("the review target uses one live branch query and falls back on incomplete responses (%s)", mode => {
   const tip = "a".repeat(40), ref = { name: "topic/x", prefix: "refs/heads/", target: { __typename: "Commit", oid: tip } };
   const pr = { number: 7, state: "OPEN", isDraft: true, author: { __typename: "Bot", login: "reviewer" }, baseRefName: "main", headRefName: ref.name, headRef: ref, headRepository: { nameWithOwner: "owner/repo" } };
-  for (const mode of ["complete", "partial", "failed", "wrong-ref", "missing-ref", "fork"]) {
-    const setup = fixture(), headRef = mode === "wrong-ref" ? { ...ref, name: "other" } : mode === "missing-ref" ? null : ref;
-    const pullRequest = { ...pr, headRef, headRepository: mode === "fork" ? { nameWithOwner: "fork/repo" } : pr.headRepository };
-    const response = { data: { repository: { nameWithOwner: "owner/repo", pullRequest } }, errors: mode === "partial" ? [{}] : undefined };
-    executable(setup.dir, "gh", `#!/bin/sh
+  const setup = fixture(), headRef = mode === "wrong-ref" ? { ...ref, name: "other" } : mode === "missing-ref" ? null : ref;
+  const pullRequest = { ...pr, headRef, headRepository: mode === "fork" ? { nameWithOwner: "fork/repo" } : pr.headRepository };
+  const file = { type: "blob", mode: mode === "symlink" ? 40960 : 33188, path: mode === "wrong-path" ? "other" : "models.json", oid: mode === "invalid-oid" ? "HEAD:models.json" : "b".repeat(40) };
+  const defaultBranchRef = mode === "absent" ? null : { name: "main", prefix: "refs/heads/", target: { __typename: "Commit", file } };
+  const response = { data: { repository: { nameWithOwner: "owner/repo", pullRequest, defaultBranchRef } }, errors: mode === "partial" ? [{}] : undefined };
+  executable(setup.dir, "gh", `#!/bin/sh
 echo "$2" >> "$RUNNER_TEMP/reads"
 case "$*" in
-  "api graphql "*"number=7"*"headRef {"*) echo '${JSON.stringify(response)}'; exit ${mode === "failed" ? 1 : 0} ;;
+  "api graphql "*"number=7"*"catalog=models.json"*"defaultBranchRef "*"headRef {"*) echo '${JSON.stringify(response)}'; exit ${mode === "failed" ? 1 : 0} ;;
   "api repos/owner/repo/pulls/7") echo '{"number":7,"state":"open","head":{"ref":"feature","sha":"old","repo":{"full_name":"owner/repo"}},"base":{"ref":"main"},"user":{"login":"writer"}}' ;;
   "api repos/owner/repo/git/ref/heads/feature") echo '{"object":{"sha":"new"}}' ;;
   *) exit 1 ;;
 esac`);
-    const result = run("Resolve the review target", setup, { CODEX_CONFIG: 'model = "deepseek-flash"' });
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-    const env = readFileSync(setup.env.GITHUB_ENV, "utf8"), fast = mode === "complete";
-    expect(readFileSync(join(setup.dir, "reads"), "utf8").trim().split("\n")).toEqual(fast ? ["graphql"] : ["graphql", "repos/owner/repo/pulls/7", "repos/owner/repo/git/ref/heads/feature"]);
-    expect(env).toContain(fast ? `HEAD_SHA=${tip}\nHEAD_BRANCH=topic/x\nBASE=main\nPR_AUTHOR=reviewer[bot]\n` : "HEAD_SHA=new\n");
-    expect(env.includes("SKIP=true")).toBe(fast);
-  }
+  const result = run("Resolve the review target", setup, { CODEX_CONFIG: 'model = "deepseek-flash"', CATALOG_FILE: "models.json" });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const env = readFileSync(setup.env.GITHUB_ENV, "utf8"), fast = ["complete", "absent", "symlink", "wrong-path", "invalid-oid"].includes(mode);
+  const output = existsSync(setup.env.GITHUB_OUTPUT) ? readFileSync(setup.env.GITHUB_OUTPUT, "utf8") : "";
+  expect(output).toBe(mode === "complete" ? `catalog-oid=${file.oid}\n` : "");
+  expect(readFileSync(join(setup.dir, "reads"), "utf8").trim().split("\n")).toEqual(fast ? ["graphql"] : ["graphql", "repos/owner/repo/pulls/7", "repos/owner/repo/git/ref/heads/feature"]);
+  expect(env).toContain(fast ? `HEAD_SHA=${tip}\nHEAD_BRANCH=topic/x\nBASE=main\nPR_AUTHOR=reviewer[bot]\n` : "HEAD_SHA=new\n");
+  expect(env.includes("SKIP=true")).toBe(fast);
 });
 
 test("target resolution preserves JSON escapes in a closed PR with a multiline body", () => {

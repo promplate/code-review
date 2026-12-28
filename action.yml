@@ -124,6 +124,7 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/scripts/session-storage.sh"
 
     - name: Resolve the review target
+      id: target
       if: steps.app-token.outputs.skip != 'true'
       shell: bash
       env:
@@ -137,6 +138,7 @@ runs:
         SESSION_KEY: ${{ inputs.session-key }}
         CODEX_CONFIG: ${{ inputs.codex-config }}
         CONFIG_FILE: ${{ inputs.codex-config-file }}
+        CATALOG_FILE: ${{ inputs.model-catalog == '' && inputs.model-catalog-file || '' }}
       run: |
         # Only drafts opened by this job can use its snapshot as proof their session was saved.
         rm -f -- "$RUNNER_TEMP/forked-prs"
@@ -172,8 +174,9 @@ runs:
         [ "$agent" != true ] || printf 'AGENT=true\nISSUE_NUMBER=%s\n' "$number" >> "$GITHUB_ENV"
         # A queued webhook can name an old head; only its PR number remains authoritative.
         pr=
-        [ "$agent" = true ] || [ -z "$number" ] || pr=$(bash "$GITHUB_ACTION_PATH/scripts/resolve-pr.sh" "$number")
+        [ "$agent" = true ] || [ -z "$number" ] || pr=$(bash "$GITHUB_ACTION_PATH/scripts/resolve-pr.sh" "$number" "$CATALOG_FILE")
         if [ -n "$pr" ]; then
+          if [ -n "$CATALOG_FILE" ]; then jq -r 'select(.catalog_oid) | "catalog-oid=\(.catalog_oid)"' <<< "$pr" >> "$GITHUB_OUTPUT"; fi
           if ! jq -e --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name == $repo' <<< "$pr" > /dev/null; then
             echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::Fork PRs are not reviewed."
           fi
@@ -662,6 +665,7 @@ runs:
         EYES_BOT_ID: ${{ steps.mark.outputs.bot-id }}
         AUTH_FILE: ${{ inputs.codex-auth-file }}
         CATALOG_FILE: ${{ inputs.model-catalog-file }}
+        CATALOG_OID: ${{ steps.target.outputs.catalog-oid }}
         CODEX_AUTH: ${{ inputs.codex-auth }}
         CATALOG: ${{ inputs.model-catalog }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
@@ -692,7 +696,12 @@ runs:
           pids+=("$!")
         fi
         if [ -z "$CATALOG" ] && [ -n "$CATALOG_FILE" ]; then
-          fetch "$CATALOG_FILE" "$catalog" catalog "The model-catalog-file is only on this branch; continuing without the catalog override." &
+          # Trust only the default branch's object ID. Never read the PR path or let a replacement ref supply different bytes.
+          (
+            if [[ "$CATALOG_OID" =~ ^[0-9a-f]{40}$ ]] && git --no-lazy-fetch --no-replace-objects cat-file blob "$CATALOG_OID" > "$catalog" 2>/dev/null &&
+              [ "$(git hash-object --stdin < "$catalog")" = "$CATALOG_OID" ]; then exit 0; fi
+            fetch "$CATALOG_FILE" "$catalog" catalog "The model-catalog-file is only on this branch; continuing without the catalog override."
+          ) &
           pids+=("$!")
         fi
         failed=false
@@ -701,7 +710,7 @@ runs:
         [ "$failed" = false ] || exit 1
         echo "bot-id=$bot_id" >> "$GITHUB_OUTPUT"
         if [ -z "$CATALOG" ] && [ -n "$CATALOG_FILE" ]; then
-          # Only this download enables the override; a missing file leaves any catalog installed by setup intact.
+          # A missing file leaves any catalog installed by setup intact.
           if [ -f "$catalog" ]; then
             mv "$catalog" "$CODEX_HOME/models.json"
             echo "loaded=true" >> "$GITHUB_OUTPUT"
