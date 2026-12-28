@@ -37,7 +37,7 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
       or ($frame.event == "workflow_run" and $body.action == "completed" and $body.workflow_run.head_sha == env.HEAD_SHA and ($body.workflow_run.id | tostring) != (env.GITHUB_RUN_ID // "")
         and ($own_path == "" or $body.workflow_run.path != $own_path))
       or ($frame.event == "status" and $body.sha == env.HEAD_SHA and ($body.state | IN("success", "failure", "error")))
-      or ($frame.event == "push" and $body.ref == ("refs/heads/" + env.HEAD_BRANCH) and $body.after != env.HEAD_SHA)
+      or ($frame.event == "push" and $body.ref == ("refs/heads/" + env.HEAD_BRANCH))
       # A preview deployment is a CI result too, and the review cannot build what it is about to inspect.
       or ($frame.event == "deployment_status" and ($body.deployment.sha // "") == env.HEAD_SHA
         and ($body.deployment_status.state | IN("success", "failure", "error")))

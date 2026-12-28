@@ -275,6 +275,15 @@ test("head changes and draft transitions reach the review, while the events that
   for (const action of ["opened", "reopened"]) expect(runHook(pull(action)).output).toBe("");
 });
 
+test.each(["push", "pull_request"])("%s delivers a return to an earlier head once", event => {
+  const change = (sha: string, id: number) => frame(event, event === "push" ? { ref: "refs/heads/feature", after: sha }
+    : { action: "synchronize", after: sha, pull_request: { number: 7, head: { sha } } }, `webhook:${id}`);
+  const initial = event === "push" ? change("head", 0) : "";
+  const { contexts, run } = runLoggedHook(initial + change("a", 1) + change("b", 2) + change("a", 3) + change("a", 3) + change("head", 4));
+  expect(contexts.map(c => c.after ?? c.pull_request.head.sha)).toEqual(["a", "b", "a", "head"]);
+  expect(run().stdout.toString()).toBe("");
+});
+
 test("duplicate live deliveries are deduplicated within one Stop and across Stops", () => {
   const event = frame("issue_comment", { issue: { number: 7 }, comment: { body: "once-only" } }, "same-delivery");
   const { output, run, dir } = runHook(event + event);

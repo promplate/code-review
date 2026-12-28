@@ -32,8 +32,8 @@ export function activityId(name, body, delivery, receivedAt) {
     return `edit:${scope}:${Date.parse(updated) || 0}:${editor}:${revision}` + (occurrence ? ":" + hash(occurrence) : "");
   }
 
-  // PR and issue transitions can repeat with the same target and timestamp, just like thread resolutions.
-  if (subject && action !== "opened" && action !== "synchronize") return delivery;
+  // A branch can return to a previous head. Only a push trigger without a delivery ID still needs its SHA-based receipt.
+  if ((subject && action !== "opened") || (event === "push" && delivery)) return delivery;
   // Preserve the five-field receipts already stored for immutable activity.
   const version = comment?.updated_at ?? review?.submitted_at ?? body.check_suite?.updated_at ?? (run?.run_attempt > 1 ? run.run_attempt : "");
   return hash([event, action, id, sha, version].join(":"));
