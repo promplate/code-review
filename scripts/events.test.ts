@@ -577,7 +577,8 @@ test("a review can stop following a newer head only when that PR has its own liv
   };
   git("init", "-q");
   const tree = git("write-tree"), original = git("commit-tree", tree, "-m", "original"), next = git("commit-tree", tree, "-p", original, "-m", "next");
-  const env = { GIT_DIR: join(dir, ".git"), HEAD_SHA: original, BASE: "main", PR_STATE: "open", GITHUB_REPOSITORY_ID: "1", WAIT_CI_TIMEOUT: "2" };
+  const env = { GIT_DIR: join(dir, ".git"), HEAD_SHA: original, BASE: "main", PR_STATE: "open", GITHUB_REPOSITORY_ID: "1",
+    AGENT: "false", OVERRIDE_INSTRUCTIONS: "", WAIT_CI_TIMEOUT: "2" };
   const repo = { id: 1 }, pr = { number: 7, head: { repo, ref: "feature", sha: next }, base: { repo, ref: "main" } };
   const run = { ...selfRun, id: 13, head_sha: next, head_branch: "feature", head_repository: selfRun.repository, event: "pull_request_target", status: "pending", conclusion: null, pull_requests: [pr] };
   const page = (runs: object[], count = runs.length) => ({ pages: [{ total_count: count, workflow_runs: runs }] });
