@@ -133,7 +133,7 @@ Public repositories require `encrypt-snapshots: "true"` for `git-refs`. With enc
 
 Each changed Git snapshot appends a commit containing the complete session. A fork's first snapshot continues the commit of the session it forked from, so the child ref's history reaches the parent's commits and both refs store their shared chunks once.
 
-The writer scans the current files on every save. It keeps compatible session JSONL boundaries from the parent, including older one-line chunks. New chunks group whole lines up to 4 MiB and try to keep nearby tool calls and replies together. A longer line gets its own chunk. Only lines over 16 MiB span chunks. An unfinished line can be regrouped as it grows. Small `check-runs.jsonl` receipts are grouped together on each save.
+The writer scans the current files on every save. It keeps compatible JSONL boundaries from the parent, including older one-line chunks and `check-runs.jsonl` receipts. New chunks group whole lines up to 4 MiB and try to keep nearby tool calls and replies together. A longer line gets its own chunk. Only lines over 16 MiB span chunks. An unfinished line can be regrouped as it grows.
 
 Unencrypted Git snapshots use plaintext v2 below 128 MiB of original files. At or above that size, v4 stores each `sessions/**/*.jsonl` chunk as an independent level-3 zstd frame and targets 8 MiB for new chunks. The suffix `.<original byte count>.zst` records each boundary. Receipts and other metadata stay readable. Compression provides no confidentiality. Upgrade all readers of a shared ref before writing v4. Existing v1, v2 and encrypted v3 snapshots remain readable, and older commits stay intact.
 
