@@ -32,7 +32,9 @@ export function activityId(name, body, delivery, receivedAt) {
     return `edit:${scope}:${Date.parse(updated) || 0}:${editor}:${revision}` + (occurrence ? ":" + hash(occurrence) : "");
   }
 
-  // A branch can return to a previous head. Only a push trigger without a delivery ID still needs its SHA-based receipt.
+  // Some brokers reuse the same delivery hash on every return to a head. Replay preserves the original arrival time.
+  if ((event === "push" || (event === "pull_request" && action === "synchronize")) && Number.isSafeInteger(receivedAt)
+      && delivery === hash([event, action, id, sha, ""].join(":"))) return `${delivery}:${receivedAt}`;
   if ((subject && action !== "opened") || (event === "push" && delivery)) return delivery;
   // Preserve the five-field receipts already stored for immutable activity.
   const version = comment?.updated_at ?? review?.submitted_at ?? body.check_suite?.updated_at ?? (run?.run_attempt > 1 ? run.run_attempt : "");

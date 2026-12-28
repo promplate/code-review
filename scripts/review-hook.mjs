@@ -47,16 +47,21 @@ try {
     first.echo = Bun.deepEquals(payload(JSON.parse(first.body)), payload(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"))));
   }
   // A synchronize can announce a move away from the checkout before the first push arrives.
-  const initial = candidates.find(({ context }) => context.event === "push"
-    || (context.event === "pull_request" && context.action === "synchronize" && context.pull_request.head.sha !== process.env.HEAD_SHA));
-  if (initial?.context.event === "push" && initial.context.after === process.env.HEAD_SHA) initial.echo = true;
+  let moved = false, pushed = false;
   const fresh = [], events = [];
   for (const { context, workflow, body, delivery, receivedAt, echo } of candidates) {
-    if (delivery === process.env.ACTIVITY_ID) continue;
+    const push = context.event === "push", synchronize = context.event === "pull_request" && context.action === "synchronize";
+    const head = push ? context.after : synchronize ? context.pull_request.head.sha : null;
+    const trigger = delivery === process.env.ACTIVITY_ID;
+    if (trigger && !head) continue;
+    const checkout = push && !pushed && head === process.env.HEAD_SHA;
+    const duplicate = head ? !moved && (echo || trigger || checkout) : echo;
+    if (push) pushed = true;
+    if (head && head !== process.env.HEAD_SHA) moved = true;
     const id = activityId(context.event, JSON.parse(body), delivery, receivedAt);
     if (recorded(seen, id)) continue;
     // Remember even a second delivery of the current revision, so rescanning it after the next change cannot undo that change.
-    if (!echo && !consumed(seen, id)) events.push({ context, workflow });
+    if (!duplicate && !consumed(seen, id)) events.push({ context, workflow });
     seen.add(id);
     fresh.push(id);
   }

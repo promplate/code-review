@@ -23,10 +23,10 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
     | select(.head_sha == env.HEAD_SHA and (.check_run_url | type) == "string" and .check_run_url != ""
         and (.workflow_name | type) == "string" and .workflow_name != "")
     | {key: .check_run_url, value: .workflow_name}] | from_entries) as $jobs
-| [$frames[]
-  | . as $frame | ($frame.body | fromjson) as $body
-  # The event that started this run is already in its prompt, so repeating it as activity would say it twice.
-  | select($frame.delivery != (env.ACTIVITY_ID // ""))
+| [range($frames | length) as $i
+  | $frames[$i] as $frame | ($frame.body | fromjson) as $body
+  # Only the seed is always in the prompt. A later head change may reuse its delivery hash.
+  | select($i > 0 or $frame.delivery != (env.ACTIVITY_ID // ""))
   | select(
       ($frame.event == "subscription_recovery")
       or (if $issue != "" then ($frame.event == "issue_comment" and ($body.issue.number | tostring) == $issue)

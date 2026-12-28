@@ -284,6 +284,22 @@ test.each(["push", "pull_request"])("%s delivers a return to an earlier head onc
   expect(run().stdout.toString()).toBe("");
 });
 
+test.each(["push", "pull_request"])("%s distinguishes live returns from replays with SHA-based deliveries", event => {
+  const delivery = (sha: string) => new Bun.CryptoHasher("sha256")
+    .update(event === "push" ? `push:::${sha}:` : `pull_request:synchronize:7:${sha}:`).digest("hex").slice(0, 40);
+  const change = (sha: string, receivedAt: number) => {
+    const body = event === "push" ? { ref: "refs/heads/feature", after: sha }
+      : { action: "synchronize", after: sha, pull_request: { number: 7, head: { sha } } };
+    return "data: " + JSON.stringify({ event, delivery: delivery(sha), receivedAt, body: JSON.stringify({ sender: human, ...body }) }) + "\n\n";
+  };
+  // The seed and its live copy share their hash with every later return to the checkout.
+  const seed = change("head", 1) + change("head", 2), first = change("a", 3);
+  const { contexts, run } = runLoggedHook(seed + first + change("b", 4) + first + change("a", 5) + change("head", 6) + change("head", 6),
+    { ACTIVITY_ID: delivery("head"), EVENT_NAME: event, PR_NUMBER: event === "push" ? "" : "7" });
+  expect(contexts.map(c => c.after ?? c.pull_request.head.sha)).toEqual(["a", "b", "a", "head"]);
+  expect(run().stdout.toString()).toBe("");
+});
+
 test("a synchronize can move the branch away from the checkout before the first push arrives", () => {
   const change = frame("pull_request", { action: "synchronize", after: "next", pull_request: { number: 7, head: { sha: "next" } } }, "webhook:1");
   const back = frame("push", { ref: "refs/heads/feature", before: "next", after: "head" }, "webhook:2");
