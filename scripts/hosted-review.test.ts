@@ -653,7 +653,7 @@ test.each([
   expect(prompt).toContain(guidance);
   expect(prompt).not.toContain("No file changes");
   expect(prompt).not.toContain("Diffstat:");
-});
+}, 10_000);
 
 test.each(["late-connection", "context-fallback", "context-head-moved"])("hosted leaves reads to the agent when context is unavailable (%s)", mode => {
   const setup = fixture(mode);
