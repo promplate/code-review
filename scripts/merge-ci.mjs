@@ -23,7 +23,8 @@ function pageRows(pages, key, limit = 1000) {
 // A check may be skipped by GitHub's actual workflow condition, or neutral.
 // Required checks must separately be present and actually successful. Review
 // authorization is always an exact successful check, never a skipped one.
-export function evaluateCI({ head, resolveReview, ownJob, required = [], repository, server, pull, mergeOnly = false }, api) {
+export function evaluateCI(options, api, refreshedRuns) {
+  const { head, resolveReview, ownJob, required = [], repository, server, pull, mergeOnly = false } = options;
   require(sha.test(head), "Invalid reviewed head");
   require(Array.isArray(required) && required.every((r) => positive(r.app_id) && typeof r.name === "string" && r.name &&
     (r.workflow === undefined || /^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(r.workflow)) &&
@@ -205,6 +206,7 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
       // A larger repository or an unavailable directory keeps the individual reads.
     }
   }
+  const requiredRuns = new Set();
   for (const r of required) {
     let matching = checks.filter((c) => c.app.id === r.app_id && c.name === r.name);
     if (r.workflow) matching = matching.filter((c) => {
@@ -214,6 +216,7 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
       require(String(run.id) === id && run.repository?.full_name === repository && run.head_repository?.full_name === repository &&
         run.head_sha === head, "Uncertain required workflow association");
       if (run.path !== r.workflow || run.event !== (r.event || "pull_request")) return false;
+      requiredRuns.add(run.id);
       const workflow = readActions("workflows/" + r.workflow.split("/").at(-1));
       require(positive(workflow.id) && workflow.id === run.workflow_id && workflow.path === r.workflow &&
         (r.workflow_id === undefined || r.workflow_id === workflow.id), "Uncertain required workflow identity");
@@ -236,6 +239,12 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
   require(statusPages.every((p) => p.state === (statuses.length ? "success" : "pending")), "Inconsistent combined status");
   // A rerun can queue while we read another workflow's jobs, before its own
   // jobs change. Recheck even listed runs used by just one required check.
+  const changed = { state: "pending", reason: "Workflow changed during CI inventory" };
+  const reruns = new Map();
+  for (const [path, attempt] of refreshedRuns ?? []) {
+    const run = listedRuns.get(path);
+    if (run?.run_attempt !== attempt || run.conclusion !== "success") return changed;
+  }
   let latest;
   for (const path of new Set([...sharedRuns, ...listedRuns.keys()])) {
     const seen = inventory.get(path);
@@ -252,7 +261,11 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
       (!listedRuns.has(path) || matchesPull(current)) &&
       current.workflow_id === seen.workflow_id && current.path === seen.path && current.event === seen.event, "Uncertain shared workflow identity");
     if (current.run_attempt !== seen.run_attempt || current.status !== seen.status || current.conclusion !== seen.conclusion) {
-      return { state: "pending", reason: "Workflow changed during CI inventory" };
+      // A same-named job in another workflow supplied no required-job evidence. Rebuild the full
+      // inventory once if its rerun is already green: the workflow result alone cannot clear a failed job.
+      if (refreshedRuns || !listedRuns.has(path) || requiredRuns.has(seen.id) || !completed(current) || current.conclusion !== "success" ||
+        !positive(current.run_attempt) || current.run_attempt <= seen.run_attempt) return changed;
+      reruns.set(path, current.run_attempt);
     }
     // The review run can gain another job without changing its attempt or status.
     if (!completed(current)) {
@@ -260,7 +273,7 @@ export function evaluateCI({ head, resolveReview, ownJob, required = [], reposit
       require(ownOnly(current, jobs), "Review is no longer the only active job");
     }
   }
-  return { state: "ready" };
+  return reruns.size ? evaluateCI(options, api, reruns) : { state: "ready" };
 }
 
 function main() {

@@ -192,6 +192,28 @@ describe("exact-head inventory", () => {
       expect(calls.some(([path]) => path === format)).toBe(incomplete);
     }
   });
+  test.each([
+    ["success", "ready"], ["queued", "pending"], ["failure", "pending"], ["failed job", "blocked"],
+    ["required", "pending"], ["unstable", "pending"], ["stale", "pending"], ["missing", "pending"],
+  ])("same-named jobs in different workflows need a fresh inventory after a green rerun (%s)", (outcome, expected) => {
+    const checks = green().map(c => c.name === "format" ? { ...c, name: "check" } : c);
+    let reads = 0;
+    const { result } = fixture({ checks, required, pull, mutate(path, data) {
+      if (path === list && ++reads >= 2) {
+        if (reads > 2 && outcome === "stale") return data;
+        if (reads > 2 && outcome === "missing") return { total_count: 1, workflow_runs: data.workflow_runs.slice(1) };
+        const i = outcome === "required" ? 1 : 0;
+        const run = { ...data.workflow_runs[i], run_attempt: outcome === "unstable" ? reads + 1 : 3 };
+        if (outcome === "queued") Object.assign(run, { status: "queued", conclusion: null });
+        if (outcome === "failure") run.conclusion = "failure";
+        data.workflow_runs[i] = run;
+      }
+      if (reads >= 2 && outcome === "failed job" && path.includes("/check-runs?")) data.at(-1).check_runs.at(-1).conclusion = "failure";
+      return data;
+    } });
+    expect(result(true).state).toBe(expected);
+    expect(reads).toBeLessThanOrEqual(4);
+  });
   test("a batched run shared by siblings still gets a fresh attempt check", () => {
     const checks = green().map((c) => c.name === "dispatch" ? { ...c, conclusion: "success" } : c);
     const siblings = [...both, { ...required[0], name: "dispatch" }];
