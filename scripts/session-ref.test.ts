@@ -66,6 +66,25 @@ test("appends a complete snapshot and restores its exact bytes", () => {
   expect(statSync(join(restored, "sessions/2026/11/30/empty.jsonl")).size).toBe(0);
 });
 
+test("staging falls back after a partial hard link and preserves a populated restore home", () => {
+  const f = fixture(), dest = join(f.root, "dest");
+  writeFileSync(join(f.root, "cp"), `#!/bin/sh
+if [ "$1" = -Rl ]; then
+  ln "$2/manifest.json" "$3/manifest.json" && touch "$LINKED"
+  exit 1
+fi
+exec "$REAL_CP" "$@"
+`, { mode: 0o700 });
+  const env = { ...f.env, PATH: `${f.root}:${process.env.PATH}`, LINKED: join(f.root, "linked"), REAL_CP: Bun.which("cp")! };
+  expect(run(["save", "session-1"], env).status).toBe(0);
+  expect(existsSync(env.LINKED)).toBe(true);
+  mkdirSync(dest);
+  writeFileSync(join(dest, "config.toml"), "keep");
+  expect(run(["restore", "session-1", dest], env).status).toBe(0);
+  expect(readFileSync(join(dest, "config.toml"), "utf8")).toBe("keep");
+  expect(readFileSync(join(dest, relative(f.home, f.rollout)))).toEqual(readFileSync(f.rollout));
+});
+
 test("a home containing a symlink followed by .. saves the files the shell listed", () => {
   const f = fixture(), other = join(f.root, "other"), link = join(other, "link");
   cpSync(f.home, other, { recursive: true });

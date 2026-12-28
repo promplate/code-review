@@ -184,7 +184,12 @@ restore() {
   fi
   [ -e "$staging/sessions" ] || [ -e "$staging/last-thread-id" ] || [ -e "$staging/check-runs.jsonl" ] \
     || { echo "::error::The session snapshot $ref is empty"; return 1; }
-  mkdir -p "$dest"; cp -R "$staging"/. "$dest"/
+  # A fresh runner home can take ownership of the verified tree. Keep the merge behavior
+  # for existing homes and systems without mv -T (which prevents nesting the tree).
+  mkdir -p "$(dirname -- "$dest")"
+  if [ -e "$dest" ] || [ -L "$dest" ] || ! mv -T -- "$staging" "$dest" 2>/dev/null; then
+    mkdir -p "$dest"; cp -R "$staging"/. "$dest"/
+  fi
   emit "ref=$ref" "commit=$(git_ref -C "$work" rev-parse FETCH_HEAD)"
   echo "Restored $ref into $dest"
 }
@@ -255,7 +260,12 @@ save() {
       (cd "$work" && bun "$script_dir/session-ref-chunks.ts" "$encryption" "$(key_hash "$key")" ${base[@]+"${base[@]}"})
       built=true
     fi
-    cp -R "$tree"/. "$work/repo"/
+    # Link only our immutable capture into this attempt's fresh repository, never the live home.
+    if ! cp -Rl "$tree"/. "$work/repo"/ 2>/dev/null; then
+      # A failed link attempt may already have populated part of the repository.
+      rm -rf "$work/repo/chunks" "$work/repo/manifest.json" "$work/repo/manifest.bin"
+      cp -R "$tree"/. "$work/repo"/
+    fi
     # Stage all snapshot bytes, including paths global ignore rules or clean filters would change.
     GIT_ATTR_NOSYSTEM=1 git_ref -C "$work/repo" -c core.attributesFile=/dev/null add --force --all
     if git_ref -C "$work/repo" diff --cached --quiet; then
