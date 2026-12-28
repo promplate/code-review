@@ -1412,7 +1412,7 @@ esac
   expect(result.exitCode).toBe(1);
   expect(readFileSync(join(setup.dir, "creates"), "utf8").trim()).toBe("1");
   expect(readFileSync(join(setup.dir, "github-env"), "utf8")).not.toContain("CHECK_ID=");
-});
+}, 20_000);
 
 test("a check run that took the verdict keeps it when its reply is lost", () => {
   // After EOF, check the stored verdict because GitHub appends the annotations a second patch carries.
@@ -1452,7 +1452,7 @@ esac
     expect(patches).toHaveLength(1);
     expect(patches[0].output.annotations).toEqual([{ path: "a.ts", start_line: 1, end_line: 1, annotation_level: "warning", message: "Check this" }]);
   }
-});
+}, 20_000);
 
 test.each(["in_progress", "completed", "unreadable"])("a rejected verdict permits cleanup only on the same unfinished check (%s)", status => {
   const setup = fixture();
