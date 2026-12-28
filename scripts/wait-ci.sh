@@ -6,7 +6,14 @@ export SHA=$1 NAME=${2:-.}
 # Use the same gh authentication as the check lookup, including the App credentials in GH_CONFIG_DIR.
 list_runs() {
   gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA&per_page=100" --paginate < /dev/null |
-    jq -sc '[.[].workflow_runs[] | {id, workflow_id, check_suite_id, head_sha, repo: .repository.full_name}] as $runs |
+    jq -sc 'def live_pr:
+        (.event | IN("pull_request_target", "pull_request")) and (.status | IN("queued", "pending", "in_progress")) and .conclusion == null
+        and .head_repository.full_name == env.GITHUB_REPOSITORY and .head_branch == env.HEAD_BRANCH
+        and (.pull_requests | type == "array" and length == 1) and (.pull_requests[0] |
+          (.number | tostring) == env.PR_NUMBER and .head.sha == env.SHA and .head.ref == env.HEAD_BRANCH and .base.ref == env.BASE
+          and (.head.repo.id | tostring) == env.GITHUB_REPOSITORY_ID and .base.repo.id == .head.repo.id);
+      (env.SHA != env.HEAD_SHA) as $moved |
+      [.[].workflow_runs[] | {id, workflow_id, check_suite_id, head_sha, repo: .repository.full_name, live_pr: (try ($moved and live_pr) catch false)}] as $runs |
       {runs: $runs, complete: (all(.[]; .total_count == ($runs | length)) and ($runs | length) < 1000)}'
 }
 WORKFLOW_ID='' SELF_RUN_ID='' first_runs=''
@@ -31,15 +38,22 @@ else
     WORKFLOW_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SELF_RUN_ID" --paginate < /dev/null | jq -er '.workflow_id | select(type == "number")') || WORKFLOW_ID=
 fi
 [ -n "$WORKFLOW_ID" ] || echo "::notice::Waiting for every check: this workflow's other runs are not readable."
+# A queued review may be blocked by this very job. Only yield an informational wait on a verified descendant.
+has_successor() {
+  [[ "$SELF_RUN_ID" =~ ^[1-9][0-9]*$ && "$WORKFLOW_ID" =~ ^[1-9][0-9]*$ && "${PR_STATE:-}" == open && -n "${HEAD_BRANCH:-}" && -n "${BASE:-}" &&
+     "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ && "${GITHUB_REPOSITORY_ID:-}" =~ ^[1-9][0-9]*$ &&
+     "${AGENT:-}" != true && -z "${OVERRIDE_INSTRUCTIONS:-}" && "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ && "$SHA" =~ ^[0-9a-f]{40}$ && "$SHA" != "$HEAD_SHA" ]] &&
+    jq -e --argjson workflow "$WORKFLOW_ID" '.complete and ([.runs[].id] | length == (unique | length)) and
+      any(.runs[]; .live_pr and .repo == env.GITHUB_REPOSITORY and .head_sha == env.SHA and .workflow_id == $workflow
+        and (.id | type == "number" and floor == . and . > (env.GITHUB_RUN_ID | tonumber)))' <<< "$first_runs" > /dev/null &&
+    GIT_NO_LAZY_FETCH=1 git --no-replace-objects merge-base --is-ancestor "$HEAD_SHA" "$SHA" 2>/dev/null
+}
 checks() {
-  # Recomputed every poll: a run queued while this one waits must be excluded too.
   own='[]'
   if [ -n "$WORKFLOW_ID" ]; then
-    local listed=$first_runs
-    if [ -z "$listed" ]; then listed=$(list_runs) || listed='{"runs":[]}'; fi
     own=$(jq -c --arg self "$SELF_RUN_ID" --arg workflow "$WORKFLOW_ID" '
       [.runs[] | select((.workflow_id | tostring) == $workflow and (.id | tostring) != $self)
-        | .check_suite_id | select(. != null)]' <<< "$listed") || own='[]'
+        | .check_suite_id | select(. != null)]' <<< "$first_runs") || own='[]'
   fi
   export OWN_CHECK_SUITES=$own
   gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?filter=latest&per_page=100" --paginate < /dev/null | jq -s -c '[.[].check_runs[] | select((.id | tostring) != (env.CHECK_ID // "") and (.id | tostring) != (env.JOB_CHECK_RUN_ID // ""))
@@ -57,6 +71,12 @@ deadline=$((SECONDS + ${WAIT_CI_TIMEOUT:-1800}))
 dead='' partial=''
 expired() { echo "No CI checks matching \"$NAME\" completed on $SHA within ${WAIT_CI_TIMEOUT:-1800}s" >&2; exit 1; }
 while true; do
+  # A successor can join the queue while we wait. Share this poll's inventory with check filtering.
+  if [ -n "$WORKFLOW_ID" ] && [ -z "$first_runs" ]; then first_runs=$(list_runs) || first_runs='{"runs":[]}'; fi
+  if [ -z "${3:-}" ] && has_successor; then
+    echo "A successor review is handling $SHA. Finish the verdict for $HEAD_SHA without waiting for the successor's CI or proposing a merge." >&2
+    exit 2
+  fi
   current=$(checks) || { echo "Could not read CI checks for $SHA" >&2; exit 1; }
   first_runs=
   # An empty list usually means the checks have not appeared yet, except for callers that may proceed without any.
