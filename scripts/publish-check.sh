@@ -1,30 +1,30 @@
 #!/usr/bin/env bash
 set -eo pipefail
-PUSHED=$(jq -Rrs '[split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty | .event as $event | .body | fromjson
-  | select(if env.PR_NUMBER then $event == "pull_request" and .number == (env.PR_NUMBER | tonumber) and .action == "synchronize" and .after != null else $event == "push" and .ref == env.GITHUB_REF end)
-  | .after | select(. != env.HEAD_SHA)] | .[]' < "$RUNNER_TEMP/sse.jsonl")
 tree=$(git rev-parse HEAD)
-# Pushes made with GITHUB_TOKEN, such as CI autofixes, start no workflow, so this review covers them instead of leaving them to a newer run.
 # The branch may move after the last Stop hook, before the SSE writer catches up.
-if [ -n "$PR_NUMBER" ]; then
-  # The PR may have closed during review even when the head is unchanged.
-  if pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha' </dev/null) &&
-    read -r state current <<< "$pr" && [[ ( "$state" = open || "$state" = closed ) && -n "$current" ]]; then
-    export PR_STATE=$state
-  else
-    echo "::warning::Could not refresh PR #$PR_NUMBER before publication."; current=
-    [ "${REVIEW_HOSTED:-}" != true ] || exit 1
-  fi
-  [ -z "$current" ] || [ "$current" = "$HEAD_SHA" ] || PUSHED="$PUSHED $current"
-fi
-# Hosted scheduling owns the next head, including force pushes that have no ancestry relation.
 if [ "$REVIEW_HOSTED" = true ]; then
-  # A lagging PR response must not send the scheduler back to the previous head.
-  if [ "$state" = open ]; then
-    current=$(bash "$GITHUB_ACTION_PATH/scripts/branch-head.sh" "$HEAD_BRANCH") || exit 1
-  fi
-  [ -z "$current" ] || [ "$current" = "$HEAD_SHA" ] || NEWER=$current
+  # Resolve the live tip again. A hosted attempt hands off even a force push, but only on the scheduled branch.
+  pr=$(bash "$GITHUB_ACTION_PATH/scripts/resolve-pr.sh" "$PR_NUMBER")
+  current=$(jq -er 'select(.state == "closed" or (.state == "open" and .head.repo.full_name == env.GITHUB_REPOSITORY and .head.ref == env.HEAD_BRANCH))
+    | .head.sha | select(type == "string" and length > 0)' <<< "$pr")
+  PR_STATE=$(jq -r .state <<< "$pr")
+  export PR_STATE
+  [ "$current" = "$HEAD_SHA" ] || NEWER=$current
 else
+  # Pushes made with GITHUB_TOKEN, such as CI autofixes, start no workflow, so this review covers them instead of leaving them to a newer run.
+  PUSHED=$(jq -Rrs '[split("\n")[] | select(startswith("data: ")) | .[6:] | fromjson? // empty | .event as $event | .body | fromjson
+    | select(if env.PR_NUMBER then $event == "pull_request" and .number == (env.PR_NUMBER | tonumber) and .action == "synchronize" and .after != null else $event == "push" and .ref == env.GITHUB_REF end)
+    | .after | select(. != env.HEAD_SHA)] | .[]' < "$RUNNER_TEMP/sse.jsonl")
+  if [ -n "$PR_NUMBER" ]; then
+    # The PR may have closed during review even when the head is unchanged.
+    if pr=$(bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha' </dev/null) &&
+      read -r state current <<< "$pr" && [[ ( "$state" = open || "$state" = closed ) && -n "$current" ]]; then
+      export PR_STATE=$state
+    else
+      echo "::warning::Could not refresh PR #$PR_NUMBER before publication."; current=
+    fi
+    [ -z "$current" ] || [ "$current" = "$HEAD_SHA" ] || PUSHED="$PUSHED $current"
+  fi
   . "$GITHUB_ACTION_PATH/scripts/successor.sh"
   # Finish the commit checks before failing an inconclusive lookup. Never record it as a handoff.
   if [[ -n $PR_NUMBER && $PR_STATE = open && -n $HEAD_BRANCH && -n $PUSHED ]]; then
