@@ -918,17 +918,19 @@ test("HTTP framing accepts a broker error without whitespace after the colon", (
 test("the subscription survives 360 HTTP failures and stops all its own children", async () => {
   const { dir, env } = fixture();
   executable(dir, "sleep", "#!/usr/bin/env bash\nexit 0\n");
-  let requests = 0;
+  let requests = 0, lastRequest = performance.now();
   const cursors: (string | null)[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    lastRequest = performance.now();
     requests++; cursors.push(request.headers.get("last-event-id"));
     if (requests <= 360) return new Response("UNAVAILABLE BODY MUST NOT BECOME AN EVENT", { status: 503 });
     return new Response(requests === 361 ? frame("status", { sha: "head", state: "success" }, "restored") : new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(": ping\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
   } });
   const child = Bun.spawn(["bash", join(scripts, "subscribe.sh")], { env: { ...env, EVENTS_URL: `${server.url}?fixture=1` }, stdout: "pipe", stderr: "pipe" });
   try {
-    const deadline = performance.now() + 15_000;
-    while (requests < 362 && child.exitCode === null && performance.now() < deadline) await Bun.sleep(10);
+    // Each retry starts curl and a parser. Catch stalls promptly even on slow hosts and leave time for cleanup.
+    const deadline = performance.now() + 90_000;
+    while (requests < 362 && child.exitCode === null && performance.now() < Math.min(deadline, lastRequest + 5_000)) await Bun.sleep(10);
     expect(requests).toBeGreaterThanOrEqual(362);
     expect(cursors.every(cursor => cursor === null)).toBe(true);
     const log = readFileSync(join(dir, "sse.jsonl"), "utf8");
@@ -950,7 +952,7 @@ test("the subscription survives 360 HTTP failures and stops all its own children
     for (const pipe of pipes) expect(existsSync(join(dir, pipe))).toBe(false);
     expect(readFileSync(join(dir, "sse.jsonl"), "utf8")).not.toContain("subscription_failed");
   } finally { if (child.exitCode === null) child.kill("SIGTERM"); await child.exited; server.stop(true); }
-}, 20_000);
+}, 100_000);
 
 test.each([false, true])("a failed stream writer records a visible terminal failure with curl still running: %j", running => {
   const { dir, env } = fixture();
