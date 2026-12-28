@@ -107,7 +107,7 @@ runs:
           minted=$(mint) || return
           if [ "$(jq -r '.skip // false' <<< "$minted")" = true ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; return 2; fi
           # Older brokers ignore the request body. Never save an unconfirmed grant, even on refresh.
-          if [ -n "$TOKEN_PERMISSIONS" ] && ! jq -e --argjson requested "$TOKEN_PERMISSIONS" '.permissions == $requested' <<< "$minted" >/dev/null; then
+          if [ -n "$TOKEN_PERMISSIONS" ] && ! jq -se --argjson requested "$TOKEN_PERMISSIONS" 'length == 1 and .[0].permissions == $requested' <<< "$minted" >/dev/null; then
             echo '::error::The broker did not confirm the requested token permissions.' >&2; return 1
           fi
           save "$(jq -r .token <<< "$minted")" && interval=$(( $(jq -r '.expires_at | fromdateiso8601' <<< "$minted") - $(date +%s) ))

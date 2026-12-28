@@ -1282,8 +1282,13 @@ printf '%s\\n' "$RESPONSE"`);
   for (const invalid of ["{}", "null", "[]", '{"contents":true}', '{"contents":"read"} {}']) expect(run(invalid, response("bad")).exitCode).not.toBe(0);
   expect(existsSync(join(dir, "requests"))).toBe(false);
   const requested = JSON.stringify(permissions, null, 2);
-  for (const grant of [undefined, { ...permissions, actions: "write" }]) {
-    const result = run(requested, response("unconfirmed", grant));
+  const rejected = [
+    response("unconfirmed"),
+    response("unconfirmed", { ...permissions, actions: "write" }),
+    response("unconfirmed") + "\n" + response("confirmed", permissions),
+  ];
+  for (const reply of rejected) {
+    const result = run(requested, reply);
     expect(result.exitCode).not.toBe(0);
     expect(result.stdout.toString() + result.stderr.toString()).not.toContain("unconfirmed");
     expect(existsSync(path)).toBe(false);
@@ -1292,7 +1297,7 @@ printf '%s\\n' "$RESPONSE"`);
   expect(result.exitCode).toBe(1);
   expect(existsSync(path), result.stderr.toString()).toBe(true);
   expect(readFileSync(path, "utf8")).toContain("oauth_token: second");
-  expect(readFileSync(join(dir, "requests"), "utf8").trim().split("\n").map(s => JSON.parse(s))).toEqual(Array(5).fill({ permissions }));
+  expect(readFileSync(join(dir, "requests"), "utf8").trim().split("\n").map(s => JSON.parse(s))).toEqual(Array(rejected.length + 3).fill({ permissions }));
 });
 
 test("token setup backs off within and between failed refresh batches", () => {
