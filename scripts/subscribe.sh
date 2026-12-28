@@ -103,7 +103,8 @@ while true; do
     printf 'Expected HTTP 200 text/event-stream, received %s (curl %s).\n' "${response:-no response}" "$curl_status" >> "$RUNNER_TEMP/sse.err"
     if [ -n "$requested" ]; then
       case "$response" in
-        409*|410*) printf 'The broker cannot replay the saved event cursor (HTTP %s).\n' "${response%% *}" > "$gap_file"; exit 1 ;;
+        # A late response must not overwrite a failed Stop scan with a recoverable 410.
+        409*|410*) printf 'The broker cannot replay the saved event cursor (HTTP %s).\n' "${response%% *}" >> "$gap_file"; exit 1 ;;
       esac
     fi
     curl_status=invalid_response

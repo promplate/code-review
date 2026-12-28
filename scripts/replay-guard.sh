@@ -8,17 +8,16 @@ if [ "${1:-}" = --stop ] && [ -e "$cursor" ]; then
   while [ ! -s "$ready" ] && [ ! -s "$gap" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
 fi
 if [ -s "$gap" ]; then
-  # A 410 says exactly what was lost: a replay window the broker no longer retains. That is only fatal
-  # if the review's basis could have moved inside it. Reconcile with GitHub — if the PR head is still
-  # the commit under review, no push hid in the gap, so the verdict still describes current code and
-  # the checks below (which exist to catch a stale basis) are satisfied. Anything unverifiable — a moved
-  # head, a failed lookup, a non-PR review with no head to compare — stays fail-closed.
-  if [ -n "${PR_NUMBER:-}" ] && [ -n "${HEAD_SHA:-}" ] &&
-     [ "$(gh api "repos/${GITHUB_REPOSITORY:?}/pulls/$PR_NUMBER" --jq .head.sha 2>/dev/null)" = "$HEAD_SHA" ]; then
-    printf '::warning::Event replay was incomplete (%s), but the PR head still matches the reviewed commit; publishing anyway.\n' "$(cat "$gap")"
+  # Stop and the frame parser also record failures here. Only a lone 410 can qualify.
+  reason=$(cat "$gap")
+  if [ "$reason" = 'The broker cannot replay the saved event cursor (HTTP 410).' ] &&
+    [ -n "${PR_NUMBER:-}" ] && [ -n "${HEAD_SHA:-}" ] &&
+    head=$(gh api "repos/${GITHUB_REPOSITORY:?}/pulls/$PR_NUMBER" --jq .head.sha </dev/null 2>/dev/null) &&
+    [ "$head" = "$HEAD_SHA" ]; then
+    printf '::warning::Event replay was incomplete (%s), but the PR head still matches the reviewed commit; publishing anyway.\n' "$reason"
     exit 0
   fi
-  printf '::error::Event replay was incomplete: %s\n' "$(cat "$gap")"
+  printf '::error::Event replay was incomplete: %s\n' "$reason"
   exit 1
 fi
 if [ -e "$cursor" ] && [ ! -s "$ready" ]; then

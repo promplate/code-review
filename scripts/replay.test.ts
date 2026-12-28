@@ -11,7 +11,9 @@ const ready = (n: number) => `event: replay_ready\ndata: ${cursor(n)}\n\n`;
 const handshake = (n: number) => `HTTP/2 200\ncontent-type: text/event-stream\nx-review-replay-cursor: ${cursor(n)}\n\n`;
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "review-replay-")); dirs.push(dir);
-  return { dir, env: { ...process.env, RUNNER_TEMP: dir, GITHUB_ACTION_PATH: root, GITHUB_RUN_ID: "9", GITHUB_RUN_ATTEMPT: "1", HEAD_SHA: "head", PR_NUMBER: "7", BOT_LOGIN: "reviewer[bot]", PATH: `${dir}:${process.env.PATH}`, EVENTS_URL: "https://example.test/events?test=1" } };
+  // Stop failures must still block publication when the PR head matches.
+  writeFileSync(join(dir, "gh"), '#!/bin/sh\necho head\n', { mode: 0o755 });
+  return { dir, env: { ...process.env, RUNNER_TEMP: dir, GITHUB_ACTION_PATH: root, GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "9", GITHUB_RUN_ATTEMPT: "1", HEAD_SHA: "head", PR_NUMBER: "7", BOT_LOGIN: "reviewer[bot]", PATH: `${dir}:${process.env.PATH}`, EVENTS_URL: "https://example.test/events?test=1" } };
 }
 
 test.each([false, true])("a reconnect sends only the last complete cursor (expired: %s)", expired => {
@@ -221,15 +223,23 @@ test.each([false, true])("Stop injects recovered webhooks but never a replay tim
 test.each([
   { name: "publishes when the PR head is unchanged", gh: "head", pr: "7", want: 0 },
   { name: "refuses when the head moved inside the gap", gh: "moved", pr: "7", want: 1 },
-  { name: "refuses when the head lookup fails", gh: "", pr: "7", want: 1 },
+  { name: "refuses an empty head", gh: "", pr: "7", want: 1 },
+  { name: "refuses output from a failed lookup", gh: "head", status: 1, pr: "7", want: 1 },
   { name: "refuses a review with no PR head to compare", gh: "head", pr: "", want: 1 },
-])("a replay gap reconciles against the PR head: $name", ({ gh, pr, want }) => {
+  { name: "refuses a rejected cursor", gh: "head", http: 409, pr: "7", want: 1 },
+  { name: "preserves a Stop timeout before a 410", gh: "head", timeout: true, pr: "7", want: 1 },
+])("a replay gap reconciles against the PR head: $name", ({ gh, status = 0, http = 410, timeout, pr, want }) => {
   const { dir, env } = fixture();
-  writeFileSync(join(dir, "sse-replay.cursor"), cursor(1) + "\n");
-  writeFileSync(join(dir, "sse-replay.gap"), "The broker cannot replay the saved event cursor (HTTP 410).\n");
-  // The guard reads `gh api repos/o/r/pulls/$PR_NUMBER --jq .head.sha`; an empty answer models a failed lookup.
-  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' '${gh}'\n`, { mode: 0o755 });
-  const result = Bun.spawnSync(["bash", join(scripts, "replay-guard.sh")], { env: { ...env, GITHUB_REPOSITORY: "o/r", PR_NUMBER: pr } });
+  env.PR_NUMBER = pr;
+  writeFileSync(join(dir, "sse-replay.initial"), cursor(1) + "\n");
+  writeFileSync(join(dir, "curl"), `#!/bin/sh
+${timeout ? 'REVIEW_REPLAY_STOP_TIMEOUT=0 bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh" --stop >&2' : ""}
+printf 'HTTP/2 ${http}\\ncontent-type: text/plain\\n\\n'
+`, { mode: 0o755 });
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' '${gh}'\nexit ${status}\n`);
+  const subscriber = Bun.spawnSync(["bash", join(scripts, "subscribe.sh")], { env, timeout: 3000 });
+  expect(subscriber.exitCode, subscriber.stderr.toString()).toBe(1);
+  const result = Bun.spawnSync(["bash", join(scripts, "replay-guard.sh")], { env });
   expect(result.exitCode, result.stdout.toString()).toBe(want);
   expect(result.stdout.toString().includes("publishing anyway")).toBe(want === 0);
 });
