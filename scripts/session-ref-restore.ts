@@ -3,15 +3,16 @@ import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { validateFiles } from "./session-ref-crypto";
+import { decodeFrame, maxFrame, sessionJsonl } from "./session-ref-format";
 
 const manifest = JSON.parse(readFileSync("manifest.json", "utf8"));
-if (manifest?.version !== 1 && manifest?.version !== 2) throw new Error("Unsupported session snapshot manifest");
-// Both formats store numbered blobs under the path digest. Match Git's tree order, not manifest order.
+if (![1, 2, 4].includes(manifest?.version)) throw new Error("Unsupported session snapshot manifest");
+// Match Git's tree order, not manifest order.
 const files = validateFiles(manifest.files).map(file => ({ ...file, id: createHash("sha256").update(file.path).digest("hex") }));
 files.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 // A pipe read can end inside a header or contain many complete blobs. Keep only the unconsumed bytes.
-const buffer = Buffer.allocUnsafe(256 * 1024);
+const buffer = Buffer.allocUnsafe(manifest.version === 4 ? maxFrame : 256 * 1024);
 let start = 0, end = 0, eof = false;
 function peek(min = 1) {
   if (!eof && end - start < min) {
@@ -27,15 +28,15 @@ function peek(min = 1) {
 }
 
 function nextChunk() {
-  // Even a split record's name and a 64-bit byte count fit in a 128-byte header.
-  const header = peek(128).subarray(0, 128);
+  // Include the raw length suffix of split v4 chunks and a 64-bit byte count.
+  const header = peek(160).subarray(0, 160);
   if (!header.length) return;
   const lf = header.indexOf(10);
   // Early snapshots copied metadata files with their executable bit. Only restore the bytes.
-  const match = lf >= 0 && /^100(?:644|755) chunks\/([0-9a-f]{64})\/[0-9]{6,8}(?:-[0-9]{8})? blob ([0-9]+)$/.exec(header.toString("utf8", 0, lf));
-  if (!match || !Number.isSafeInteger(Number(match[2]))) throw new Error("Invalid session snapshot chunk");
+  const match = lf >= 0 && /^100(?:644|755) chunks\/([0-9a-f]{64})\/[0-9]{6,8}(?:-[0-9]{8})?(?:\.([1-9][0-9]{0,7})\.zst)? blob ([0-9]+)$/.exec(header.toString("utf8", 0, lf));
+  if (!match || !Number.isSafeInteger(Number(match[3]))) throw new Error("Invalid session snapshot chunk");
   start += lf + 1;
-  return { id: match[1], size: Number(match[2]) };
+  return { id: match[1], raw: Number(match[2] ?? 0), size: Number(match[3]) };
 }
 
 let chunk = nextChunk();
@@ -43,18 +44,24 @@ for (const file of files) {
   const path = join("restore", file.path);
   mkdirSync(dirname(path), { recursive: true });
   const fd = openSync(path, "wx", 0o600), hash = createHash("sha256");
+  const compressed = manifest.version === 4 && sessionJsonl(file.path);
   let size = 0;
   try {
     while (chunk?.id === file.id) {
-      size += chunk.size;
+      if (compressed !== !!chunk.raw || (compressed && (!chunk.size || chunk.size > maxFrame))) throw new Error("Invalid session snapshot encoding");
+      size += chunk.raw || chunk.size;
       if (size > file.size) throw new Error("Session snapshot size mismatch");
       for (let left = chunk.size; left;) {
-        const bytes = peek().subarray(0, left);
-        if (!bytes.length) throw new Error("Truncated session snapshot chunk");
-        const n = writeSync(fd, bytes);
-        if (!n) throw new Error("Could not write the restored session");
-        hash.update(bytes.subarray(0, n));
-        start += n; left -= n;
+        const bytes = peek(compressed ? left : 1).subarray(0, left);
+        if (!bytes.length || (compressed && bytes.length < left)) throw new Error("Truncated session snapshot chunk");
+        const plain = compressed ? decodeFrame(bytes, chunk.raw) : bytes;
+        for (let offset = 0; offset < plain.length;) {
+          const n = writeSync(fd, plain, offset);
+          if (!n) throw new Error("Could not write the restored session");
+          offset += n;
+        }
+        hash.update(plain);
+        start += bytes.length; left -= bytes.length;
       }
       // Git appends one LF after each blob, even if its contents already end in LF.
       if (peek()[0] !== 10) throw new Error("Missing session snapshot chunk terminator");

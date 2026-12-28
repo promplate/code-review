@@ -78,7 +78,7 @@ const modes: Mode[] = [
   { name: "current-encrypted", root, cache: true, encrypted: true },
 ];
 const results: any[] = [];
-const fingerprints = ["scripts/session-ref.sh", "scripts/session-ref-chunks.ts", "scripts/session-ref-restore.ts", "scripts/session-ref-crypto.ts", "scripts/snapshot-crypto.ts"].filter(path => existsSync(join(root, path)));
+const fingerprints = ["scripts/session-ref.sh", "scripts/session-ref-chunks.ts", "scripts/session-ref-restore.ts", "scripts/session-ref-format.ts", "scripts/session-ref-crypto.ts", "scripts/snapshot-crypto.ts"].filter(path => existsSync(join(root, path)));
 const output = {
   measured_at: new Date().toISOString(),
   environment: { os: `${process.platform} ${release()}`, arch: process.arch, cpu: cpus()[0]?.model, bun: Bun.version, git: command([git, "--version"]) },
