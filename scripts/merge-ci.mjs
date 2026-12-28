@@ -237,14 +237,19 @@ export function evaluateCI(options, api, refreshedRuns) {
   if (failures.length || pending.length) return veto();
   // A context already read can change without changing the number of contexts.
   require(statusPages.every((p) => p.state === (statuses.length ? "success" : "pending")), "Inconsistent combined status");
-  // A rerun can queue while we read another workflow's jobs, before its own
-  // jobs change. Recheck even listed runs used by just one required check.
+  function sameRun(current, seen) {
+    return current.id === seen.id && current.head_sha === head && current.check_suite_id === seen.check_suite_id &&
+      current.repository?.full_name === repository && current.head_repository?.full_name === repository &&
+      current.workflow_id === seen.workflow_id && current.path === seen.path && current.event === seen.event;
+  }
   const changed = { state: "pending", reason: "Workflow changed during CI inventory" };
   const reruns = new Map();
-  for (const [path, attempt] of refreshedRuns ?? []) {
+  for (const [path, seen] of refreshedRuns ?? []) {
     const run = listedRuns.get(path);
-    if (run?.run_attempt !== attempt || run.conclusion !== "success") return changed;
+    if (!run || !sameRun(run, seen) || run.run_attempt !== seen.run_attempt || run.conclusion !== "success") return changed;
   }
+  // A rerun can queue while we read another workflow's jobs, before its own
+  // jobs change. Recheck even listed runs used by just one required check.
   let latest;
   for (const path of new Set([...sharedRuns, ...listedRuns.keys()])) {
     const seen = inventory.get(path);
@@ -256,16 +261,13 @@ export function evaluateCI(options, api, refreshedRuns) {
       latest?.clear();
       current = api("actions/" + path);
     }
-    require(current.id === seen.id && current.head_sha === head && current.check_suite_id === seen.check_suite_id &&
-      current.repository?.full_name === repository && current.head_repository?.full_name === repository &&
-      (!listedRuns.has(path) || matchesPull(current)) &&
-      current.workflow_id === seen.workflow_id && current.path === seen.path && current.event === seen.event, "Uncertain shared workflow identity");
+    require(sameRun(current, seen) && (!listedRuns.has(path) || matchesPull(current)), "Uncertain shared workflow identity");
     if (current.run_attempt !== seen.run_attempt || current.status !== seen.status || current.conclusion !== seen.conclusion) {
       // A same-named job in another workflow supplied no required-job evidence. Rebuild the full
       // inventory once if its rerun is already green: the workflow result alone cannot clear a failed job.
       if (refreshedRuns || !listedRuns.has(path) || requiredRuns.has(seen.id) || !completed(current) || current.conclusion !== "success" ||
         !positive(current.run_attempt) || current.run_attempt <= seen.run_attempt) return changed;
-      reruns.set(path, current.run_attempt);
+      reruns.set(path, current);
     }
     // The review run can gain another job without changing its attempt or status.
     if (!completed(current)) {

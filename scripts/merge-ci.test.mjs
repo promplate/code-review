@@ -194,7 +194,8 @@ describe("exact-head inventory", () => {
   });
   test.each([
     ["success", "ready"], ["queued", "pending"], ["failure", "pending"], ["failed job", "blocked"],
-    ["required", "pending"], ["unstable", "pending"], ["stale", "pending"], ["missing", "pending"],
+    ["required", "pending"], ["both", "pending"], ["unstable", "pending"], ["stale", "pending"], ["missing", "pending"],
+    ["replaced", "pending"], ["queued again", "pending"], ["failed again", "pending"], ["lost PR", "pending"],
   ])("same-named jobs in different workflows need a fresh inventory after a green rerun (%s)", (outcome, expected) => {
     const checks = green().map(c => c.name === "format" ? { ...c, name: "check" } : c);
     let reads = 0;
@@ -204,8 +205,11 @@ describe("exact-head inventory", () => {
         if (reads > 2 && outcome === "missing") return { total_count: 1, workflow_runs: data.workflow_runs.slice(1) };
         const i = outcome === "required" ? 1 : 0;
         const run = { ...data.workflow_runs[i], run_attempt: outcome === "unstable" ? reads + 1 : 3 };
-        if (outcome === "queued") Object.assign(run, { status: "queued", conclusion: null });
-        if (outcome === "failure") run.conclusion = "failure";
+        if (outcome === "both") data.workflow_runs[1] = { ...data.workflow_runs[1], run_attempt: 3 };
+        if (outcome === "queued" || (reads > 2 && outcome === "queued again")) Object.assign(run, { run_attempt: reads > 2 ? 4 : 3, status: "queued", conclusion: null });
+        if (outcome === "failure" || (reads > 2 && outcome === "failed again")) Object.assign(run, { run_attempt: reads > 2 ? 4 : 3, conclusion: "failure" });
+        if (reads > 2 && outcome === "replaced") run.workflow_id++;
+        if (reads > 2 && outcome === "lost PR") run.pull_requests = [];
         data.workflow_runs[i] = run;
       }
       if (reads >= 2 && outcome === "failed job" && path.includes("/check-runs?")) data.at(-1).check_runs.at(-1).conclusion = "failure";
