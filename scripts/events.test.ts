@@ -1929,12 +1929,21 @@ test("GraphQL logs keep short field groups inline without flattening the query",
 
 test("GraphQL groups expand past 100 columns or around comments and spreads", async () => {
   const { highlightGraphQL } = await import("./graphql-log.mjs");
-  const format = (body: string) => Bun.stripANSI(highlightGraphQL(`{viewer{${body}}}`).code);
+  const format = (body: string, suffix = "") => Bun.stripANSI(highlightGraphQL(`{viewer{${body}}${suffix}}`).code);
   const name = "x".repeat(83);
   expect(format(`id,${name}`)).toContain(`  viewer { id, ${name} }`);
   expect(format(`id,${name}x`)).toContain(`  viewer {\n    id,\n    ${name}x\n  }`);
+  expect(format(`id,${name}`, ", other")).toContain(`  viewer {\n    id,\n    ${name}\n  },\n  other`);
+  expect(format(`id,${name}`, " # key\n")).toContain(`  viewer {\n    id,\n    ${name}\n  } # key`);
+  expect(format(`id,${name}`, "\n# key\n")).toContain(`  viewer { id, ${name} }\n  # key`);
   expect(format("id # key\n login")).toContain("  viewer {\n    id # key\n    login\n  }");
   expect(format("id ...fields")).toContain("  viewer {\n    id\n    ...fields\n  }");
+});
+
+test("GraphQL measures the line after the last newline in a block string", () => {
+  const query = `{viewer(test:"""${"x".repeat(77)}\nshort"""){id}}`;
+  const rendered = mcpLog({ type: "mcp_tool_call", server: "gh", tool: "graphql", arguments: { query } });
+  expect(Bun.stripANSI(rendered)).toContain('\nshort""") { id }\n');
 });
 
 test("standalone GraphQL highlighting preserves layout and recognizes schema definitions", async () => {

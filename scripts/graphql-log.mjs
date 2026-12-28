@@ -10,14 +10,22 @@ const paint = (tone, text) => `\x1b[${tone}m${text}\x1b[0m`;
 // Only plain fields and one level of children can share a line. Count the rendered
 // prefix and preserved commas, not the original whitespace or ANSI escapes.
 function inlineEnd(open, source, parts) {
-  let depth = 1, width = Bun.stringWidth(parts.slice(parts.lastIndexOf("\n") + 1).join(""));
+  const prefix = parts.slice(parts.lastIndexOf("\n") + 1).join("");
+  let depth = 1, width = Bun.stringWidth(prefix.split(/[\r\n]/).at(-1));
   for (let token = open.next; token; token = token.next) {
     if (token.kind === "{") depth++;
     else if (token.kind === "}") depth--;
     else if (token.kind !== "Name") return;
     width += 1 + token.end - token.start + (source.slice(token.prev.end, token.start).match(/,/g)?.length ?? 0);
     if (depth > 2 || width > 100) return;
-    if (!depth) return token;
+    if (!depth) {
+      // The renderer appends commas and a same-line comment after the closing brace.
+      const { next } = token;
+      const gap = source.slice(token.end, next.start);
+      width += gap.match(/,/g)?.length ?? 0;
+      if (next.kind === "Comment" && !/[\r\n]/.test(gap)) width += 1 + Bun.stringWidth(source.slice(next.start, next.end));
+      return width <= 100 ? token : undefined;
+    }
   }
 }
 
