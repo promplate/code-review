@@ -82,7 +82,7 @@ if (encryption === "true") {
   const sizes = new Map<string, number[]>();
   if (existsSync("previous")) {
     for await (const line of createInterface({ input: createReadStream("previous") })) {
-      const entry = /^100644 blob [a-f0-9]+ +(\d+)\t(chunks\/[a-f0-9]{64})\/(\d{8})$/.exec(line);
+      const entry = /^100644 blob [a-f0-9]+ +(\d+)\t(chunks\/[a-f0-9]{64})\/(\d{6,8})$/.exec(line);
       if (!entry) continue;
       const [, size, prefix, index] = entry;
       if (!sizes.has(prefix)) sizes.set(prefix, []);
