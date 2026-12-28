@@ -23,10 +23,10 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
     | select(.head_sha == env.HEAD_SHA and (.check_run_url | type) == "string" and .check_run_url != ""
         and (.workflow_name | type) == "string" and .workflow_name != "")
     | {key: .check_run_url, value: .workflow_name}] | from_entries) as $jobs
-| [$frames[]
-  | . as $frame | ($frame.body | fromjson) as $body
-  # The event that started this run is already in its prompt, so repeating it as activity would say it twice.
-  | select($frame.delivery != (env.ACTIVITY_ID // ""))
+| [range($frames | length) as $i
+  | $frames[$i] as $frame | ($frame.body | fromjson) as $body
+  # Only the seed is always in the prompt. A later head change may reuse its delivery hash.
+  | select($i > 0 or $frame.delivery != (env.ACTIVITY_ID // ""))
   | select(
       ($frame.event == "subscription_recovery")
       or (if $issue != "" then ($frame.event == "issue_comment" and ($body.issue.number | tostring) == $issue)
@@ -37,7 +37,7 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
       or ($frame.event == "workflow_run" and $body.action == "completed" and $body.workflow_run.head_sha == env.HEAD_SHA and ($body.workflow_run.id | tostring) != (env.GITHUB_RUN_ID // "")
         and ($own_path == "" or $body.workflow_run.path != $own_path))
       or ($frame.event == "status" and $body.sha == env.HEAD_SHA and ($body.state | IN("success", "failure", "error")))
-      or ($frame.event == "push" and $body.ref == ("refs/heads/" + env.HEAD_BRANCH) and $body.after != env.HEAD_SHA)
+      or ($frame.event == "push" and $body.ref == ("refs/heads/" + env.HEAD_BRANCH))
       # A preview deployment is a CI result too, and the review cannot build what it is about to inspect.
       or ($frame.event == "deployment_status" and ($body.deployment.sha // "") == env.HEAD_SHA
         and ($body.deployment_status.state | IN("success", "failure", "error")))
