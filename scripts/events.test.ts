@@ -2313,13 +2313,14 @@ else console.log("303");
     writeFileSync(join(dir, "gh-args"), "");
     writeFileSync(join(dir, "github-env"), "");
     writeFileSync(join(dir, "github-output"), "");
-    const result = Bun.spawnSync(["bash", "-ec", commands], { env: { ...env, ...extra, GH_TOKEN: "", CHECK_PAGES: JSON.stringify([checks, ...nextPages]), GITHUB_OUTPUT: join(dir, "github-output") } });
+    const result = Bun.spawnSync(["bash", "-ec", commands], { env: { ...env, PR_AUTHOR: "contributor", ...extra, GH_TOKEN: "", CHECK_PAGES: JSON.stringify([checks, ...nextPages]), GITHUB_OUTPUT: join(dir, "github-output") } });
     expect(result.exitCode).toBe(0);
     return { args: readFileSync(join(dir, "gh-args"), "utf8"), env: readFileSync(join(dir, "github-env"), "utf8"), out: readFileSync(join(dir, "github-output"), "utf8"), err: result.stderr.toString() };
   };
   const details = (run: number, pr = "7", attempt = "1") => `https://github.com/owner/repo/actions/runs/${run}/job/9?pr=${pr}&attempt=${attempt}`;
   // GitHub supplies the App homepage when open-pr.sh does not set details_url.
-  const handoff = run([{ id: 101, status: "queued", external_id: "pr-7", details_url: "https://github.com/owner/repo" }]);
+  const handoff = run([{ id: 101, status: "queued", external_id: "pr-7", details_url: "https://github.com/owner/repo" }], { PR_AUTHOR: env.BOT_LOGIN });
+  expect(handoff.args).not.toContain("/pulls/7/commits");
   expect(handoff.env).toContain("CHECK_ID=101");
   expect(handoff.out).toContain("fork-key=pr-7");
   expect(handoff.args).not.toContain("api repos/owner/repo/check-runs -f");

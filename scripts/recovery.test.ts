@@ -1396,6 +1396,79 @@ esac
   }
 });
 
+test("a formatter push before the first review keeps the parent session and retires only the opening check", () => {
+  const setup = fixture(), path = (name: string) => join(setup.dir, name);
+  const first = "a".repeat(40), head = "b".repeat(40), bot = setup.env.BOT_LOGIN;
+  // The check's PR association can lag the actual branch, just like the PR API.
+  const pull = { number: 7, head: { ref: "fix", sha: first, repo: { id: 23 } } };
+  const marker = { id: 101, name: "code-review", head_sha: first, app: { slug: "reviewer", external_url: "https://example.test/app" },
+    status: "queued", details_url: "https://example.test/app", external_id: "pr-6", pull_requests: [pull], output: { title: "Waiting for the review that opened this PR" } };
+  executable(setup.dir, "gh", `#!/bin/bash
+printf '%s\\n' "$*" >> "$RUNNER_TEMP/calls"
+case "$2" in
+  repos/owner/repo/commits/${head}/check-runs\\?*) echo '{"total_count":0,"check_runs":[]}' ;;
+  repos/owner/repo/check-runs) echo 303 ;;
+  repos/owner/repo/pulls/7/commits\\?per_page=1) echo '[{"sha":"${first}","author":{"login":"${bot}"}}]' ;;
+  repos/owner/repo/commits/${first}/check-runs\\?*) printf '%s\\n' "$PAGES"; [ -z "$PARTIAL" ] ;;
+  repos/owner/repo/git/ref/heads/fix) printf '{"object":{"sha":"%s"}}\\n' "$LIVE" ;;
+  repos/owner/repo/check-runs/101) if [ "$3" = -X ]; then echo "$*" >> "$RUNNER_TEMP/patch"; else echo "$CURRENT"; fi ;;
+  *) exit 1 ;;
+esac`);
+  const review = (old: object, current = old, extra = {}, tip = head) => {
+    for (const file of ["calls", "patch", "github-output", "github-env"]) writeFileSync(path(file), "");
+    const pages = [[{ ...marker, id: 99, app: { slug: "other" } }], [old]].map(check_runs => JSON.stringify({ total_count: 2, check_runs })).join("\n");
+    const commands = step("Open check run").run.replaceAll("${{ github.repository }}", "owner/repo").replaceAll("${{ env.HEAD_SHA }}", tip).replaceAll("${{ github.token }}", "job-token");
+    const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", commands], { env: { ...setup.env, HEAD_SHA: tip, HEAD_BRANCH: "fix", PR_AUTHOR: bot, DETAILS_URL: "https://example.test/job",
+      PR_STATE: "open", LIVE: tip, PAGES: pages, CURRENT: JSON.stringify(current), PARTIAL: "", ...extra }, timeout: 4000 });
+    return { code: result.exitCode, calls: readFileSync(path("calls"), "utf8"), patch: readFileSync(path("patch"), "utf8"),
+      out: readFileSync(path("github-output"), "utf8"), env: readFileSync(path("github-env"), "utf8") };
+  };
+  const moved = review(marker);
+  expect(moved.code).toBe(0);
+  expect(moved.out).toContain("fork-key=pr-6\n");
+  expect(moved.env).toBe("CHECK_ID=303\n");
+  expect(moved.calls).toContain(`head_sha=${head}`);
+  expect(moved.patch).toContain("check-runs/101 -X PATCH -f status=completed -f conclusion=neutral");
+  expect(moved.patch).not.toContain("status=in_progress");
+  const claimed = { ...marker, status: "in_progress", details_url: "https://example.test/live" };
+  const retired = { ...marker, status: "completed", conclusion: "neutral", output: { title: "Review continued on a newer commit" } };
+  const retry = review(retired);
+  expect(retry.out).toContain("fork-key=pr-6\n");
+  expect(retry.patch).toBe("");
+  // The formatter push can be reverted after the opening check closes but before the child session is saved.
+  const returned = review(retired, retired, {}, first);
+  expect(returned).toMatchObject({ code: 0, patch: "", env: "CHECK_ID=303\n" });
+  expect(returned.out).toContain("fork-key=pr-6\n");
+  expect(review({ ...marker, external_id: " weekly review " }).out).toContain("fork-key= weekly review \n");
+  for (const old of [claimed, { ...marker, details_url: "https://example.test/live" }, { ...marker, pull_requests: [{ ...pull, number: 8 }] },
+    { ...marker, pull_requests: [pull, { ...pull, number: 8 }] }, { ...marker, external_id: "pr-6\nother=1" },
+    { ...marker, head_sha: head }, { ...marker, output: { title: "Another check" } }, { ...marker, status: "completed", conclusion: "success" }]) {
+    const ignored = review(old);
+    expect(ignored).toMatchObject({ code: 0, patch: "", env: "CHECK_ID=303\n" });
+    expect(ignored.out).not.toContain("fork-key=");
+  }
+  const raced = review(marker, claimed);
+  expect(raced.patch).toBe("");
+  expect(raced.out).not.toContain("fork-key=");
+  expect(review(marker, marker, { PR_AUTHOR: "human" }).calls).not.toContain("/pulls/7/commits");
+  expect(review(marker, marker, { LIVE: first })).toMatchObject({ code: 0, patch: "" });
+  const pages = (check_runs: object[], total_count: number) => JSON.stringify({ total_count, check_runs });
+  for (const extra of [{ PARTIAL: "1" }, { PAGES: pages([marker], 2) }]) {
+    const failed = review(marker, marker, extra);
+    expect(failed.code).toBeGreaterThan(0);
+    expect(failed.patch).toBe("");
+    expect(failed.out).not.toContain("fork-key=");
+  }
+  const ambiguous = review(marker, marker, { PAGES: pages([marker, { ...marker, id: 102 }], 2) });
+  expect(ambiguous.patch).toBe("");
+  expect(ambiguous.out).not.toContain("fork-key=");
+  writeFileSync(path("last-thread-id"), "child\n");
+  expect(review(marker).calls).not.toContain("/pulls/7/commits");
+  const manual = review(marker, marker, { GITHUB_EVENT_NAME: "workflow_dispatch" });
+  expect(manual.patch).toContain("conclusion=neutral");
+  expect(manual.out).not.toContain("fork-key=");
+}, 20_000);
+
 test.each([true, false])("a lost create reply is reconciled when the check listing succeeds: %s", listed => {
   const setup = fixture();
   executable(setup.dir, "sleep", "#!/bin/sh\nexit 0\n");
