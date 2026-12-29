@@ -894,6 +894,16 @@ test("a synchronize replay for a published head is skipped, while a new edit sti
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8")).status).toBe("skipped");
 });
 
+test.each([undefined, "2026-12-10T00:00:00Z"])("a reused hosted hash is not a run ID after a reversal at %s", updated_at => {
+  const setup = fixture();
+  for (const action of ["ready_for_review", "converted_to_draft", "ready_for_review"]) {
+    const draft = action === "converted_to_draft";
+    writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ action, sender: { login: "author" }, pull_request: { number: 7, head: { sha: setup.head }, draft, updated_at } }));
+    expect(setup.run({ ACTIVITY_ID: (draft ? "d" : "a").repeat(40), REVIEW_RUN_ID: "" }).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status).toBe("completed");
+  }
+}, 20_000);
+
 test("a legacy delivery hash alone cannot suppress a return to earlier text", () => {
   const setup = fixture(), event = { EVENT_NAME: "issue_comment", ACTIVITY_ID: "f".repeat(40), ACTIVITY_WRITER: "true" };
   for (const body of ["stop", "go", "stop"]) {

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { activityId, consumed, recorded } from "./activity.mjs";
+import { activityId, consumed, recorded, unversionedTrigger } from "./activity.mjs";
 
 const [event, size] = process.argv.slice(2);
 const dir = process.env.RUNNER_TEMP;
@@ -39,9 +39,9 @@ try {
     "--rawfile", "stream", join(dir, "sse.jsonl"), "-L", import.meta.dir, "-f", join(import.meta.dir, "review-hook.jq")], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
   const candidates = await new Response(child.stdout).json();
   if (await child.exited !== 0) throw new Error("Could not read review activity");
-  // Actions has no delivery GUID for repeatable transitions. Compare only the first event of this type
+  // For triggers without a shared version, compare only the first event of this type
   // before filtering receipts, or a rescan could swallow a later return to the same state.
-  const first = process.env.ACTIVITY_ID?.startsWith("trigger:") && candidates.find(({ context }) => context.event === process.env.EVENT_NAME);
+  const first = unversionedTrigger(process.env.ACTIVITY_ID) && candidates.find(({ context }) => context.event === (process.env.EVENT_NAME || process.env.GITHUB_EVENT_NAME));
   if (first && !seen.has(first.delivery)) {
     const payload = ({ installation, ...data }) => data; // The App webhook can also include its installation.
     first.echo = Bun.deepEquals(payload(JSON.parse(first.body)), payload(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"))));
