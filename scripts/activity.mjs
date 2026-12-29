@@ -97,8 +97,10 @@ export function recorded(receipts, id) {
 
 export function consumed(receipts, id, body) {
   if (id.startsWith("transition:")) {
-    if (recorded(receipts, id)) return true;
-    const [, scope, time, revision, source] = id.split(":");
+    const [, scope, time, revision, source, run] = id.split(":");
+    // The hosted launcher falls back to the delivery hash when no run ID was supplied.
+    const reused = source === "trigger" && !process.env.REVIEW_RUN_ID && legacy.test(run);
+    if (!reused && recorded(receipts, id)) return true;
     if (time === "0") return false;
     // Only pair a workflow with one unambiguous webhook, in either order. A second
     // delivery, another run, or an intervening change in the same second can be new.

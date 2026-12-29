@@ -33,6 +33,8 @@ Keep `delivery` stable across retries and replay. Prefer `webhook:<X-GitHub-Deli
 
 For events the [hook](../scripts/review-hook.jq) admits, the reviewer pairs a queued trigger with a webhook using the actor, full subject, change details and timestamp from the original payload. Actions and hosted jobs with only a legacy hash use the same rule. PR changes use `updated_at`, thread resolutions use the thread or PR timestamp, and check completions use `completed_at`. A queued `ready_for_review` can match a published receipt even after the PR returns to draft. Marking the same head ready again with a later timestamp still starts a review.
 
+Hosted schedulers that reuse delivery hashes should supply a distinct `REVIEW_RUN_ID` per occurrence and keep it stable across retries. Without it, the hash alone cannot prove a retry.
+
 This does not expand the subscription. On the active issue, the hook accepts `issue_comment` events only. A label change on that issue cannot produce a live receipt.
 
 Only one matching receipt from the other source can establish a pair. Missing timestamps, a later undated change or multiple candidates for that object in the same second leave a queued workflow runnable. An unversioned trigger can still suppress an identical first live copy in its own prompt. A skipped run saves no new receipt, so two identical transitions within one second can be indistinguishable if only one reached the reviewer. Distinct webhook deliveries always retain their own IDs.
