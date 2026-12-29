@@ -448,7 +448,6 @@ runs:
           break
         done <<< "$candidates"
         if [ -n "$unfinished" ]; then
-          echo "fork-key=$fork_key" >> "$GITHUB_OUTPUT"
           bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/${{ github.repository }}/check-runs/$id -X PATCH -f status=in_progress -f details_url=$DETAILS_URL \
             -f "output[title]=Restoring the Codex session…" -f "output[summary]=Looking for an earlier review to continue." </dev/null > /dev/null
         else
@@ -473,6 +472,12 @@ runs:
         echo "id=$id" >> "$GITHUB_OUTPUT"
         echo "details-url=$DETAILS_URL" >> "$GITHUB_OUTPUT"
         echo "CHECK_ID=$id" >> "$GITHUB_ENV"
+        # Keep the current check on the reviewed SHA. Only the parent session can follow a push.
+        if [[ -n "$unfinished" && -n "$fork_key" ]]; then
+          echo "fork-key=$fork_key" >> "$GITHUB_OUTPUT"
+        elif [[ -n "$PR_NUMBER" && "$PR_AUTHOR" = "$BOT_LOGIN" ]]; then
+          bash "$GITHUB_ACTION_PATH/scripts/moved-handoff.sh"
+        fi
 
     - name: Mark PR as reviewing
       id: mark

@@ -113,6 +113,8 @@ The initial prompt and live hooks use [the same activity IDs](scripts/activity.m
 
 The tool and stop hooks record a receipt after delivering context to the root agent. Once all required publication steps succeed, the action saves the last 200 distinct receipts, including the trigger, with the session. The default Actions artifacts, custom git refs and Actions cache all carry this checkpoint. When no artifact exists, the action can resume from a legacy cache visible to the trigger. Forked sessions start with their own receipts.
 
+When the App opens a follow-up PR, its queued `code-review` check identifies the parent session. If CI pushes before the first review, the action recovers the handoff from the PR's first commit and completes that placeholder as neutral. Only the new head gets the review verdict. A manual dispatch can also retire a leftover placeholder without replacing the PR's saved session.
+
 On an open PR or branch, skipping a queued run also requires a saved publication for the current head. A closed PR can acknowledge discussion without publishing a verdict, so reopening still allows a review. The subscription's replay cursor tracks transport progress independently. Simply receiving a webhook never acknowledges it.
 
 New session artifacts expire after 1 day by default. When using the reusable workflow, set the repository Actions variable `REVIEW_SESSION_RETENTION_DAYS` to a positive whole number of days to keep them longer. Direct action callers can set `session-retention-days`. GitHub caps the requested retention at the repository limit. Invalid values warn and fall back to 1 day.
