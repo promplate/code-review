@@ -11,22 +11,21 @@ const sorted = (_, value) => value && typeof value === "object" && !Array.isArra
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value;
 
 function transitionId(event, body, subject, delivery) {
-  const { sender, repository, installation, organization, enterprise, pull_request: pr, issue, ...details } = body;
+  const { sender, repository, installation, organization, enterprise, ...details } = body;
   const target = subject ?? body.thread ?? body.check_run;
   const id = target?.number ?? target?.node_id ?? target?.id, actor = sender?.id ?? sender?.login;
-  const updated = target?.updated_at ?? body.check_run?.completed_at ?? (body.thread && pr?.updated_at);
+  const updated = target?.updated_at ?? body.check_run?.completed_at ?? (body.thread && body.pull_request?.updated_at);
   const time = actor && typeof updated === "string" ? Date.parse(updated) || 0 : 0;
   if (!body.action || id == null) return delivery;
   // Match the original snapshot, never the run's start time or a later read of the PR.
-  // Keep action-specific fields (label, requested team, etc.) without hashing App-only metadata.
+  // Keep the whole subject. Even a description or base change can distinguish two same-second transitions.
   const scope = hash(JSON.stringify([event, id]));
-  const revision = time ? hash(JSON.stringify([repository?.id, actor, pr?.head?.sha, pr?.base?.ref, pr?.draft, pr?.merged, issue?.state, details], sorted)) : "";
+  const revision = time ? hash(JSON.stringify([repository?.id, actor, details], sorted)) : "";
   return `transition:${scope}:${time}:${revision}:${delivery ?? trigger}`;
 }
 
-export function needsPayloadMatch(id, delivery) {
-  // Neither an unversioned Actions trigger nor a hosted legacy hash carries the stream's occurrence ID.
-  return id?.startsWith("trigger:") || id?.endsWith(`:0::${trigger}`) || (legacy.test(delivery) && id?.endsWith(`:${delivery}`));
+export function unversionedTrigger(id) {
+  return id?.startsWith("trigger:") || id?.endsWith(`:0::${trigger}`);
 }
 
 // Actions has no X-GitHub-Delivery. Derive the same identity from both payloads before the hook clips or omits fields.
@@ -137,7 +136,9 @@ if (import.meta.main) {
   const env = process.env;
   const event = webhook(env.GITHUB_EVENT_NAME);
   const body = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
-  const id = activityId(event, body, env.REVIEW_HOSTED === "true" ? env.ACTIVITY_ID : undefined) ?? trigger;
+  // A hosted job with a reusable hash lacks the stream's receivedAt. Match it like an Actions trigger.
+  const delivery = env.REVIEW_HOSTED === "true" && !legacy.test(env.ACTIVITY_ID) ? env.ACTIVITY_ID : undefined;
+  const id = activityId(event, body, delivery) ?? trigger;
   // The stream needs its seed before the session (and its delivery receipts) exists.
   if (process.argv[2] === "--identify") {
     console.log(`EVENT_NAME=${event}\nACTIVITY_ID=${id}`);

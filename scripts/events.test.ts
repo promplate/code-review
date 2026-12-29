@@ -400,16 +400,25 @@ test.each([
 });
 
 test("a hosted trigger with a reused delivery hash skips only its first live copy", () => {
-  const { dir } = fixture(), event = "pull_request", delivery = "f".repeat(40);
+  const { dir, env } = fixture(), event = "pull_request", delivery = "f".repeat(40);
   const body = { action: "ready_for_review", sender: human, pull_request: { number: 7, updated_at: "2026-12-10T00:00:01Z" } };
-  const id = activityId(event, body, delivery), path = join(dir, "event.json");
-  writeFileSync(path, JSON.stringify(body));
+  const vars = { ...env, REVIEW_HOSTED: "true", GITHUB_EVENT_NAME: event, ACTIVITY_ID: delivery, GITHUB_EVENT_PATH: join(dir, "event.json") };
+  writeFileSync(vars.GITHUB_EVENT_PATH, JSON.stringify(body));
+  const id = /ACTIVITY_ID=(.*)/.exec(runGate(dir, vars))![1];
   const copy = (receivedAt: number) => "data: " + JSON.stringify({ event, delivery, receivedAt, body: JSON.stringify(body) }) + "\n\n";
-  const env = { REVIEW_HOSTED: "true", GITHUB_EVENT_NAME: event, ACTIVITY_ID: id, GITHUB_EVENT_PATH: path };
-  const { output, run, dir: temp } = runHook(frame(event, body, id) + copy(1), env);
+  const { output, run, dir: temp } = runHook(frame(event, body, id) + copy(1), { GITHUB_EVENT_NAME: event, ACTIVITY_ID: id, GITHUB_EVENT_PATH: vars.GITHUB_EVENT_PATH });
   expect(output).toBe("");
   writeFileSync(join(temp, "sse.jsonl"), copy(1) + copy(2) + copy(1), { flag: "a" });
   expect(run().stdout.toString().match(/ready_for_review/g)).toHaveLength(1);
+  writeFileSync(join(dir, "sessions/.github-published-head"), "head\n");
+  const queued = (frames: string) => {
+    const live = runHook(frames);
+    const receipts = readFileSync(join(live.dir, "injected-deliveries.log"), "utf8").trim().split("\n");
+    writeFileSync(join(dir, "sessions/.github-deliveries.json"), JSON.stringify(receipts));
+    return runGate(dir, vars);
+  };
+  expect(queued(copy(1))).toContain("SKIP=true");
+  expect(queued(copy(1) + copy(2))).not.toContain("SKIP=true");
 });
 
 test("the prompt carries queued activity before the first model call", () => {
@@ -3199,6 +3208,11 @@ test("only an unambiguous snapshot pairs a workflow with a webhook", () => {
   expect(consumed(new Set([legacy]), occurrence(1))).toBe(false);
   expect(consumed(new Set([occurrence(1)]), occurrence(1))).toBe(true);
   expect(consumed(new Set([occurrence(1)]), occurrence(2))).toBe(false);
+  for (const fields of [{ body: "revised" }, { base: { sha: "other" } }, { auto_merge: { merge_method: "squash" } }]) {
+    const changed = { ...ready, pull_request: { ...pull_request, ...fields } };
+    expect(consumed(new Set([receipt]), activityId("pull_request_target", changed))).toBe(false);
+    expect(consumed(new Set([workflow]), live(changed))).toBe(false);
+  }
   for (const change of [{ sender: bot }, { action: "closed" }, { pull_request: { ...pull_request, head: { sha: "next" } } }, { pull_request: { number: 7 } }]) {
     expect(consumed(new Set([live({ ...ready, ...change })]), workflow)).toBe(false);
   }
