@@ -458,6 +458,42 @@ test("successive edits on an unchanged head get distinct activity ids", () => {
   expect(idFor("A", "T1")).toBe(idFor("A", "T1"));
 });
 
+test("a queued ready workflow recognizes a published live transition even after the PR returns to draft", () => {
+  const setup = fixture(), path = (file: string) => join(setup.dir, file);
+  const change = (action: string, second: number) => ({ action, sender: writer, pull_request: { number: 7, head: { sha: "head" }, draft: action === "converted_to_draft", updated_at: `2026-12-10T00:00:0${second}Z` } });
+  const ready = change("ready_for_review", 1), draft = change("converted_to_draft", 2), again = change("ready_for_review", 3);
+  const frame = (payload: object, id: string) => "data: " + JSON.stringify({ event: "pull_request", delivery: "webhook:" + id, body: JSON.stringify({ installation: { id: 1 }, ...payload }) }) + "\n\n";
+  const inject = (frames: string) => {
+    writeFileSync(path("sse.jsonl"), frames, { flag: "a" });
+    const hook = Bun.spawnSync(["bash", join(root, "scripts/review-hook.sh")], { env: setup.env, stdin: Buffer.from('{"hook_event_name":"Stop"}') });
+    expect(hook.exitCode, hook.stderr.toString()).toBe(0);
+    return JSON.parse(hook.stdout.toString()).reason.split("\n").slice(1, -1).map((line: string) => JSON.parse(line).action);
+  };
+  const queued = (payload: object, head = "head", runId = "12") => {
+    writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify(payload));
+    return gate(setup, { GITHUB_EVENT_NAME: "pull_request_target", HEAD_SHA: head, GITHUB_RUN_ID: runId });
+  };
+  const first = frame(ready, "first");
+  expect(inject(first + frame(draft, "draft") + first)).toEqual(["ready_for_review", "converted_to_draft"]);
+  expect(queued(ready)).not.toContain("SKIP=true");
+  writeFileSync(path("published-head"), "head\n");
+  expect(run("Checkpoint published review", setup).exitCode).toBe(0);
+  expect(queued(ready)).toContain("SKIP=true");
+  expect(queued(ready, "next")).not.toContain("SKIP=true");
+  expect(queued(again)).not.toContain("SKIP=true");
+  expect(inject(frame(again, "again"))).toEqual(["ready_for_review"]);
+  expect(run("Checkpoint published review", setup).exitCode).toBe(0);
+  expect(queued(again)).toContain("SKIP=true");
+  expect(queued(ready)).toContain("SKIP=true");
+  // A workflow can be the only witness to an intervening change, even without a timestamp.
+  const undated = { ...draft, pull_request: { number: 7, draft: true } };
+  const id = /ACTIVITY_ID=(.+)/.exec(queued(undated, "head", "13"))![1];
+  writeFileSync(path("injected-deliveries.log"), id + "\n", { flag: "a" });
+  expect(run("Checkpoint published review", setup, { ACTIVITY_ID: id }).exitCode).toBe(0);
+  expect(queued(undated, "head", "13")).toContain("SKIP=true");
+  expect(queued(again, "head", "14")).not.toContain("SKIP=true");
+});
+
 test("a synchronize retry requires a published checkpoint, including for older caches", () => {
   const setup = fixture({ action: "synchronize", pull_request: { number: 7, head: { sha: "old" } } });
   expect(gate(setup, { GITHUB_EVENT_NAME: "pull_request_target" })).not.toContain("SKIP=true");
