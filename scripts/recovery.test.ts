@@ -1414,12 +1414,12 @@ case "$2" in
   repos/owner/repo/check-runs/101) if [ "$3" = -X ]; then echo "$*" >> "$RUNNER_TEMP/patch"; else echo "$CURRENT"; fi ;;
   *) exit 1 ;;
 esac`);
-  const review = (old: object, current = old, extra = {}) => {
+  const review = (old: object, current = old, extra = {}, tip = head) => {
     for (const file of ["calls", "patch", "github-output", "github-env"]) writeFileSync(path(file), "");
     const pages = [[{ ...marker, id: 99, app: { slug: "other" } }], [old]].map(check_runs => JSON.stringify({ total_count: 2, check_runs })).join("\n");
-    const commands = step("Open check run").run.replaceAll("${{ github.repository }}", "owner/repo").replaceAll("${{ env.HEAD_SHA }}", head).replaceAll("${{ github.token }}", "job-token");
-    const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", commands], { env: { ...setup.env, HEAD_SHA: head, HEAD_BRANCH: "fix", PR_AUTHOR: bot, DETAILS_URL: "https://example.test/job",
-      PR_STATE: "open", LIVE: head, PAGES: pages, CURRENT: JSON.stringify(current), PARTIAL: "", ...extra }, timeout: 4000 });
+    const commands = step("Open check run").run.replaceAll("${{ github.repository }}", "owner/repo").replaceAll("${{ env.HEAD_SHA }}", tip).replaceAll("${{ github.token }}", "job-token");
+    const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", commands], { env: { ...setup.env, HEAD_SHA: tip, HEAD_BRANCH: "fix", PR_AUTHOR: bot, DETAILS_URL: "https://example.test/job",
+      PR_STATE: "open", LIVE: tip, PAGES: pages, CURRENT: JSON.stringify(current), PARTIAL: "", ...extra }, timeout: 4000 });
     return { code: result.exitCode, calls: readFileSync(path("calls"), "utf8"), patch: readFileSync(path("patch"), "utf8"),
       out: readFileSync(path("github-output"), "utf8"), env: readFileSync(path("github-env"), "utf8") };
   };
@@ -1435,6 +1435,11 @@ esac`);
   const retry = review(retired);
   expect(retry.out).toContain("fork-key=pr-6\n");
   expect(retry.patch).toBe("");
+  // The formatter push can be reverted after the opening check closes but before the child session is saved.
+  const returned = review(retired, retired, {}, first);
+  expect(returned).toMatchObject({ code: 0, patch: "", env: "CHECK_ID=303\n" });
+  expect(returned.out).toContain("fork-key=pr-6\n");
+  expect(review({ ...marker, external_id: " weekly review " }).out).toContain("fork-key= weekly review \n");
   for (const old of [claimed, { ...marker, details_url: "https://example.test/live" }, { ...marker, pull_requests: [{ ...pull, number: 8 }] },
     { ...marker, pull_requests: [pull, { ...pull, number: 8 }] }, { ...marker, external_id: "pr-6\nother=1" },
     { ...marker, head_sha: head }, { ...marker, output: { title: "Another check" } }, { ...marker, status: "completed", conclusion: "success" }]) {

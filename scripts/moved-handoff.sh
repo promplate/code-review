@@ -5,7 +5,7 @@ set -eo pipefail
 if [ -s "$CODEX_HOME/last-thread-id" ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then exit 0; fi
 api() { bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/$GITHUB_REPOSITORY/$1" "${@:2}" </dev/null; }
 first=$(api "pulls/$PR_NUMBER/commits?per_page=1" | jq -r '.[0] | select(.author.login == env.BOT_LOGIN) | .sha')
-[[ "$first" =~ ^[0-9a-f]{40}$ && "$first" != "$HEAD_SHA" ]] || exit 0
+[[ "$first" =~ ^[0-9a-f]{40}$ ]] || exit 0
 
 # The session key comes from this App's check, never from the branch name or PR body.
 # Keep the neutral marker readable in case the new run fails before saving the child session.
@@ -26,12 +26,14 @@ marker() {
       if all(.[]; .total_count == ($checks | length)) and ($checks | unique_by(.id) | length) == ($checks | length)
       then $checks else error("Incomplete handoff check listing") end
     else . end |
-    map(select(handoff)) | select(length == 1) | .[0] | "\(.id) \(.status) \(.external_id)"'
+    map(select(handoff)) | select(length == 1) | .[0] | "\(.id)\t\(.status)\t\(.external_id)"'
 }
 match=$(api "commits/$first/check-runs?check_name=code-review&filter=all&per_page=100" --paginate | marker)
 [ -n "$match" ] || exit 0
-read -r id state key <<< "$match"
+IFS=$'\t' read -r id state key <<< "$match"
 if [ "$state" = queued ]; then
+  # A retry back on the opening commit may read a neutral marker, but must leave its queued check alone.
+  [ "$first" != "$HEAD_SHA" ] || exit 0
   if [ "$PR_STATE" = open ]; then
     live=$(bash "$GITHUB_ACTION_PATH/scripts/branch-head.sh" "$HEAD_BRANCH")
     [ "$live" != "$first" ] || exit 0
