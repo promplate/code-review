@@ -147,6 +147,23 @@ test("hosted issue work keeps the default branch intact and can propose a fix fr
   expect(run({ hook_event_name: "PreToolUse", tool_name: "mcp__gh__github_graphql", tool_input: { query: "mutation { updateRef(input: {}) { clientMutationId } }" } }, issue)?.permissionDecision).toBe("deny");
 });
 
+test("conversation API writes require an explicit, unprotected destination", () => {
+  const env = { REVIEW_SEPARATE_DISCUSSIONS: "true", AGENT: "true", DEFAULT_BRANCH: "main" };
+  for (const [path, field, method] of [["contents/a.md", "branch", "PUT"], ["merges", "base", "POST"]]) {
+    const api = `gh api repos/o/r/${path}`;
+    for (const args of [`-X ${method}`, `-X ${method} -f ${field}=main`, `-f ${field}=main -f head=fix`, "--input request.json", "-F head=fix", `--field=${field}=$UNKNOWN`]) {
+      expect(run(bash(`${api} ${args}`), env)?.permissionDecision, args).toBe("deny");
+      expect(run(bash(`${api} ${args}`)), args).toBeUndefined();
+    }
+    for (const args of ["", "-X GET -f ref=main", `-X ${method} -f ${field}=feature/docs`, `--raw-field=${field}=fix`]) {
+      expect(run(bash(`${api} ${args}`), env), args).toBeUndefined();
+    }
+  }
+  expect(run(bash("curl -X DELETE https://api.github.com/repos/o/r/contents/a.md"), env)?.permissionDecision).toBe("deny");
+  expect(run(bash("curl https://api.github.com/repos/o/r/merges --json @request.json"), env)?.permissionDecision).toBe("deny");
+  expect(run(bash("gh api repos/o/r/contents/a.md -X PUT -f branch=fix"), { ...env, PR_STATE: "closed", HEAD_BRANCH: "fix" })?.permissionDecision).toBe("deny");
+});
+
 test.each([" 2>&1", ">push.log", " > push.log", " 2>/dev/null", " < /dev/null", " -o notify", " --push-option notify", " --recurse-submodules check"])("push destinations are independent of %s", extra => {
   const issue = { REVIEW_SEPARATE_DISCUSSIONS: "true", AGENT: "true", DEFAULT_BRANCH: "main" };
   for (const [ref, decision] of [["", "deny"], [" HEAD:main", "deny"], [" HEAD:fix", undefined]]) {

@@ -82,6 +82,23 @@ function pushOperands(raw) {
   }
   return operands;
 }
+// gh fields imply POST unless a method is explicit. With --input, fields become query parameters,
+// so even a named branch there cannot establish the destination of a body supplied separately.
+function protectedRestWrite(name, words, method) {
+  const endpoint = words.map(word => /^(?:https:\/\/api\.github\.com\/)?\/?repos\/(?:[^/\s]+\/){1,2}(contents\/[^?]+|merges)\/?(?:\?.*)?$/.exec(word)).find(Boolean);
+  if (!endpoint) return false;
+  if (name === "curl") return Boolean(method || words.some(w => /^(?:-[dFT]|--(?:data(?:-\w+)?|form|json|upload-file)(?:=|$))/.test(w)));
+  if (words.some(w => w === "--input" || w.startsWith("--input="))) return true;
+  const fields = words.flatMap((w, i) => {
+    if (["-f", "-F", "--field", "--raw-field"].includes(w)) return [words[i + 1]];
+    return /^(?:-[fF]|--(?:raw-)?field=)(.+)/.exec(w)?.slice(1) ?? [];
+  });
+  if (!method && !fields.length) return false;
+  const key = endpoint[1] === "merges" ? "base=" : "branch=";
+  const targets = fields.filter(f => f?.startsWith(key)).map(f => f.slice(key.length));
+  return targets.length !== 1 || /[$@`]/.test(targets[0]) || protectedBranch(targets[0]);
+}
+
 function commandWords(words, depth, piped, pipedBody, raw) {
   while (words.length && (/^[A-Za-z_][A-Za-z_0-9]*=/.test(words[0]) || ["{", "env", "command", "exec", "if", "then", "else", "elif", "do", "!", "time"].includes(executable(words[0])))) words.shift();
   const name = executable(words.shift());
@@ -141,7 +158,9 @@ function commandWords(words, depth, piped, pipedBody, raw) {
     const stdin = words.some((w, i) => (w === "--input" && words[i + 1] === "-") || w === "--input=-" || w.endsWith("@-"));
     if (stdin && piped.some(graphqlArgument)) return true;
   }
-  if (!method || method === "GET" || method === "HEAD") return false;
+  if (method === "GET" || method === "HEAD") return false;
+  if (conversation && protectedRestWrite(name, words, method)) return true;
+  if (!method) return false;
   return words.some(w => {
     if (mergeEndpoint.test(w)) return true;
     const ref = conversation && /\/git\/refs?\/heads\/(.+?)(?:\?.*)?$/.exec(w);
