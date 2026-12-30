@@ -202,6 +202,14 @@ A plain issue is not a review: the agent works on the default branch, keeps one 
 
 An active issue agent receives writer comments on its own issue. A queued run skips activity acknowledged by the session even when the default branch has advanced. On both issues and PRs, a newer edit covers older edits by the same sender to the same comment. If a queued edit matches an earlier revision followed by a different one in the same second, the action checks the current text on GitHub. It runs the agent if the text matches again or the read fails.
 
+## PR conversations
+
+Set `exclude-bots: true` on the reusable workflow to ignore triggers sent by bots. A person can still request help on a bot-authored PR. Live reviews keep push and CI updates while ignoring new bot comments and reviews.
+
+If an independent workflow handles issues but the reviewer still answers PR comments, set `separate-issues: true` so an issue referencing the PR goes only to its own queue.
+
+Set `separate-discussions: true` on the reusable workflow when the caller filters comments and reviews for explicit requests. The caller decides which messages qualify. Leave `authorize: true` to require write access. Each matching PR comment, inline comment or review gets a reply task in `discussion-<number>`, or `discussion-key-<key>` with an explicit `session-key`. The task shares the caller's queue with reviews and keeps its own session. It can answer a question on a closed PR without opening a check, submitting a review or merging. Automatic reviews still receive live pushes and CI updates. Discussion and issue tasks work from their triggering delivery so a later request can queue independently.
+
 ## Custom tasks
 
 Set `override-instructions` to give Codex a complete task on the workflow's checkout. Both the action and reusable workflow accept it:
@@ -255,6 +263,12 @@ Run it from a full checkout of the scheduled PR head with the default branch fet
 - `GITHUB_EVENT_PATH`, `EVENT_NAME`, `ACTIVITY_ID`, `ACTIVITY_WRITER`: the verified webhook body, event name, stable delivery identity and permission result.
 - `CODEX_CONFIG_FILE`, `CODEX_AUTH_FILE`: trusted configuration and credentials, unless supplied directly through `CODEX_CONFIG` and `CODEX_AUTH`.
 - `DETAILS_URL`: the authenticated run page linked from the review check. `EVENTS_URL` supplies live SSE updates in the broker's existing format.
+
+For conversations, verify the human sender's write access and set `ACTIVITY_WRITER=true`. Leave `CHECK_ID`, `FORK_KEY` and `OVERRIDE_INSTRUCTIONS` unset. The agent saves a closing summary and delivery receipt. Use the same finish step after persistence to release draft fix PRs.
+
+- For a plain issue, check out the scheduled default branch commit. Set `ISSUE_NUMBER` and `SESSION_KEY=issue-<number>`. Leave `PR_NUMBER` unset and supply an opening, label or comment delivery for that issue.
+- `REVIEW_REQUEST_ID` defaults to the original `ACTIVITY_ID`. If a retry has a new delivery ID, pass the original ID as `REVIEW_REQUEST_ID`. Legacy 40-character hexadecimal hashes can repeat, so supply a stable, unique `REVIEW_REQUEST_ID` on every attempt when using them. Only a successful retry of an unfinished request can release its drafts.
+- For a PR request, use the scheduled PR head, `PR_NUMBER` and `SESSION_KEY=discussion-<number>`. Supply the author's comment or review delivery. Serialize with reviews of the same PR and set `REVIEW_SEPARATE_DISCUSSIONS=true` on those reviews so live hooks leave the conversation to the queue.
 
 Optional `CHECK_ID` reuses a check owned by the hosting service. `REVIEW_RUN_ID` and `REVIEW_RUN_ATTEMPT` identify an attempt for subscription recovery. `DEFAULT_BRANCH`, `SERVICE_TIER`, `EXTRA_INSTRUCTIONS`, `CATALOG` and `MODEL_CATALOG` use the same meanings as the action. To fork an opening review's conversation, restore its state into `$CODEX_HOME/fork` and set `FORK_KEY` to its session key.
 

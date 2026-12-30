@@ -3,7 +3,6 @@
 set -eo pipefail
 : "${GITHUB_ACTION_PATH:?Path to the pinned code-review source}"
 : "${GITHUB_REPOSITORY:?Repository full name}"
-: "${PR_NUMBER:?Pull request number}"
 : "${HEAD_SHA:?Commit selected by the coordinator}"
 : "${CODEX_HOME:?Persistent Codex session directory}"
 : "${RUNNER_TEMP:?Private directory for this attempt}"
@@ -13,6 +12,42 @@ set -eo pipefail
 : "${ACTIVITY_ID:?Stable event identity}"
 : "${DETAILS_URL:?Authenticated hosted run page}"
 export REVIEW_HOSTED=true GITHUB_SERVER_URL=https://github.com AGENT=false
+invalid_target() { echo '::error::The hosted target does not match its authorized activity.' >&2; exit 1; }
+if [ -n "${ISSUE_NUMBER:-}" ] || [[ "$SESSION_KEY" == discussion-* ]]; then
+  # The scheduler verifies write access. Bind it to the right conversation and never inherit a verdict session.
+  [[ -z "$CHECK_ID$FORK_KEY$OVERRIDE_INSTRUCTIONS" && "$ACTIVITY_WRITER" = true ]] || invalid_target
+  if [ -n "$ISSUE_NUMBER" ]; then
+    [[ "$ISSUE_NUMBER" =~ ^[1-9][0-9]*$ && -z "$PR_NUMBER" && "$SESSION_KEY" = "issue-$ISSUE_NUMBER" ]] || invalid_target
+  else
+    [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$SESSION_KEY" = "discussion-$PR_NUMBER" ]] || invalid_target
+  fi
+  jq -se '
+    def matches($n): type == "number" and tostring == $n;
+    def authored($entry): ($entry.user.login | type == "string") and ($entry.user.login | ascii_downcase) == (.sender.login | ascii_downcase);
+    length == 1 and (.[0] | .sender.type == "User" and .sender.login != env.BOT_LOGIN and (.sender.login | type == "string" and length > 0) and
+      if (env.ISSUE_NUMBER // "") != "" then
+        (.issue.number | matches(env.ISSUE_NUMBER)) and (.issue | has("pull_request") | not) and (has("pull_request") | not) and
+        (if env.EVENT_NAME == "issues" then (.action | IN("opened","labeled")) and (has("comment") | not)
+         else env.EVENT_NAME == "issue_comment" and (.action | IN("created","edited")) and authored(.comment) end)
+      elif env.EVENT_NAME == "issue_comment" then
+        (.issue.number | matches(env.PR_NUMBER)) and .issue.pull_request != null and (.action | IN("created","edited")) and authored(.comment)
+      else
+        (.pull_request.number | matches(env.PR_NUMBER)) and
+        (if env.EVENT_NAME == "pull_request_review" then (.action | IN("submitted","edited")) and authored(.review)
+         else env.EVENT_NAME == "pull_request_review_comment" and (.action | IN("created","edited")) and authored(.comment) end)
+      end)' "$GITHUB_EVENT_PATH" >/dev/null 2>&1 || invalid_target
+  export AGENT=true REVIEW_SEPARATE_DISCUSSIONS=true
+  # Keep the caller's delivery ID for manual retries before activity.mjs derives the receipt.
+  # Legacy hashes can repeat across requests, so leave those to the receipt fallback.
+  [[ "$ACTIVITY_ID" =~ ^[0-9a-f]{40}$ ]] || export REVIEW_REQUEST_ID="${REVIEW_REQUEST_ID:-$ACTIVITY_ID}"
+  unset EXTRA_INSTRUCTIONS EVENTS_URL
+else
+  [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$EVENT_NAME" != issues ]] || invalid_target
+  if [[ "$REVIEW_SEPARATE_DISCUSSIONS" = true && "$EVENT_NAME" =~ ^(issue_comment|pull_request_review|pull_request_review_comment)$ ]]; then invalid_target; fi
+  if [ "$EVENT_NAME" = issue_comment ]; then
+    jq -e 'if .issue then .issue.pull_request != null and (.issue.number | tostring) == env.PR_NUMBER else (.pull_request.number | tostring) == env.PR_NUMBER end' "$GITHUB_EVENT_PATH" >/dev/null 2>&1 || invalid_target
+  fi
+fi
 export GITHUB_EVENT_NAME="${EVENT_NAME:-pull_request}" SESSION_KEY="${SESSION_KEY:-pr-$PR_NUMBER}"
 export GITHUB_RUN_ID="${REVIEW_RUN_ID:-$ACTIVITY_ID}" GITHUB_RUN_ATTEMPT="${REVIEW_RUN_ATTEMPT:-1}"
 export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary.md"
@@ -69,36 +104,41 @@ cleanup() {
 }
 trap cleanup EXIT
 step resolve
-bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" --prepare
-pr=$(bash "$GITHUB_ACTION_PATH/scripts/resolve-pr.sh" "$PR_NUMBER")
-current=$(jq -r .head.sha <<< "$pr")
-if ! jq -e --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name == $repo' <<< "$pr" >/dev/null; then finish_without_review skipped; exit 0; fi
-if [ "$current" != "$HEAD_SHA" ]; then finish_without_review superseded "$current"; exit 0; fi
-export HEAD_BRANCH="$(jq -r .head.ref <<< "$pr")" BASE="$(jq -r .base.ref <<< "$pr")" PR_AUTHOR="$(jq -r .user.login <<< "$pr")" PR_STATE="$(jq -r .state <<< "$pr")"
-if [ "$PR_AUTHOR" = "$BOT_LOGIN" ] && [ "$(jq -r .draft <<< "$pr")" = true ]; then finish_without_review skipped; exit 0; fi
+if [ "$AGENT" != true ]; then bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" --prepare; fi
+if [ -n "$PR_NUMBER" ]; then
+  pr=$(bash "$GITHUB_ACTION_PATH/scripts/resolve-pr.sh" "$PR_NUMBER")
+  current=$(jq -r .head.sha <<< "$pr")
+  if ! jq -e --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name == $repo' <<< "$pr" >/dev/null; then finish_without_review skipped; exit 0; fi
+  if [ "$current" != "$HEAD_SHA" ]; then finish_without_review superseded "$current"; exit 0; fi
+  export HEAD_BRANCH="$(jq -r .head.ref <<< "$pr")" BASE="$(jq -r .base.ref <<< "$pr")" PR_AUTHOR="$(jq -r .user.login <<< "$pr")" PR_STATE="$(jq -r .state <<< "$pr")"
+  if [ "$AGENT" != true ] && [ "$PR_AUTHOR" = "$BOT_LOGIN" ] && [ "$(jq -r .draft <<< "$pr")" = true ]; then finish_without_review skipped; exit 0; fi
+fi
 if [ -z "${DEFAULT_BRANCH:-}" ]; then DEFAULT_BRANCH=$(retry gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch </dev/null); fi
 export DEFAULT_BRANCH
+if [ -n "$ISSUE_NUMBER" ]; then export HEAD_BRANCH="${DEFAULT_BRANCH:?Default branch}" BASE="$DEFAULT_BRANCH"; fi
 export TRIGGER_SENDER="$(jq -r '.sender.login // "unknown"' "$GITHUB_EVENT_PATH")" TRIGGER_TYPE="$(jq -r '.sender.type // "unknown"' "$GITHUB_EVENT_PATH")"
 # The checkout must be exactly the authorized head; a cached worktree cannot silently review another revision.
 [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] || { echo 'Checkout does not match the scheduled head' >&2; exit 1; }
 activity=$("$GITHUB_ACTION_PATH/scripts/review-bun.sh" --no-env-file "$GITHUB_ACTION_PATH/scripts/activity.mjs")
 read -r GITHUB_EVENT_NAME ACTIVITY_ID handled <<< "$activity"
 if [ "$handled" = true ]; then finish_without_review skipped; exit 0; fi
-step open-check
-if [ -z "${CHECK_ID:-}" ]; then
-  CHECK_ID=$(retry gh api "repos/$GITHUB_REPOSITORY/check-runs" -f name=code-review -f head_sha="$HEAD_SHA" -f status=in_progress \
-    -f details_url="$DETAILS_URL" -f "external_id=$SESSION_KEY" -f 'output[title]=Restoring the Codex session…' -f 'output[summary]=Preparing the hosted review.' --jq .id </dev/null)
-else
-  retry --idempotent gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" -X PATCH -f status=in_progress -f details_url="$DETAILS_URL" </dev/null >/dev/null
+if [ "$AGENT" != true ]; then
+  step open-check
+  if [ -z "${CHECK_ID:-}" ]; then
+    CHECK_ID=$(retry gh api "repos/$GITHUB_REPOSITORY/check-runs" -f name=code-review -f head_sha="$HEAD_SHA" -f status=in_progress \
+      -f details_url="$DETAILS_URL" -f "external_id=$SESSION_KEY" -f 'output[title]=Restoring the Codex session…' -f 'output[summary]=Preparing the hosted review.' --jq .id </dev/null)
+  else
+    retry --idempotent gh api "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" -X PATCH -f status=in_progress -f details_url="$DETAILS_URL" </dev/null >/dev/null
+  fi
+  check_started=true
+  export CHECK_ID
+  . "$GITHUB_ACTION_PATH/scripts/mark-review.sh"
 fi
-check_started=true
-export CHECK_ID
-. "$GITHUB_ACTION_PATH/scripts/mark-review.sh"
 jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event "$GITHUB_EVENT_NAME" --arg delivery "$ACTIVITY_ID" --arg id "$ACTIVITY_ID" --argjson writer "${ACTIVITY_WRITER:-false}" --rawfile body "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/sse.jsonl"
 rm -f -- "$RUNNER_TEMP/sse-response"
 if [ -n "${EVENTS_URL:-}" ]; then
   bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" > "$RUNNER_TEMP/sse.err" 2>&1 & SSE_PID=$!
-else
+elif [ "$AGENT" != true ]; then
   # The shared CI waiter falls back to polling after a terminal subscription failure.
   jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event subscription_recovery --argjson writer false --arg id "" \
     --arg delivery "subscription:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:unavailable" \
@@ -114,20 +154,26 @@ bash "$GITHUB_ACTION_PATH/scripts/run-review.sh" || {
   if [ -f "$RUNNER_TEMP/codex-reauth" ]; then configure_error="Codex could not refresh the access token because the refresh token was already used. Sign in again and update the review credentials."; fi
   exit "$code"
 }
-if [ ! -s "$RUNNER_TEMP/superseded" ]; then
-  step publish-check
-  bash "$GITHUB_ACTION_PATH/scripts/publish-check.sh"
+if [ "$AGENT" != true ]; then
+  if [ ! -s "$RUNNER_TEMP/superseded" ]; then
+    step publish-check
+    bash "$GITHUB_ACTION_PATH/scripts/publish-check.sh"
+  fi
+  check_published=true
+  if [ -f "$RUNNER_TEMP/superseded" ]; then result superseded "$(cat "$RUNNER_TEMP/superseded")"; exit 0; fi
+  step publish-commits
+  bash "$GITHUB_ACTION_PATH/scripts/publish-commits.sh"
+  step publish-pr
+  bash "$GITHUB_ACTION_PATH/scripts/publish-pr.sh"
+  if [ -f "$RUNNER_TEMP/superseded" ]; then result superseded "$(cat "$RUNNER_TEMP/superseded")"; exit 0; fi
 fi
-check_published=true
-if [ -f "$RUNNER_TEMP/superseded" ]; then result superseded "$(cat "$RUNNER_TEMP/superseded")"; exit 0; fi
-step publish-commits
-bash "$GITHUB_ACTION_PATH/scripts/publish-commits.sh"
-step publish-pr
-bash "$GITHUB_ACTION_PATH/scripts/publish-pr.sh"
-if [ -f "$RUNNER_TEMP/superseded" ]; then result superseded "$(cat "$RUNNER_TEMP/superseded")"; exit 0; fi
 step checkpoint
-# Clear the EXIT trap's marker before posting the verdict reactions, which can still fail.
-. "$GITHUB_ACTION_PATH/scripts/finish-reactions.sh"
+if [ "$AGENT" = true ]; then
+  bash "$GITHUB_ACTION_PATH/scripts/write-summary.sh"
+else
+  # Clear the EXIT trap's marker before posting the verdict reactions, which can still fail.
+  . "$GITHUB_ACTION_PATH/scripts/finish-reactions.sh"
+fi
 bash "$GITHUB_ACTION_PATH/scripts/checkpoint-review.sh"
 published=true
 result completed

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Commit working-tree changes through the Git database API so GitHub signs them as the App (Verified); git push would leave them unsigned. An unfinished git merge becomes a merge commit.
 set -eo pipefail
+# Never commit an issue fix to the default branch or update a closed PR from a discussion.
+if [[ "$AGENT" = true && "$REVIEW_SEPARATE_DISCUSSIONS" = true && ( "$HEAD_BRANCH" = "$DEFAULT_BRANCH" || "$PR_STATE" = closed ) ]]; then echo "Open a fix PR from a new branch instead." >&2; exit 1; fi
 api() { bash "$GITHUB_ACTION_PATH/scripts/retry.sh" "${@:2}" gh api "repos/$GITHUB_REPOSITORY/$1" --input - --jq .sha; }
 # Stage only the paths the fix touched; tests leave untracked artifacts such as __pycache__ behind.
 git --literal-pathspecs add -A -- "${@:2}"

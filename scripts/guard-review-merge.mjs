@@ -1,6 +1,9 @@
 // Guard normal review tool calls against accidental direct merges. This is
 // not a credential boundary: the review process intentionally has a write token.
-const deny = "Return a merge proposal in the structured verdict instead. Only the action may merge after publishing this exact head and checking the configured gate. For GraphQL reads, submit an inspectable literal query (gh api graphql -f query=...) or use the GitHub MCP read tool; opaque --input bodies are not accepted.";
+const conversation = process.env.REVIEW_SEPARATE_DISCUSSIONS === "true" && process.env.AGENT === "true";
+const deny = conversation
+  ? "Use an explicit push destination such as HEAD:refs/heads/fix. For a new branch, open a pull request. Leave the default branch and merging to the reviewers."
+  : "Return a merge proposal in the structured verdict instead. Only the action may merge after publishing this exact head and checking the configured gate. For GraphQL reads, submit an inspectable literal query (gh api graphql -f query=...) or use the GitHub MCP read tool; opaque --input bodies are not accepted.";
 const mergeMutation = /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b/;
 const mergeEndpoint = /^(?:https:\/\/api\.github\.com\/)?\/?repos\/(?:[^/\s]+\/){1,2}pulls\/[^/\s]+\/merge(?:\?.*)?$/;
 // A NUL cannot occur in a real shell argument; mark data folded from the
@@ -9,11 +12,18 @@ const literalData = "\0";
 const commands = /(?:'(?:[^']*)'|"(?:\\.|[^"\\])*"|\\.|[^\s;&|()'"\\])+/g;
 const unquote = (word) => word.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/g, (_, a, b, c) => a ?? b?.replace(/\\(["\\$\x60])/g, "$1") ?? c);
 function executable(word) { return word?.split("/").at(-1); }
+function protectedBranch(ref) {
+  const branch = ref.replace(/^\+/, "").replace(/^refs\/heads\//, "");
+  const variable = /^\$\{?(DEFAULT_BRANCH|HEAD_BRANCH|BASE)\}?$/.exec(branch);
+  const target = variable ? process.env[variable[1]] : branch;
+  return !target || target === process.env.DEFAULT_BRANCH || (process.env.PR_STATE === "closed" && target === process.env.HEAD_BRANCH);
+}
 
 function graphqlMerge(query) {
   // Ignore GraphQL block strings, ordinary strings and line comments.
   const source = query.replace(/"""(?:\\"""|[\s\S])*?"""|"(?:\\.|[^"\\])*"|#[^\r\n]*/g, " ");
-  return /\bmutation\b/.test(source) && mergeMutation.test(source);
+  // Ref mutations can target opaque node IDs. Issue tasks should push a named branch instead.
+  return /\bmutation\b/.test(source) && (mergeMutation.test(source) || (conversation && /\b(?:updateRef|updateRefs|deleteRef|createCommitOnBranch)\b/.test(source)));
 }
 
 function graphqlArgument(word) {
@@ -55,6 +65,57 @@ function inspectableGraphqlBody(body) {
 function hasInputRedirect(raw) {
   return raw.some((word) => word.replace(/'[^']*'|"(?:\\.|[^"\\])*"|\\./g, "").includes("<"));
 }
+function pushOperands(raw) {
+  const operands = [];
+  let optionValue = false;
+  for (let i = 0; i < raw.length; i++) {
+    // A shell redirect can share a word with a ref or a file descriptor.
+    const token = raw[i];
+    const redirect = Array.from(token.matchAll(/'[^']*'|"(?:\\.|[^"\\])*"|\\.|([<>]+)/g)).find(match => match[1]);
+    const prefix = token.slice(0, redirect?.index);
+    if (redirect && prefix.length + redirect[1].length === token.length) i++;
+    if (redirect && /^\d*$/.test(prefix)) continue;
+    if (optionValue) { optionValue = false; continue; }
+    const word = unquote(prefix);
+    if (!word.startsWith("-")) operands.push(word);
+    else optionValue = ["-o", "--push-option", "--receive-pack", "--exec", "--recurse-submodules"].includes(word);
+  }
+  return operands;
+}
+// curl -G puts data in the query. Only recognize simple reads: a flag value can itself
+// be "--get", and forms and uploads still write even with -G.
+function curlQuery(words) {
+  let get = false;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (word === "--get") get = true;
+    else if (/^-[fsSLiG]+$/.test(word)) get ||= word.includes("G");
+    else if (/^(?:-[dH]|--(?:data(?:-\w+)?|header|json))(?:=|$)/.test(word)) {
+      if (!word.includes("=")) i++;
+    } else if (word.startsWith("-") && !/^(?:-[dH].+|--(?:silent|show-error|fail|location))$/.test(word)) return false;
+  }
+  return get;
+}
+// gh fields imply POST unless a method is explicit. With --input, fields become query parameters,
+// so even a named branch there cannot establish the destination of a body supplied separately.
+function protectedRestWrite(name, words, method) {
+  const endpoint = words.map(word => /^(?:https:\/\/api\.github\.com\/)?\/?repos\/(?:[^/\s]+\/){1,2}(contents\/[^?]+|merges)\/?(?:\?.*)?$/.exec(word)).find(Boolean);
+  if (!endpoint) return false;
+  if (name === "curl") {
+    if (method) return true;
+    return !curlQuery(words) && words.some(w => /^(?:-[dFT]|--(?:data(?:-\w+)?|form|json|upload-file)(?:=|$))/.test(w));
+  }
+  if (words.some(w => w === "--input" || w.startsWith("--input="))) return true;
+  const fields = words.flatMap((w, i) => {
+    if (["-f", "-F", "--field", "--raw-field"].includes(w)) return [words[i + 1]];
+    return /^(?:-[fF]|--(?:raw-)?field=)(.+)/.exec(w)?.slice(1) ?? [];
+  });
+  if (!method && !fields.length) return false;
+  const key = endpoint[1] === "merges" ? "base=" : "branch=";
+  const targets = fields.filter(f => f?.startsWith(key)).map(f => f.slice(key.length));
+  return targets.length !== 1 || /[$@`]/.test(targets[0]) || protectedBranch(targets[0]);
+}
+
 function commandWords(words, depth, piped, pipedBody, raw) {
   while (words.length && (/^[A-Za-z_][A-Za-z_0-9]*=/.test(words[0]) || ["{", "env", "command", "exec", "if", "then", "else", "elif", "do", "!", "time"].includes(executable(words[0])))) words.shift();
   const name = executable(words.shift());
@@ -66,6 +127,20 @@ function commandWords(words, depth, piped, pipedBody, raw) {
     if (i >= 0 && words[i + 1]) return shellMerge(words[i + 1], depth + 1);
   }
   if (name === "merge-review.sh" || (["bash", "sh"].includes(name) && executable(words[0]) === "merge-review.sh")) return true;
+  if (conversation && name === "git") {
+    while (words[0]?.startsWith("-")) words.splice(0, ["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(words[0]) ? 2 : 1);
+    if (words.shift() !== "push") return false;
+    // With no explicit destination Git can update the tracked branch, including the default branch.
+    if (words.some(w => ["--mirror", "--all", "--branches"].includes(w))) return true;
+    const refs = pushOperands(raw.slice(raw.length - words.length)).slice(1);
+    return !refs.length || refs.some(w => {
+      // A source alone can inherit a different destination from the remote or upstream.
+      if (!w.includes(":")) return true;
+      const target = w.split(":").at(-1).replace(/^\+/, "");
+      // A short heads/<name> can resolve to refs/heads/<name> or a literal branch named heads/<name>.
+      return ["HEAD", "@"].includes(target) || target.includes("*") || protectedBranch(target) || (target.startsWith("heads/") && protectedBranch(target.slice(6)));
+    });
+  }
   if (name !== "gh" && name !== "curl") return false;
   if (name === "gh") {
     for (const [i, word] of words.entries()) {
@@ -100,7 +175,14 @@ function commandWords(words, depth, piped, pipedBody, raw) {
     const stdin = words.some((w, i) => (w === "--input" && words[i + 1] === "-") || w === "--input=-" || w.endsWith("@-"));
     if (stdin && piped.some(graphqlArgument)) return true;
   }
-  return words.some((w) => mergeEndpoint.test(w)) && Boolean(method && method !== "GET" && method !== "HEAD");
+  if (method === "GET" || method === "HEAD") return false;
+  if (conversation && protectedRestWrite(name, words, method)) return true;
+  if (!method) return false;
+  return words.some(w => {
+    if (mergeEndpoint.test(w)) return true;
+    const ref = conversation && /\/git\/refs?\/heads\/(.+?)(?:\?.*)?$/.exec(w);
+    return Boolean(ref && protectedBranch(ref[1].replace(/%2f/ig, "/")));
+  });
 }
 // Literal here-documents are data. Keep API payloads as one argument so the
 // GraphQL check sees the whole query without scanning its lines as commands.

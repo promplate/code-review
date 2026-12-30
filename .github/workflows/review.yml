@@ -11,6 +11,18 @@ on:
         description: Only repository writers may wake the agent. Checked before the run joins the review queue.
         type: boolean
         default: true
+      exclude-bots:
+        description: Ignore triggers from bot senders and keep their reviews out of live discussion updates.
+        type: boolean
+        default: false
+      separate-discussions:
+        description: Answer PR comments and reviews in a separate conversation without publishing verdicts. Each discussion or issue run handles its own trigger.
+        type: boolean
+        default: false
+      separate-issues:
+        description: Let the issue queue handle new issues that reference an active pull request.
+        type: boolean
+        default: false
       service-tier:
         description: Provider service tier for reviews, such as `ultrafast` where the model advertises it.
         type: string
@@ -102,7 +114,7 @@ jobs:
   authorize:
     # Reads only repository metadata, which every job token may read.
     permissions: {}
-    if: inputs.authorize
+    if: inputs.authorize && (!inputs.exclude-bots || github.event.sender.type != 'Bot')
     uses: $/.github/workflows/authorize.yml
     with:
       runs-on: ${{ inputs.runs-on }}
@@ -112,9 +124,12 @@ jobs:
     # A disabled check admits the run; an enabled one must have found write access.
     # A comment or review still deserves an answer on a closed target, while the other triggers have nothing left to review there;
     # a pull request closing still gets its merge reviewed.
-    if: ${{ !cancelled() && (inputs.override-instructions != '' || github.event_name == 'issue_comment' || github.event_name == 'pull_request_review' || github.event_name == 'pull_request_review_comment' || (github.event.issue.state != 'closed' && (github.event.pull_request.state != 'closed' || github.event.action == 'closed'))) && (needs.authorize.result == 'skipped' || needs.authorize.outputs.writer == 'true') }}
+    if: ${{ !cancelled() && (!inputs.exclude-bots || github.event.sender.type != 'Bot') && (inputs.override-instructions != '' || github.event_name == 'issue_comment' || github.event_name == 'pull_request_review' || github.event_name == 'pull_request_review_comment' || (github.event.issue.state != 'closed' && (github.event.pull_request.state != 'closed' || github.event.action == 'closed'))) && (needs.authorize.result == 'skipped' || needs.authorize.outputs.writer == 'true') }}
+    env:
+      REVIEW_EXCLUDE_BOTS: ${{ inputs.exclude-bots }}
+      REVIEW_SEPARATE_ISSUES: ${{ inputs.separate-issues }}
     concurrency:
-      # Runs that restore the same session queue behind one another, so the group follows the action's own session key:
+      # Discussions queue with reviews of the same PR even when they restore separate sessions:
       # `pr-<number>`, `issue-<number>` or `ref-<name>`, and an explicit key as given.
       # A run that ends up skipping still restores the session first, and unauthorized activity never reaches this job.
       group: code-review-${{ inputs.session-key || (inputs.override-instructions != '' && format('task-{0}', github.run_id)) || (github.event.client_payload.pr && format('pr-{0}', github.event.client_payload.pr)) || (github.event.inputs.pr && format('pr-{0}', github.event.inputs.pr)) || ((github.event.inputs.issue || github.event.issue.number) && (github.event.issue.pull_request && format('pr-{0}', github.event.issue.number) || format('issue-{0}', github.event.inputs.issue || github.event.issue.number))) || (github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number)) || format('ref-{0}', github.ref_name) }}
@@ -125,6 +140,7 @@ jobs:
         with:
           codex-config: ${{ secrets.codex-config || inputs.codex-config }}
           codex-auth: ${{ secrets.codex-auth }}
+          separate-discussions: ${{ inputs.separate-discussions }}
           service-tier: ${{ inputs.service-tier }}
           verdict-retries: ${{ inputs.verdict-retries }}
           merge-gate-file: ${{ inputs.merge-gate-file }}

@@ -338,6 +338,50 @@ esac
   if (override) expect(existsSync(join(setup.dir, "requests"))).toBe(false);
 });
 
+test("separate discussions are opt-in, serialized with PR reviews, and never publish a verdict", () => {
+  const action = Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8"));
+  const workflow = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/review.yml"), "utf8"));
+  expect(action.inputs["separate-discussions"].default).toBe("false");
+  expect(workflow.on.workflow_call.inputs["exclude-bots"]).toMatchObject({ type: "boolean", default: false });
+  expect(workflow.jobs.agent.if).toContain("!inputs.exclude-bots || github.event.sender.type != 'Bot'");
+  expect(workflow.jobs.agent.env.REVIEW_EXCLUDE_BOTS).toBe("${{ inputs.exclude-bots }}");
+  expect(workflow.jobs.agent.env.REVIEW_SEPARATE_ISSUES).toBe("${{ inputs.separate-issues }}");
+  expect(workflow.on.workflow_call.inputs["separate-discussions"]).toMatchObject({ type: "boolean", default: false });
+  expect(workflow.jobs.agent.steps[0].with["separate-discussions"]).toBe("${{ inputs.separate-discussions }}");
+  expect(workflow.jobs.agent.concurrency.group).not.toContain("discussion-");
+  expect(step("Resolve the review target").env.SEPARATE_DISCUSSIONS).toBe("${{ inputs.separate-discussions }}");
+  expect(step("Run codex review").env.DEFAULT_BRANCH).toBe("${{ github.event.repository.default_branch }}");
+  expect(step("Run codex review").env.EXTRA_INSTRUCTIONS).toContain("env.AGENT != 'true'");
+  for (const name of ["Open check run", "Mark PR as reviewing", "Publish check run", "Publish other commit verdicts", "Publish PR review", "Finish PR reactions", "Merge PR"]) {
+    expect(step(name).if).toContain("env.AGENT != 'true'");
+  }
+});
+
+test.each([
+  ["issue_comment", "discussion-7"], ["pull_request_review", "discussion-7"], ["pull_request_review_comment", "discussion-7"],
+  ["issue_comment", "issue-7"], ["issues", "issue-7"],
+  ["issue_comment", "discussion-key-comments-7", "comments-7"], ["pull_request_review_comment", "discussion-key-inline-7", "inline-7"],
+])("separate discussions route %s to %s and consume only the trigger", (event, key, sessionKey = "") => {
+  const issue = key === "issue-7", draft = event === "pull_request_review_comment";
+  const setup = fixture(issue ? { ...comment, issue: { number: 7 } } : event === "issue_comment" ? comment : { sender: writer, pull_request: { number: 7 } });
+  executable(setup.dir, "curl", '#!/bin/sh\ntouch "$RUNNER_TEMP/subscribed"\nexit 1');
+  executable(setup.dir, "gh", `#!/bin/sh
+[ "$2" != repos/owner/repo/git/ref/heads/feature ] || { echo '{"object":{"sha":"old"}}'; exit 0; }
+[ "$2" = repos/owner/repo/pulls/7 ] || exit 1
+echo '{"number":7,"state":"${draft ? "open" : "closed"}","draft":${draft},"head":{"ref":"feature","sha":"old","repo":{"full_name":"owner/repo"}},"base":{"ref":"main"},"user":{"login":"${draft ? setup.env.BOT_LOGIN : "writer"}"}}'`);
+  const inputs = { GITHUB_EVENT_NAME: event, SESSION_KEY: sessionKey, PR_NUMBER: "", GITHUB_REF_NAME: "main", GITHUB_SHA: "main-sha", SEPARATE_DISCUSSIONS: "true", EVENTS_URL: "https://example.test/events" };
+  const result = run("Resolve the review target", setup, inputs, root, 15000);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const env = Object.fromEntries(readFileSync(setup.env.GITHUB_ENV, "utf8").trimEnd().split("\n").map(line => line.split("=")));
+  expect(env).toMatchObject({ AGENT: "true", REVIEW_SEPARATE_DISCUSSIONS: "true", EVENTS_URL: "", SESSION_KEY: key, ISSUE_NUMBER: issue ? "7" : "", HEAD_SHA: issue ? "main-sha" : "old" });
+  expect(env.SKIP).not.toBe("true");
+  if (!issue) expect(env).toMatchObject({ PR_NUMBER: "7", PR_STATE: draft ? "open" : "closed" });
+  expect(run("Subscribe PR updates via SSE", setup, { ...inputs, ...env, ACTIVITY_ID: delivery, ACTIVITY_WRITER: "true" }).exitCode).toBe(0);
+  expect(readFileSync(join(setup.dir, "sse.jsonl"), "utf8")).toContain("id: " + delivery);
+  expect(readFileSync(setup.env.GITHUB_ENV, "utf8")).not.toContain("SSE_PID=");
+  expect(existsSync(join(setup.dir, "subscribed"))).toBe(false);
+});
+
 test("queued PR webhooks resolve the current head while retaining their original activity", () => {
   for (const kind of ["pull_request_target", "pull_request_review"]) {
     const setup = fixture({ action: "synchronize", sender: writer, pull_request: { number: 7, head: { sha: "old" } } });
@@ -349,7 +393,12 @@ case "$*" in
   *) exit 1 ;;
 esac`);
     const before = readFileSync(join(setup.dir, "event.json"), "utf8");
-    expect(run("Resolve the review target", setup, { GITHUB_EVENT_NAME: kind, CODEX_CONFIG: 'model = "deepseek-flash"' }).exitCode).toBe(0);
+    const separate = kind === "pull_request_target";
+    expect(run("Resolve the review target", setup, { GITHUB_EVENT_NAME: kind, SEPARATE_DISCUSSIONS: String(separate), CODEX_CONFIG: 'model = "deepseek-flash"' }).exitCode).toBe(0);
+    const env = readFileSync(setup.env.GITHUB_ENV, "utf8");
+    expect(env.includes("REVIEW_SEPARATE_DISCUSSIONS=true")).toBe(separate);
+    expect(env).not.toMatch(/AGENT=true|EVENTS_URL=/);
+    expect(env).toContain("SESSION_KEY=pr-7\n");
     expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toContain("HEAD_SHA=new\n");
     expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toContain("MODEL_NAME=deepseek-flash\n");
     expect(readFileSync(join(setup.dir, "github-env"), "utf8")).not.toContain("SKIP=true");
@@ -2333,7 +2382,7 @@ test("new draft handoffs preserve pending drafts restored from the session", () 
   writeFileSync(join(setup.dir, "forked-prs"), "https://github.com/owner/repo/pull/8\n");
   writeFileSync(join(setup.dir, "sessions/.github-pending-drafts"), "https://github.com/owner/repo/pull/9\n");
   const commands = step("Run codex review").run.slice(step("Run codex review").run.lastIndexOf('mkdir -p "$CODEX_HOME/sessions"'));
-  expect(Bun.spawnSync(["bash", "-eo", "pipefail", "-c", commands], { env: { ...setup.env, AGENT: "true" } }).exitCode).toBe(0);
+  expect(Bun.spawnSync(["bash", "-eo", "pipefail", "-c", commands], { env: { ...setup.env, AGENT: "true", ran: "1" } }).exitCode).toBe(0);
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *actions/artifacts/27*) echo true ;;
@@ -2344,6 +2393,61 @@ esac
 `);
   expect(run("Mark forked PRs ready", setup, { SNAPSHOT_ID: "27" }).exitCode).toBe(0);
   expect(readFileSync(join(setup.dir, "ready"), "utf8")).toBe("https://github.com/owner/repo/pull/8\nhttps://github.com/owner/repo/pull/9\n");
+});
+
+test("an unfinished conversation saves its draft without acknowledging the request or releasing it", () => {
+  const setup = fixture(), draft = "https://github.com/owner/repo/pull/8\n";
+  const script = step("Run codex review").run;
+  const finish = script.slice(script.lastIndexOf('mkdir -p "$CODEX_HOME/sessions"'));
+  const fail = () => Bun.spawnSync(["bash", "-eo", "pipefail", "-c", finish], { env: { ...setup.env, AGENT: "true", ran: "0", REVIEW_SEPARATE_DISCUSSIONS: "true" } });
+  expect(fail().exitCode).toBe(1);
+  writeFileSync(join(setup.dir, "forked-prs"), draft);
+  expect(fail().exitCode).toBe(0);
+  expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toContain("save-drafts-only=true");
+  expect(step("Mark forked PRs ready").env.SAVE_DRAFTS_ONLY).toBe("${{ steps.review.outputs.save-drafts-only }}");
+  for (const name of ["Checkpoint published review", "Write review summary"]) expect(step(name).if).toContain("steps.review.outputs.save-drafts-only != 'true'");
+  const held = run("Mark forked PRs ready", setup, { SAVE_DRAFTS_ONLY: "true", SAVED_REF: "snapshot" });
+  expect(held.exitCode).toBe(1);
+  expect(held.stdout.toString()).toContain("Conversation incomplete");
+  const pending = join(setup.dir, "sessions/.github-pending-drafts");
+  expect(existsSync(pending)).toBe(false);
+  rmSync(join(setup.dir, "forked-prs"));
+  expect(fail().exitCode).toBe(1);
+  executable(setup.dir, "gh", '#!/bin/sh\ntouch "$RUNNER_TEMP/unexpected"\nexit 1\n');
+  expect(run("Mark forked PRs ready", setup).exitCode).toBe(0);
+  expect(existsSync(join(setup.dir, "unexpected"))).toBe(false);
+  writeFileSync(join(setup.dir, "injected-deliveries.log"), "");
+  const attempt = { AGENT: "true", REVIEW_SEPARATE_DISCUSSIONS: "true" };
+  expect(run("Checkpoint published review", setup, { ...attempt, GITHUB_RUN_ID: "13" }).exitCode).toBe(0);
+  expect(existsSync(pending)).toBe(false);
+  expect(run("Checkpoint published review", setup, { ...attempt, GITHUB_RUN_ATTEMPT: "3" }).exitCode).toBe(0);
+  expect(readFileSync(pending, "utf8")).toBe(draft);
+  expect(readFileSync(join(setup.dir, "forked-prs"), "utf8")).toBe(draft);
+});
+
+test("a failed draft promotion leaves the prior receipt intact and a retry promotes each draft once", () => {
+  const setup = fixture(), draft = "https://github.com/owner/repo/pull/8\n";
+  const attempts = { AGENT: "true", REVIEW_SEPARATE_DISCUSSIONS: "true", ACTIVITY_ID: "current" };
+  const receipt = join(setup.dir, "sessions/.github-deliveries.json"), published = join(setup.dir, "sessions/.github-published-head");
+  const pending = join(setup.dir, "sessions/.github-pending-drafts");
+  writeFileSync(join(setup.dir, "injected-deliveries.log"), "previous\ncurrent\n");
+  writeFileSync(receipt, '["previous"]');
+  writeFileSync(published, "previous-head\n");
+  writeFileSync(join(setup.dir, "forked-prs"), draft);
+  const stage = () => Bun.spawnSync(["bash", join(root, "scripts/conversation-drafts.sh"), "stage"], { env: { ...setup.env, ...attempts } });
+  expect(stage().exitCode).toBe(0);
+  executable(setup.dir, "sort", "#!/bin/sh\nexit 1\n");
+  expect(run("Checkpoint published review", setup, attempts).exitCode).toBe(1);
+  expect(readFileSync(receipt, "utf8")).toBe('["previous"]');
+  expect(readFileSync(published, "utf8")).toBe("previous-head\n");
+  expect(existsSync(pending)).toBe(false);
+  rmSync(join(setup.dir, "sort"));
+  expect(run("Checkpoint published review", setup, attempts).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(receipt, "utf8"))).toEqual(["previous", "current"]);
+  expect(readFileSync(pending, "utf8")).toBe(draft);
+  expect(stage().exitCode).toBe(0);
+  expect(run("Checkpoint published review", setup, attempts).exitCode).toBe(0);
+  expect(readFileSync(pending, "utf8")).toBe(draft);
 });
 
 test("a consumed retry still releases its cached pending drafts", () => {
