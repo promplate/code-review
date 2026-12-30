@@ -355,6 +355,27 @@ test("a tool round carries new activity before the verdict and leaves nothing fo
   expect(stop.stdout.toString()).toBe("");
 });
 
+test.each(["UserPromptSubmit", "Stop"])("%s defers whole events and their receipts across hook calls on an unchanged stream", event => {
+  const { dir, env } = fixture(), stop = event === "Stop";
+  const long = "界".repeat(stop ? 2000 : 12000);
+  const stream = [long, "middle", long].map((body, i) => frame("issue_comment", { action: "created", issue: { number: 7 }, comment: { body } }, "webhook:" + i)).join("");
+  writeFileSync(join(dir, "sse.jsonl"), stream);
+  const run = (hook_event_name: string) => {
+    const result = Bun.spawnSync(["bash", join(scripts, "review-hook.sh")], { env, stdin: Buffer.from(JSON.stringify({ hook_event_name })) });
+    expect(result.exitCode).toBe(0);
+    if (!result.stdout.length) return [];
+    const payload = JSON.parse(result.stdout.toString()), message = payload.reason ?? payload.hookSpecificOutput.additionalContext;
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(stop ? 10000 : 65536);
+    return message.split("\n").slice(1, -1).map((line: string) => JSON.parse(line).comment.body);
+  };
+  const receipts = () => readFileSync(join(dir, "injected-deliveries.log"), "utf8").trim().split("\n");
+  expect(run(event)).toEqual([long, "middle"]);
+  expect(receipts()).toEqual(["webhook:0", "webhook:1"]);
+  expect(run(stop ? "Stop" : "PostToolUse")).toEqual([long]);
+  expect(receipts()).toEqual(["webhook:0", "webhook:1", "webhook:2"]);
+  expect(run("Stop")).toEqual([]);
+});
+
 test("the activity that started the run is not injected a second time", () => {
   const setup = fixture();
   writeFileSync(join(setup.dir, "codex.jsonl"), "");
@@ -1438,7 +1459,10 @@ test("a long review thread stays intact outside the exec argument", () => {
   // Shift the three-byte characters across jq's read boundaries.
   for (const prefix of ["", "a", "ab"]) {
     const { output } = runHook(frame(event, body, prefix + "delivery"));
-    expect(JSON.parse(JSON.parse(output).reason.split("\n")[1])).toEqual(trigger);
+    const { reason } = JSON.parse(output);
+    expect(Buffer.byteLength(reason)).toBeLessThanOrEqual(10000);
+    const file = reason.match(/Read the full GitHub activity at (.*\.jsonl) before continuing\./)[1];
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(trigger);
   }
 });
 
@@ -2953,6 +2977,7 @@ test("the catalog input overrides TOML keys without changing other values", () =
     expect(actual.developer_instructions).toBe((Bun.TOML.parse(config) as any).developer_instructions);
     expect(actual.mcp_servers.other).toEqual({ command: "custom" });
     expect(actual.mcp_servers.gh).toMatchObject(ghServer);
+    for (const name of ["UserPromptSubmit", "PostToolUse"]) expect(actual.hooks[name][0].hooks[0].additionalContextLimit).toBe(0);
     expect(actual.hooks.Stop[0].hooks[0].command).toBe('bash "$GITHUB_ACTION_PATH/scripts/review-hook.sh"');
   }
 });
