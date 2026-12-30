@@ -82,12 +82,29 @@ function pushOperands(raw) {
   }
   return operands;
 }
+// curl -G puts data in the query. Only recognize simple reads: a flag value can itself
+// be "--get", and forms and uploads still write even with -G.
+function curlQuery(words) {
+  let get = false;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (word === "--get") get = true;
+    else if (/^-[fsSLiG]+$/.test(word)) get ||= word.includes("G");
+    else if (/^(?:-[dH]|--(?:data(?:-\w+)?|header|json))(?:=|$)/.test(word)) {
+      if (!word.includes("=")) i++;
+    } else if (word.startsWith("-") && !/^(?:-[dH].+|--(?:silent|show-error|fail|location))$/.test(word)) return false;
+  }
+  return get;
+}
 // gh fields imply POST unless a method is explicit. With --input, fields become query parameters,
 // so even a named branch there cannot establish the destination of a body supplied separately.
 function protectedRestWrite(name, words, method) {
   const endpoint = words.map(word => /^(?:https:\/\/api\.github\.com\/)?\/?repos\/(?:[^/\s]+\/){1,2}(contents\/[^?]+|merges)\/?(?:\?.*)?$/.exec(word)).find(Boolean);
   if (!endpoint) return false;
-  if (name === "curl") return Boolean(method || words.some(w => /^(?:-[dFT]|--(?:data(?:-\w+)?|form|json|upload-file)(?:=|$))/.test(w)));
+  if (name === "curl") {
+    if (method) return true;
+    return !curlQuery(words) && words.some(w => /^(?:-[dFT]|--(?:data(?:-\w+)?|form|json|upload-file)(?:=|$))/.test(w));
+  }
   if (words.some(w => w === "--input" || w.startsWith("--input="))) return true;
   const fields = words.flatMap((w, i) => {
     if (["-f", "-F", "--field", "--raw-field"].includes(w)) return [words[i + 1]];

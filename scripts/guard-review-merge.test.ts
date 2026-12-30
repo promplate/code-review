@@ -164,6 +164,17 @@ test("conversation API writes require an explicit, unprotected destination", () 
   expect(run(bash("gh api repos/o/r/contents/a.md -X PUT -f branch=fix"), { ...env, PR_STATE: "closed", HEAD_BRANCH: "fix" })?.permissionDecision).toBe("deny");
 });
 
+test("curl can read repository contents with query parameters during a conversation", () => {
+  const env = { REVIEW_SEPARATE_DISCUSSIONS: "true", AGENT: "true", DEFAULT_BRANCH: "main" };
+  const request = (args: string) => run(bash(`curl ${args} https://api.github.com/repos/o/r/contents/a.md`), env);
+  for (const args of ["-G --data-urlencode ref=main", "-G --data-urlencode=ref=main", "--get -d ref=main", "-fsSG -H 'Accept: application/json' --data ref=main"]) {
+    expect(request(args), args).toBeUndefined();
+  }
+  for (const args of ["-d ref=main", "-G -X PUT -d ref=main", "--get --no-get -d ref=main", "-d --get", "-G -F ref=main", "--get -T file"]) {
+    expect(request(args)?.permissionDecision, args).toBe("deny");
+  }
+});
+
 test.each([" 2>&1", ">push.log", " > push.log", " 2>/dev/null", " < /dev/null", " -o notify", " --push-option notify", " --recurse-submodules check"])("push destinations are independent of %s", extra => {
   const issue = { REVIEW_SEPARATE_DISCUSSIONS: "true", AGENT: "true", DEFAULT_BRANCH: "main" };
   for (const [ref, decision] of [["", "deny"], [" HEAD:main", "deny"], [" HEAD:fix", undefined]]) {
