@@ -338,6 +338,46 @@ esac
   if (override) expect(existsSync(join(setup.dir, "requests"))).toBe(false);
 });
 
+test("separate discussions are opt-in, serialized with PR reviews, and never publish a verdict", () => {
+  const action = Bun.YAML.parse(readFileSync(join(root, "action.yml"), "utf8"));
+  const workflow = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/review.yml"), "utf8"));
+  expect(action.inputs["separate-discussions"].default).toBe("false");
+  expect(workflow.on.workflow_call.inputs["exclude-bots"]).toMatchObject({ type: "boolean", default: false });
+  expect(workflow.jobs.agent.if).toContain("!inputs.exclude-bots || github.event.sender.type != 'Bot'");
+  expect(workflow.jobs.agent.env.REVIEW_EXCLUDE_BOTS).toBe("${{ inputs.exclude-bots }}");
+  expect(workflow.jobs.agent.env.REVIEW_SEPARATE_ISSUES).toBe("${{ inputs.separate-issues }}");
+  expect(workflow.on.workflow_call.inputs["separate-discussions"]).toMatchObject({ type: "boolean", default: false });
+  expect(workflow.jobs.agent.steps[0].with["separate-discussions"]).toBe("${{ inputs.separate-discussions }}");
+  expect(workflow.jobs.agent.concurrency.group).not.toContain("discussion-");
+  expect(step("Resolve the review target").env.SEPARATE_DISCUSSIONS).toBe("${{ inputs.separate-discussions }}");
+  expect(step("Run codex review").env.EXTRA_INSTRUCTIONS).toContain("env.AGENT != 'true'");
+  for (const name of ["Open check run", "Mark PR as reviewing", "Publish check run", "Publish other commit verdicts", "Publish PR review", "Finish PR reactions", "Merge PR"]) {
+    expect(step(name).if).toContain("env.AGENT != 'true'");
+  }
+});
+
+test.each([
+  ["issue_comment", "discussion-7"], ["pull_request_review", "discussion-7"], ["pull_request_review_comment", "discussion-7"],
+  ["issue_comment", "issue-7"], ["issues", "issue-7"],
+])("separate discussions route %s to %s and consume only the trigger", (event, key) => {
+  const issue = key === "issue-7";
+  const setup = fixture(issue ? { ...comment, issue: { number: 7 } } : event === "issue_comment" ? comment : { sender: writer, pull_request: { number: 7 } });
+  executable(setup.dir, "curl", '#!/bin/sh\ntouch "$RUNNER_TEMP/subscribed"\nexit 1');
+  executable(setup.dir, "gh", `#!/bin/sh
+[ "$2" = repos/owner/repo/pulls/7 ] || exit 1
+echo '{"number":7,"state":"closed","head":{"ref":"deleted","sha":"old","repo":{"full_name":"owner/repo"}},"base":{"ref":"main"},"user":{"login":"writer"}}'`);
+  const inputs = { GITHUB_EVENT_NAME: event, SESSION_KEY: "", PR_NUMBER: "", GITHUB_REF_NAME: "main", GITHUB_SHA: "main-sha", SEPARATE_DISCUSSIONS: "true", EVENTS_URL: "https://example.test/events" };
+  const result = run("Resolve the review target", setup, inputs, root, 15000);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const env = Object.fromEntries(readFileSync(setup.env.GITHUB_ENV, "utf8").trimEnd().split("\n").map(line => line.split("=")));
+  expect(env).toMatchObject({ AGENT: "true", REVIEW_SEPARATE_DISCUSSIONS: "true", EVENTS_URL: "", SESSION_KEY: key, ISSUE_NUMBER: issue ? "7" : "", HEAD_SHA: issue ? "main-sha" : "old" });
+  if (!issue) expect(env).toMatchObject({ PR_NUMBER: "7", PR_STATE: "closed" });
+  expect(run("Subscribe PR updates via SSE", setup, { ...inputs, ...env, ACTIVITY_ID: delivery, ACTIVITY_WRITER: "true" }).exitCode).toBe(0);
+  expect(readFileSync(join(setup.dir, "sse.jsonl"), "utf8")).toContain("id: " + delivery);
+  expect(readFileSync(setup.env.GITHUB_ENV, "utf8")).not.toContain("SSE_PID=");
+  expect(existsSync(join(setup.dir, "subscribed"))).toBe(false);
+});
+
 test("queued PR webhooks resolve the current head while retaining their original activity", () => {
   for (const kind of ["pull_request_target", "pull_request_review"]) {
     const setup = fixture({ action: "synchronize", sender: writer, pull_request: { number: 7, head: { sha: "old" } } });
@@ -349,7 +389,12 @@ case "$*" in
   *) exit 1 ;;
 esac`);
     const before = readFileSync(join(setup.dir, "event.json"), "utf8");
-    expect(run("Resolve the review target", setup, { GITHUB_EVENT_NAME: kind, CODEX_CONFIG: 'model = "deepseek-flash"' }).exitCode).toBe(0);
+    const separate = kind === "pull_request_target";
+    expect(run("Resolve the review target", setup, { GITHUB_EVENT_NAME: kind, SEPARATE_DISCUSSIONS: String(separate), CODEX_CONFIG: 'model = "deepseek-flash"' }).exitCode).toBe(0);
+    const env = readFileSync(setup.env.GITHUB_ENV, "utf8");
+    expect(env.includes("REVIEW_SEPARATE_DISCUSSIONS=true")).toBe(separate);
+    expect(env).not.toMatch(/AGENT=true|EVENTS_URL=/);
+    expect(env).toContain("SESSION_KEY=pr-7\n");
     expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toContain("HEAD_SHA=new\n");
     expect(readFileSync(join(setup.dir, "github-env"), "utf8")).toContain("MODEL_NAME=deepseek-flash\n");
     expect(readFileSync(join(setup.dir, "github-env"), "utf8")).not.toContain("SKIP=true");
