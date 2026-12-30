@@ -1,6 +1,6 @@
 // Invoked in the private staging directory by session-ref.sh.
 import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { validateFiles } from "./session-ref-crypto";
 import { decodeFrame, maxFrame, sessionJsonl } from "./session-ref-format";
@@ -33,12 +33,13 @@ function nextChunk() {
   if (!header.length) return;
   const lf = header.indexOf(10);
   // Early snapshots copied metadata files with their executable bit. Only restore the bytes.
-  const match = lf >= 0 && /^100(?:644|755) chunks\/([0-9a-f]{64})\/[0-9]{6,8}(?:-[0-9]{8})?(?:\.([1-9][0-9]{0,7})\.zst)? blob ([0-9]+)$/.exec(header.toString("utf8", 0, lf));
-  if (!match || !Number.isSafeInteger(Number(match[3]))) throw new Error("Invalid session snapshot chunk");
+  const match = lf >= 0 && /^100(?:644|755) (chunks\/([0-9a-f]{64})\/[0-9]{6,8}(?:-[0-9]{8})?(?:\.([1-9][0-9]{0,7})\.zst)?) blob ([0-9]+)$/.exec(header.toString("utf8", 0, lf));
+  if (!match || !Number.isSafeInteger(Number(match[4]))) throw new Error("Invalid session snapshot chunk");
   start += lf + 1;
-  return { id: match[1], raw: Number(match[2] ?? 0), size: Number(match[3]) };
+  return { path: match[1], id: match[2], raw: Number(match[3] ?? 0), size: Number(match[4]) };
 }
 
+const prefixes: [string, string][] = [];
 let chunk = nextChunk();
 for (const file of files) {
   const path = join("restore", file.path);
@@ -63,6 +64,9 @@ for (const file of files) {
         hash.update(plain);
         start += bytes.length; left -= bytes.length;
       }
+      // Copying the running file hash avoids a second pass over the decompressed bytes.
+      // Bound the optional index even when a v4 snapshot inherited thousands of tiny legacy chunks.
+      if (compressed && process.env.GIT_OBJECT_DIRECTORY && prefixes.length < 65_536) prefixes.push([chunk.path, hash.copy().digest("hex")]);
       // Git appends one LF after each blob, even if its contents already end in LF.
       if (peek()[0] !== 10) throw new Error("Missing session snapshot chunk terminator");
       start++;
@@ -72,3 +76,4 @@ for (const file of files) {
   if (size !== file.size || hash.digest("hex") !== file.sha256) throw new Error("Session snapshot file digest mismatch");
 }
 if (chunk) throw new Error("Unexpected session snapshot chunks");
+if (prefixes.length) writeFileSync("prefixes", JSON.stringify(prefixes));

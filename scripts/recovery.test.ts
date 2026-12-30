@@ -535,6 +535,7 @@ test("every publication precedes checkpointing and snapshot upload, while merge 
   expect(subscribe).toBeLessThan(index("Find the session snapshot ref"));
   expect(index("Restore the session snapshot from its ref")).toBeLessThan(index("Skip activity another review already handled"));
   expect(step("Save the session snapshot to its ref").env.SESSION_REF_BASE).toBe(`\${{ steps.${restored.id}.outputs.commit }}`);
+  expect(step("Save the session snapshot to its ref").env.SESSION_REF_PREFIXES).toBe(`\${{ steps.${restored.id}.outputs.prefixes }}`);
   expect(index("Restore the session snapshot from its ref")).toBeLessThan(index("Run codex review"));
   expect(index("Restore the session to fork from its ref")).toBeLessThan(index("Run codex review"));
   expect(restored["continue-on-error"]).not.toBe(true);

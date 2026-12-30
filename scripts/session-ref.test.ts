@@ -187,6 +187,41 @@ test("at 128 MiB only session JSONL switches to zstd and new cuts target 8 MiB",
   expect(statSync(join(dest, relative(f.home, filler))).size).toBe(statSync(filler).size);
 }, 30_000);
 
+test("a verified v4 restore can reuse old blobs while saving edits and completing partial lines", () => {
+  const f = fixture(), env = { ...f.env, SESSION_REF_CACHE: join(f.root, "cache") }, dest = join(f.root, "restored"), log = join(f.root, "reused");
+  const path = relative(f.home, f.rollout), filler = join(f.rollout, "..", "empty.jsonl");
+  writeFileSync(f.rollout, "one\n");
+  truncateSync(filler, 128 * MiB);
+  expect(run(["save", "session-1"], f.env).status).toBe(0);
+  const base = commitIn(f), first = chunksFor(f, base)[0].id;
+  expect(run(["restore", "session-1", dest, base], { ...env, GITHUB_OUTPUT: join(f.root, "read") }).status).toBe(0);
+  const prefixes = readFileSync(join(f.root, "read"), "utf8").match(/^prefixes=(.+)$/m)![1];
+  expect(prefixes).toStartWith(base + "-");
+  const wrapped = instrumentGit(f, `case " $* " in *" update-index --index-info "*)
+    tee "$INDEX_LOG" | "$FIXTURE_GIT" "$@"; exit $? ;;
+esac`);
+  const save = { ...env, ...wrapped, CODEX_HOME: dest, SESSION_REF_BASE: base, SESSION_REF_PREFIXES: prefixes, INDEX_LOG: log, GITHUB_OUTPUT: join(f.root, "saved") };
+  // A changed or stale cache must not authorize an index entry, even for a no-op save.
+  const cache = join(env.SESSION_REF_CACHE, readdirSync(env.SESSION_REF_CACHE)[0], "prefixes-" + prefixes.split("-")[1]), saved = readFileSync(cache);
+  appendFileSync(cache, " ");
+  expect(run(["save", "session-1"], save).status).toBe(0);
+  expect(commitIn(f, "saved")).toBe(base);
+  expect(existsSync(log)).toBe(false);
+  writeFileSync(cache, saved);
+  appendFileSync(join(dest, path), "two\n");
+  appendFileSync(join(dest, relative(f.home, filler)), "end\n");
+  expect(run(["save", "session-1"], save).status).toBe(0);
+  expect(readFileSync(log, "utf8")).toContain(first);
+  expect(readFileSync(log, "utf8")).toContain("00000000-00000000.");
+  const next = join(f.root, "next"), out = join(f.root, "next-read");
+  expect(run(["restore", "session-1", next], { ...env, GITHUB_OUTPUT: out }).status).toBe(0);
+  expect(readFileSync(join(next, path), "utf8")).toBe("one\ntwo\n");
+  writeFileSync(join(next, path), "ONE\ntwo\n");
+  expect(run(["save", "session-1"], { ...save, CODEX_HOME: next, SESSION_REF_BASE: commitIn(f, "next-read"), SESSION_REF_PREFIXES: readFileSync(out, "utf8").match(/^prefixes=(.+)$/m)![1] }).status).toBe(0);
+  expect(readFileSync(log, "utf8")).not.toContain(first);
+  expect(readFileSync(join(restoreTo(f, "last"), path), "utf8")).toBe("ONE\ntwo\n");
+}, 30_000);
+
 test("zstd blocks must decode to exactly their bounded length and consume the whole blob", () => {
   const frame = Buffer.from(Bun.zstdCompressSync(Buffer.alloc(8192)));
   for (const size of [0, 8191, 8193, maxChunk + 1]) expect(() => decodeFrame(frame, size)).toThrow();
