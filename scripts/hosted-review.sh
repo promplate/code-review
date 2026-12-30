@@ -40,7 +40,7 @@ if [ -n "${ISSUE_NUMBER:-}" ] || [[ "$SESSION_KEY" == discussion-* ]]; then
   # Keep the caller's delivery ID for manual retries before activity.mjs derives the receipt.
   # Legacy hashes can repeat across requests, so leave those to the receipt fallback.
   [[ "$ACTIVITY_ID" =~ ^[0-9a-f]{40}$ ]] || export REVIEW_REQUEST_ID="${REVIEW_REQUEST_ID:-$ACTIVITY_ID}"
-  unset EXTRA_INSTRUCTIONS EVENTS_URL
+  unset EXTRA_INSTRUCTIONS EVENTS_URL ACTIVITY_BATCH_PATH
 else
   [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$EVENT_NAME" != issues ]] || invalid_target
   if [[ "$REVIEW_SEPARATE_DISCUSSIONS" = true && "$EVENT_NAME" =~ ^(issue_comment|pull_request_review|pull_request_review_comment)$ ]]; then invalid_target; fi
@@ -54,8 +54,8 @@ export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary.md"
 export UV_CACHE_DIR="$RUNNER_TEMP/uv/cache" UV_TOOL_DIR="$RUNNER_TEMP/uv/tools" UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/uv/python"
 mkdir -p "$CODEX_HOME/sessions" "$RUNNER_TEMP"
 umask 077
-rm -f "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/result.json" "$RUNNER_TEMP/check-publication-attempted" "$RUNNER_TEMP"/sse-replay.{cursor,ready,gap,scanned}
-SSE_PID= configure_error= review_started=false published=false check_published=false check_started=false
+rm -f "$RUNNER_TEMP/superseded" "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/result.json" "$RUNNER_TEMP/queued-receipts.json" "$RUNNER_TEMP/check-publication-attempted" "$RUNNER_TEMP"/sse-replay.{cursor,ready,gap,scanned}
+SSE_PID= configure_error= review_started=false published=false check_published=false check_started=false covered='[]'
 # Optional progress index for callers that redirect stdout and stderr to a file. The
 # newline makes each boundary safe for line-oriented readers and credential masking.
 # Keep the timestamp with the boundary so hosts do not infer transitions from polling.
@@ -68,7 +68,8 @@ step() {
 retry() { bash "$GITHUB_ACTION_PATH/scripts/retry.sh" "$@"; }
 result() {
   jq -n --arg status "$1" --arg sha "$HEAD_SHA" --arg current "${2:-}" --arg check "${CHECK_ID:-}" --argjson published "$published" \
-    '{status: $status, headSha: $sha, currentHead: (if $current == "" then null else $current end), checkId: $check, published: $published}' > "$RUNNER_TEMP/result.json"
+    --argjson covered "$covered" '{status: $status, headSha: $sha, currentHead: (if $current == "" then null else $current end), checkId: $check, published: $published}
+    + (if $status == "completed" and ($covered | length) > 0 then {coveredDeliveries: $covered} else {} end)' > "$RUNNER_TEMP/result.json"
 }
 finish_without_review() {
   if [ -n "${CHECK_ID:-}" ]; then
@@ -134,7 +135,9 @@ if [ "$AGENT" != true ]; then
   export CHECK_ID
   . "$GITHUB_ACTION_PATH/scripts/mark-review.sh"
 fi
-jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event "$GITHUB_EVENT_NAME" --arg delivery "$ACTIVITY_ID" --arg id "$ACTIVITY_ID" --argjson writer "${ACTIVITY_WRITER:-false}" --rawfile body "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/sse.jsonl"
+# Only frame zero is in the prompt. Give the hook the backlog before the subscriber can append live activity.
+jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event "$GITHUB_EVENT_NAME" --arg delivery "$ACTIVITY_ID" --arg id "$ACTIVITY_ID" \
+  --argjson writer "${ACTIVITY_WRITER:-false}" --rawfile body "$GITHUB_EVENT_PATH" --slurpfile batch "${ACTIVITY_BATCH_PATH:-/dev/null}" > "$RUNNER_TEMP/sse.jsonl"
 rm -f -- "$RUNNER_TEMP/sse-response"
 if [ -n "${EVENTS_URL:-}" ]; then
   bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" > "$RUNNER_TEMP/sse.err" 2>&1 & SSE_PID=$!
@@ -175,5 +178,9 @@ else
   . "$GITHUB_ACTION_PATH/scripts/finish-reactions.sh"
 fi
 bash "$GITHUB_ACTION_PATH/scripts/checkpoint-review.sh"
+if [ -n "${ACTIVITY_BATCH_PATH:-}" ] && [ -s "$RUNNER_TEMP/queued-receipts.json" ] && [ "$(cat "$CODEX_HOME/sessions/.github-published-head" 2>/dev/null)" = "$HEAD_SHA" ]; then
+  # The bounded checkpoint can evict receipts during a long review.
+  covered=$(jq -c --slurpfile saved "$CODEX_HOME/sessions/.github-deliveries.json" '[.[] | select(.id as $id | $saved[0] | index($id)) | .delivery]' "$RUNNER_TEMP/queued-receipts.json")
+fi
 published=true
 result completed

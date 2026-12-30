@@ -48,8 +48,8 @@ try {
   }
   // A synchronize can announce a move away from the checkout before the first push arrives.
   let moved = false, pushed = false;
-  const fresh = [], events = [];
-  for (const { context, workflow, body, delivery, receivedAt, echo } of candidates) {
+  const fresh = [], events = [], batch = [];
+  for (const { context, workflow, body, delivery, receivedAt, echo, queued } of candidates) {
     const push = context.event === "push", synchronize = context.event === "pull_request" && context.action === "synchronize";
     const head = push ? context.after : synchronize ? context.pull_request.head.sha : null;
     const trigger = delivery === process.env.ACTIVITY_ID;
@@ -59,6 +59,7 @@ try {
     if (push) pushed = true;
     if (head && head !== process.env.HEAD_SHA) moved = true;
     const id = activityId(context.event, JSON.parse(body), delivery, receivedAt);
+    if (queued) batch.push({ delivery, id });
     if (recorded(seen, id)) continue;
     // Remember even a second delivery of the current revision, so rescanning it after the next change cannot undo that change.
     if (!duplicate && !consumed(seen, id)) events.push({ context, workflow });
@@ -88,6 +89,7 @@ try {
   }
   // A crash after output may repeat an event, but cannot suppress an undelivered one.
   appendFileSync(receipts, lines(fresh));
+  if (batch.length) writeFileSync(join(dir, "queued-receipts.json"), JSON.stringify(batch));
   writeFileSync(join(dir, "injected.size"), size + "\n");
   // Only a quiet Stop can authorize publication; a Stop with new context asks for another turn.
   if (stop && caughtUp && !delivered.length) writeFileSync(join(dir, "sse-replay.scanned"), caughtUp);
