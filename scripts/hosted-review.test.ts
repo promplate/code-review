@@ -1117,17 +1117,20 @@ test.each(["moved", "closed-during-review", "publish-fails", "unread", "evicted"
 
 test("an earlier read-only review cannot consume a user push, but duplicate verification skips a published fix", () => {
   const setup = fixture();
-  mkdirSync(join(setup.state, "sessions"), { recursive: true });
-  writeFileSync(join(setup.state, "sessions/.github-published-head"), setup.head + "\n");
+  const push = JSON.stringify({ action: "synchronize", sender: { login: "author", type: "User" }, pull_request: { number: 7, head: { sha: setup.head } } });
+  const batch = join(setup.temp, "batch.json");
+  writeFileSync(batch, JSON.stringify([{ event: "pull_request", delivery: "webhook:push", body: push, writer: false }]));
+  expect(setup.run({ REVIEW_FIX_MODE: "report", ACTIVITY_BATCH_PATH: batch }).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8"))).not.toHaveProperty("coveredDeliveries");
   const result = (mode: string, delivery: string) => {
     expect(setup.run({ REVIEW_FIX_MODE: mode, ACTIVITY_ID: delivery }).exitCode).toBe(0);
     return JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status;
   };
   expect(result("verify", "head:" + setup.head)).toBe("skipped");
-  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "synchronize", sender: { login: "author", type: "User" }, pull_request: { number: 7, head: { sha: setup.head } } }));
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, push);
   expect(result("once", "webhook:push")).toBe("completed");
   expect(result("once", "webhook:duplicate")).toBe("skipped");
-});
+}, 30_000);
 
 test("a synchronize replay for a published head is skipped, while a new edit still reviews", () => {
   const setup=fixture();

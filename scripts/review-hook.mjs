@@ -78,7 +78,9 @@ try {
       remaining -= bytes;
       events.push({ context, workflow, line });
     }
-    if (queued) batch.push({ delivery, id });
+    // Read-only reviews can see a user's push, but only its own job can authorize the first fix on that head.
+    const needsFixPass = synchronize && context.sender?.type === "User" && ["report", "verify"].includes(process.env.REVIEW_FIX_MODE);
+    if (queued && !needsFixPass) batch.push({ delivery, id });
     if (known) continue;
     // Remember even a second delivery of the current revision, so rescanning it after the next change cannot undo that change.
     seen.add(id);
