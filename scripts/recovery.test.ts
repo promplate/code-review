@@ -2382,7 +2382,7 @@ test("new draft handoffs preserve pending drafts restored from the session", () 
   writeFileSync(join(setup.dir, "forked-prs"), "https://github.com/owner/repo/pull/8\n");
   writeFileSync(join(setup.dir, "sessions/.github-pending-drafts"), "https://github.com/owner/repo/pull/9\n");
   const commands = step("Run codex review").run.slice(step("Run codex review").run.lastIndexOf('mkdir -p "$CODEX_HOME/sessions"'));
-  expect(Bun.spawnSync(["bash", "-eo", "pipefail", "-c", commands], { env: { ...setup.env, AGENT: "true" } }).exitCode).toBe(0);
+  expect(Bun.spawnSync(["bash", "-eo", "pipefail", "-c", commands], { env: { ...setup.env, AGENT: "true", ran: "1" } }).exitCode).toBe(0);
   executable(setup.dir, "gh", `#!/bin/sh
 case "$*" in
   *actions/artifacts/27*) echo true ;;
@@ -2393,6 +2393,23 @@ esac
 `);
   expect(run("Mark forked PRs ready", setup, { SNAPSHOT_ID: "27" }).exitCode).toBe(0);
   expect(readFileSync(join(setup.dir, "ready"), "utf8")).toBe("https://github.com/owner/repo/pull/8\nhttps://github.com/owner/repo/pull/9\n");
+});
+
+test("an unfinished conversation saves its draft without acknowledging the request or releasing it", () => {
+  const setup = fixture(), draft = "https://github.com/owner/repo/pull/8\n";
+  const script = step("Run codex review").run;
+  const finish = script.slice(script.lastIndexOf('mkdir -p "$CODEX_HOME/sessions"'));
+  const fail = () => Bun.spawnSync(["bash", "-eo", "pipefail", "-c", finish], { env: { ...setup.env, AGENT: "true", ran: "0", REVIEW_SEPARATE_DISCUSSIONS: "true" } });
+  expect(fail().exitCode).toBe(1);
+  writeFileSync(join(setup.dir, "forked-prs"), draft);
+  expect(fail().exitCode).toBe(0);
+  expect(readFileSync(setup.env.GITHUB_OUTPUT, "utf8")).toContain("save-drafts-only=true");
+  expect(step("Mark forked PRs ready").env.SAVE_DRAFTS_ONLY).toBe("${{ steps.review.outputs.save-drafts-only }}");
+  for (const name of ["Checkpoint published review", "Write review summary"]) expect(step(name).if).toContain("steps.review.outputs.save-drafts-only != 'true'");
+  const held = run("Mark forked PRs ready", setup, { SAVE_DRAFTS_ONLY: "true", SAVED_REF: "snapshot" });
+  expect(held.exitCode).toBe(1);
+  expect(held.stdout.toString()).toContain("Conversation incomplete");
+  expect(readFileSync(join(setup.dir, "sessions/.github-pending-drafts"), "utf8")).toBe(draft);
 });
 
 test("a consumed retry still releases its cached pending drafts", () => {

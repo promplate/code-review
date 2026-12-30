@@ -826,12 +826,12 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/scripts/finish-reactions.sh"
 
     - name: Write review summary
-      if: steps.app-token.outputs.skip != 'true' && (env.SUPERSEDED != 'true' && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (env.SUPERSEDED != 'true' && env.SKIP != 'true' && steps.review.outputs.save-drafts-only != 'true')
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/scripts/write-summary.sh"
 
     - name: Checkpoint published review
-      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SKIP != 'true' && steps.review.outputs.save-drafts-only != 'true')
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/scripts/checkpoint-review.sh"
 
@@ -974,12 +974,15 @@ runs:
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         SNAPSHOT_ID: ${{ steps.save-session.outputs.artifact-id }}
+        SAVE_DRAFTS_ONLY: ${{ steps.review.outputs.save-drafts-only }}
         SAVED_REF: ${{ steps.save-session-ref.outputs.commit }}
         CACHE_HIT: ${{ steps.saved-cache.outputs.cache-hit }}
         RESTORED_CACHE: ${{ steps.selected-cache.outputs.cache-matched-key != '' }}
         SESSION_STORAGE_TYPE: ${{ steps.storage.outputs.type }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
+        # Do not consume the trigger or publish partial work when a conversation still needs a retry.
+        [ "$SAVE_DRAFTS_ONLY" != true ] || { echo "::error::Conversation incomplete. Retry before releasing drafts."; exit 1; }
         [ -n "$CODEX_HOME" ] || exit 0
         opened=$(if [ -f "$RUNNER_TEMP/forked-prs" ]; then cat "$RUNNER_TEMP/forked-prs"; fi) || exit 1
         restored=$(if [ -f "$CODEX_HOME/sessions/.github-pending-drafts" ]; then cat "$CODEX_HOME/sessions/.github-pending-drafts"; fi) || exit 1

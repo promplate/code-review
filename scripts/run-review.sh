@@ -387,10 +387,16 @@ echo "::notice::$MODEL_NAME usage: $detail$suffix"
 # The review's own lines still reach the summary captured before Codex could touch it.
 [ -z "$STEP_SUMMARY" ] || GITHUB_STEP_SUMMARY=$STEP_SUMMARY
 echo "**$MODEL_NAME usage** — $detail" >> "$GITHUB_STEP_SUMMARY"
-[ "$AGENT" != true ] || [ "$ran" = 1 ] || { echo "::error::Codex failed before completing the task."; exit 1; }
 # Draft fix PRs opened during the review outlive this runner; keep their URLs beside the session so a retry can still mark them ready.
 mkdir -p "$CODEX_HOME/sessions"
 [ ! -s "$RUNNER_TEMP/forked-prs" ] || cat "$RUNNER_TEMP/forked-prs" >> "$CODEX_HOME/sessions/.github-pending-drafts"
+if [[ "$AGENT" = true && "$ran" != 1 ]]; then
+  echo "::error::Codex failed before completing the task."
+  # Hosted saves failed sessions too. In Actions, defer this failure just long enough to save the new draft URLs.
+  [[ "$REVIEW_HOSTED" != true && "$REVIEW_SEPARATE_DISCUSSIONS" = true && -s "$RUNNER_TEMP/forked-prs" && -n "$GITHUB_OUTPUT" ]] || exit 1
+  echo "save-drafts-only=true" >> "$GITHUB_OUTPUT"
+  exit 0
+fi
 # A verified catch-up is a runtime requirement, not something the model should infer from reconnect notices.
 [ -n "${OVERRIDE_INSTRUCTIONS:-}" ] || bash "$GITHUB_ACTION_PATH/scripts/replay-guard.sh"
 # Failing here leaves a red check the author cannot read, so the response that failed is posted where they do read.

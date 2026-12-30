@@ -665,6 +665,16 @@ test.each(["silent-once", "silent-issue"])("an empty hosted issue turn resumes o
   expect(existsSync(join(f.state, "sessions/.github-deliveries.json"))).toBe(recovered);
 }, 30_000);
 
+test("an unanswered issue keeps new drafts pending through session recovery", () => {
+  const f = fixture("silent-issue"), draft = "https://github.com/owner/repo/pull/8\n";
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
+  writeFileSync(join(f.temp, "forked-prs"), draft);
+  expect(f.run(issueEnv).exitCode).toBe(1);
+  expect(JSON.parse(readFileSync(join(f.temp, "result.json"), "utf8"))).toMatchObject({ status: "failed", published: false });
+  expect(readFileSync(join(f.state, "sessions/.github-pending-drafts"), "utf8")).toBe(draft);
+  expect(existsSync(join(f.state, "sessions/.github-deliveries.json"))).toBe(false);
+}, 30_000);
+
 test("failed hosted issue work can be retried without a check or receipt", () => {
   const f = fixture("codex-fails");
   writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
