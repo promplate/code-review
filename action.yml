@@ -179,7 +179,9 @@ runs:
           echo "REVIEW_SEPARATE_DISCUSSIONS=true" >> "$GITHUB_ENV"
           if [ "$agent" != true ] && [[ "$GITHUB_EVENT_NAME" =~ ^(issue_comment|pull_request_review|pull_request_review_comment)$ ]]; then
             [[ "$number" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing PR number for discussion."; exit 1; }
-            discussion=true SESSION_KEY=discussion-$number
+            # The queue uses the caller's explicit key, so two such queues must never save the same snapshot.
+            discussion=true
+            if [ -n "$SESSION_KEY" ]; then SESSION_KEY=discussion-key-$SESSION_KEY; else SESSION_KEY=discussion-$number; fi
             printf 'AGENT=true\nISSUE_NUMBER=\n' >> "$GITHUB_ENV"
           fi
         fi

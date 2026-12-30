@@ -208,7 +208,7 @@ Set `exclude-bots: true` on the reusable workflow to ignore triggers sent by bot
 
 If an independent workflow handles issues but the reviewer still answers PR comments, set `separate-issues: true` so an issue referencing the PR goes only to its own queue.
 
-Set `separate-discussions: true` on the reusable workflow when the caller filters comments and reviews for explicit requests. The caller decides which messages qualify. Leave `authorize: true` to require write access. Each matching PR comment, inline comment or review gets a reply task in `discussion-<number>`. The task shares the PR queue with reviews and keeps its own session. It can answer a question on a closed PR without opening a check, submitting a review or merging. Automatic reviews still receive live pushes and CI updates. Discussion and issue tasks work from their triggering delivery so a later request can queue independently.
+Set `separate-discussions: true` on the reusable workflow when the caller filters comments and reviews for explicit requests. The caller decides which messages qualify. Leave `authorize: true` to require write access. Each matching PR comment, inline comment or review gets a reply task in `discussion-<number>`, or `discussion-key-<key>` with an explicit `session-key`. The task shares the caller's queue with reviews and keeps its own session. It can answer a question on a closed PR without opening a check, submitting a review or merging. Automatic reviews still receive live pushes and CI updates. Discussion and issue tasks work from their triggering delivery so a later request can queue independently.
 
 ## Custom tasks
 
