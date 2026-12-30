@@ -1047,7 +1047,8 @@ function backlog(setup: ReturnType<typeof fixture>) {
   const review = { event: "pull_request_review", delivery: "webhook:review", writer: false, body: JSON.stringify({
     action: "submitted", sender: { login: "other[bot]", type: "Bot" }, pull_request: { number: 7, head: { sha: setup.base } }, review: { id: 4, body: "check the callee" },
   }) };
-  writeFileSync(batch, JSON.stringify([first, comment(2, "revoked", false), review]));
+  const legacy = { ...comment(4, "legacy"), delivery: "a".repeat(40) };
+  writeFileSync(batch, JSON.stringify([first, comment(2, "revoked", false), legacy, review]));
   const frame = (event: typeof first) => "data: " + JSON.stringify(event) + "\n\n";
   writeFileSync(join(setup.temp, "live"), frame(first) + frame(comment(3, "live update")));
   return { first, env: { ACTIVITY_BATCH_PATH: batch }, read: (file: string) => JSON.parse(readFileSync(join(setup.temp, file), "utf8")) };
@@ -1058,7 +1059,7 @@ test("hosted reviews inject queued activity once before live updates and return 
   expect(setup.base).not.toBe(setup.head);
   expect(setup.run(env).exitCode).toBe(0);
   const message = read("hook.json").hookSpecificOutput.additionalContext;
-  expect(message.match(/check the caller|check the callee|revoked|live update/g)).toEqual(["check the caller", "check the callee", "live update"]);
+  expect(message.match(/check the caller|check the callee|revoked|legacy|live update/g)).toEqual(["check the caller", "check the callee", "live update"]);
   expect(read("result.json").coveredDeliveries).toEqual([first.delivery, "webhook:review"]);
   writeFileSync(setup.env.GITHUB_EVENT_PATH, first.body);
   expect(setup.run({ ...env, EVENT_NAME: first.event, ACTIVITY_ID: first.delivery }).exitCode).toBe(0);

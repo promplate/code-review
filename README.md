@@ -278,7 +278,7 @@ The entry writes `$RUNNER_TEMP/result.json` with `status` (`completed`, `superse
 
 Hosted reviews use the same receipt and head checks as the action. A `synchronize` for an already published head needs no new verdict. A fresh comment or edit on that head still starts a review.
 
-For an automatic PR review, the host can set `ACTIVITY_BATCH_PATH` to a file containing a bounded, ordered JSON array of additional webhooks for that session. Each entry has `event`, a unique `delivery`, the original JSON text in `body` and a verified boolean `writer`. The trigger stays in the prompt. The hook reads the batch before live updates and applies the same filters and deduplication to both.
+For an automatic PR review, the host can set `ACTIVITY_BATCH_PATH` to a file containing a bounded, ordered JSON array of additional webhooks for that session. Each entry has `event`, a unique `delivery` (`webhook:<GitHub delivery ID>`), the original JSON text in `body` and a verified boolean `writer`. Legacy hashes stay out of batches because they can repeat. The trigger stays in the prompt. The hook reads the batch before live updates and applies the same filters and deduplication to both.
 
 After publication, `result.json` can include `coveredDeliveries` for batch entries whose receipts survived the checkpoint. Only skip those queued jobs after saving the session for the published head. Leave everything else queued, including the entire batch if the attempt failed, was superseded or skipped the review.
 
