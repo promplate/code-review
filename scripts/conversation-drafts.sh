@@ -21,7 +21,14 @@ case "$1" in
     [ -s "$held" ] || exit 0
     # Recovered drafts need proof of this attempt's snapshot too, even if this attempt opened no new PR.
     sort -u "$held" > "$opened"
-    cat "$opened" >> "$CODEX_HOME/sessions/.github-pending-drafts"
+    pending="$CODEX_HOME/sessions/.github-pending-drafts"
+    # A retry can see the same draft in both files if a previous checkpoint stopped before removing the hold.
+    next=$(mktemp "$pending.XXXXXX")
+    trap 'rm -f -- "$next"' EXIT
+    inputs=("$opened")
+    if [ -f "$pending" ]; then inputs+=("$pending"); fi
+    sort -u "${inputs[@]}" > "$next"
+    mv -f -- "$next" "$pending"
     rm -f -- "$held"
     ;;
   *) exit 1 ;;

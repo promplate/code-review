@@ -2425,6 +2425,31 @@ test("an unfinished conversation saves its draft without acknowledging the reque
   expect(readFileSync(join(setup.dir, "forked-prs"), "utf8")).toBe(draft);
 });
 
+test("a failed draft promotion leaves the prior receipt intact and a retry promotes each draft once", () => {
+  const setup = fixture(), draft = "https://github.com/owner/repo/pull/8\n";
+  const attempts = { AGENT: "true", REVIEW_SEPARATE_DISCUSSIONS: "true", ACTIVITY_ID: "current" };
+  const receipt = join(setup.dir, "sessions/.github-deliveries.json"), published = join(setup.dir, "sessions/.github-published-head");
+  const pending = join(setup.dir, "sessions/.github-pending-drafts");
+  writeFileSync(join(setup.dir, "injected-deliveries.log"), "previous\ncurrent\n");
+  writeFileSync(receipt, '["previous"]');
+  writeFileSync(published, "previous-head\n");
+  writeFileSync(join(setup.dir, "forked-prs"), draft);
+  const stage = () => Bun.spawnSync(["bash", join(root, "scripts/conversation-drafts.sh"), "stage"], { env: { ...setup.env, ...attempts } });
+  expect(stage().exitCode).toBe(0);
+  executable(setup.dir, "sort", "#!/bin/sh\nexit 1\n");
+  expect(run("Checkpoint published review", setup, attempts).exitCode).toBe(1);
+  expect(readFileSync(receipt, "utf8")).toBe('["previous"]');
+  expect(readFileSync(published, "utf8")).toBe("previous-head\n");
+  expect(existsSync(pending)).toBe(false);
+  rmSync(join(setup.dir, "sort"));
+  expect(run("Checkpoint published review", setup, attempts).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(receipt, "utf8"))).toEqual(["previous", "current"]);
+  expect(readFileSync(pending, "utf8")).toBe(draft);
+  expect(stage().exitCode).toBe(0);
+  expect(run("Checkpoint published review", setup, attempts).exitCode).toBe(0);
+  expect(readFileSync(pending, "utf8")).toBe(draft);
+});
+
 test("a consumed retry still releases its cached pending drafts", () => {
   const setup = fixture();
   executable(setup.dir, "gh", '#!/bin/sh\ncase "$*" in\n  *collaborators*) printf "write\\n" ;;\n  "pr view "*) echo true ;;\n  "pr ready "*) echo "$3" >> "$RUNNER_TEMP/ready" ;;\n  *) exit 1 ;;\nesac\n');
