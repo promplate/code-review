@@ -110,6 +110,11 @@ if [ -n "$PR_NUMBER" ]; then
   current=$(jq -r .head.sha <<< "$pr")
   if ! jq -e --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name == $repo' <<< "$pr" >/dev/null; then finish_without_review skipped; exit 0; fi
   if [ "$current" != "$HEAD_SHA" ]; then finish_without_review superseded "$current"; exit 0; fi
+  case "$REVIEW_FIX_MODE" in
+    once) echo "One automatic fix is available for this head. Platform publishes the commit." ;;
+    verify) echo "Read-only verification. This review can publish findings and checks but cannot push or merge." ;;
+    report) echo "Automatic fixes are disabled for this event." ;;
+  esac
   export HEAD_BRANCH="$(jq -r .head.ref <<< "$pr")" BASE="$(jq -r .base.ref <<< "$pr")" PR_AUTHOR="$(jq -r .user.login <<< "$pr")" PR_STATE="$(jq -r .state <<< "$pr")"
   if [ "$AGENT" != true ] && [ "$PR_AUTHOR" = "$BOT_LOGIN" ] && [ "$(jq -r .draft <<< "$pr")" = true ]; then finish_without_review skipped; exit 0; fi
 fi

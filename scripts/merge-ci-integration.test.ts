@@ -150,7 +150,7 @@ function run(scenario: string, strict = true, policy = true) {
       ...process.env, PATH: dir + ":" + process.env.PATH, RUNNER_TEMP: dir, GITHUB_ACTION_PATH: root,
       GITHUB_REPOSITORY: "promplate/platform", GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "51773582102",
       GITHUB_RUN_ATTEMPT: "1", JOB_CHECK_RUN_ID: "160056555322", PR_NUMBER: "3184", CHECK_ID: "160056680148",
-      BOT_LOGIN: "muspi-merol-review[bot]", REVIEW_ACTIONS_TOKEN: "read-only-test", REQUIRE_GREEN_CI: String(strict),
+      BOT_LOGIN: "muspi-merol-review[bot]", REVIEW_ACTIONS_TOKEN: "read-only-test", REVIEW_FIX_MODE: "", REQUIRE_GREEN_CI: String(strict),
       MERGE_CI_REQUIRED_CHECKS: ["same-workflow", "pending"].includes(scenario) ? JSON.stringify([{ name: "agent / authorize / Check write access", app_id: 15368, workflow: ".github/workflows/agent.yml" }]) : "[]", MERGE_GATE_FILE: policy ? ".github/scripts/ui-merge-gate.sh" : "",
       TEST_HEAD: head, TEST_CASE: scenario, GH_TOKEN: "", HEAD_SHA: scenario.startsWith("autofix") ? originalHead : head,
       CODEX_HOME: dir, SUPERSEDED: "false", SUCCESSOR_UNCERTAIN: "false", MERGE_GATE_EXPECTED_PR: "caller-provided-invalid",
