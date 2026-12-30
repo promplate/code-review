@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 const hook = new URL("./guard-review-merge.mjs", import.meta.url).pathname;
 const bash = (command: string) => ({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } });
-function run(input: object) {
-  const result = Bun.spawnSync([process.execPath, hook], { stdin: Buffer.from(JSON.stringify(input)), stdout: "pipe", stderr: "pipe", env: { PATH: "/usr/bin:/bin" } });
+function run(input: object, env: Record<string, string> = {}) {
+  const result = Bun.spawnSync([process.execPath, hook], { stdin: Buffer.from(JSON.stringify(input)), stdout: "pipe", stderr: "pipe", env: { PATH: "/usr/bin:/bin", ...env } });
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   const output = result.stdout.toString().trim();
   return output ? JSON.parse(output).hookSpecificOutput : undefined;
@@ -135,21 +135,42 @@ test("synthetic shell boundary: before-hook raw merge reaches CLI, after-hook ne
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("PR review config registers the prehook; custom/issue lanes do not", () => {
+test("hosted issue work keeps the default branch intact and can propose a fix from another branch", () => {
+  const issue = { REVIEW_SEPARATE_DISCUSSIONS: "true", AGENT: "true", ISSUE_NUMBER: "7", DEFAULT_BRANCH: "release/main" };
+  for (const command of ["git push origin release/main", "git -C fix push origin +HEAD:refs/heads/release/main", "git push origin HEAD:$BASE", "gh api -X PATCH repos/o/r/git/refs/heads/release%2Fmain -f sha=abc", "curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/release/main"]) {
+    expect(run(bash(command), issue), command).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("new branch") });
+    expect(run(bash(command)), command).toBeUndefined();
+  }
+  for (const command of ["git push origin fix/branch", "git push origin release/main:fix/branch", "gh pr create --base release/main", "gh api repos/o/r/git/ref/heads/release/main", "gh api -X PATCH repos/o/r/git/refs/heads/fix/branch"]) {
+    expect(run(bash(command), issue), command).toBeUndefined();
+  }
+  expect(run({ hook_event_name: "PreToolUse", tool_name: "mcp__gh__github_graphql", tool_input: { query: "mutation { updateRef(input: {}) { clientMutationId } }" } }, issue)?.permissionDecision).toBe("deny");
+});
+
+test("an open PR can receive requested changes, a closed one can only use a new branch", () => {
+  const pr = { REVIEW_SEPARATE_DISCUSSIONS: "true", AGENT: "true", DEFAULT_BRANCH: "main", HEAD_BRANCH: "feature", BASE: "main" };
+  for (const command of ["git push origin HEAD:$HEAD_BRANCH", "git push origin feature", "gh api -X PATCH repos/o/r/git/refs/heads/feature -f sha=abc"]) {
+    expect(run(bash(command), { ...pr, PR_STATE: "open" })).toBeUndefined();
+    expect(run(bash(command), { ...pr, PR_STATE: "closed" })?.permissionDecision).toBe("deny");
+  }
+  expect(run(bash("git push origin HEAD:follow-up"), { ...pr, PR_STATE: "closed" })).toBeUndefined();
+});
+
+test("PR reviews and separate conversations register the prehook without changing legacy Actions tasks", () => {
   const configure = readFileSync(new URL("./configure-review.sh", import.meta.url), "utf8");
-  const start = configure.indexOf('if [ -n "${PR_NUMBER:-}" ] && [ "${AGENT:-}" != true ]; then');
+  const start = configure.indexOf('if [ "${REVIEW_HOSTED:-}" = true ] || [ "${REVIEW_SEPARATE_DISCUSSIONS:-}"');
   const end = configure.indexOf("\nfi\n", start) + 4;
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
   const fragment = configure.slice(start, end);
-  for (const [number, agent, enabled] of [["3178", "false", true], ["", "true", false], ["3178", "true", false]] as const) {
+  for (const [number, agent, enabled, hosted, separate] of [["3178", "false", true], ["", "true", false], ["3178", "true", false], ["", "true", true, "true"], ["3178", "true", true, "", "true"]] as const) {
     const dir = mkdtempSync(join(tmpdir(), "review-merge-config-"));
     try {
       const config = join(dir, "config.toml");
       writeFileSync(config, 'model = "synthetic"\n');
       const action = join(dir, "trusted action");
       symlinkSync(join(import.meta.dir, ".."), action);
-      const env = { PATH: process.env.PATH, CODEX_HOME: dir, GITHUB_ACTION_PATH: action, PR_NUMBER: number, AGENT: agent };
+      const env = { PATH: process.env.PATH, CODEX_HOME: dir, GITHUB_ACTION_PATH: action, PR_NUMBER: number, AGENT: agent, REVIEW_HOSTED: hosted, REVIEW_SEPARATE_DISCUSSIONS: separate };
       const result = Bun.spawnSync(["/bin/bash", "-c", fragment], { env });
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       const parsed = Bun.TOML.parse(readFileSync(config, "utf8")) as { hooks?: { PreToolUse?: Array<{ matcher: string; hooks: Array<{ command: string; onFailure?: string }> }> } };

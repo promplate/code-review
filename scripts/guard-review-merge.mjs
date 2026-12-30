@@ -1,6 +1,9 @@
 // Guard normal review tool calls against accidental direct merges. This is
 // not a credential boundary: the review process intentionally has a write token.
-const deny = "Return a merge proposal in the structured verdict instead. Only the action may merge after publishing this exact head and checking the configured gate. For GraphQL reads, submit an inspectable literal query (gh api graphql -f query=...) or use the GitHub MCP read tool; opaque --input bodies are not accepted.";
+const conversation = process.env.REVIEW_SEPARATE_DISCUSSIONS === "true" && process.env.AGENT === "true";
+const deny = conversation
+  ? "Push changes to a new branch and open a pull request. Leave the default branch and merging to the reviewers."
+  : "Return a merge proposal in the structured verdict instead. Only the action may merge after publishing this exact head and checking the configured gate. For GraphQL reads, submit an inspectable literal query (gh api graphql -f query=...) or use the GitHub MCP read tool; opaque --input bodies are not accepted.";
 const mergeMutation = /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b/;
 const mergeEndpoint = /^(?:https:\/\/api\.github\.com\/)?\/?repos\/(?:[^/\s]+\/){1,2}pulls\/[^/\s]+\/merge(?:\?.*)?$/;
 // A NUL cannot occur in a real shell argument; mark data folded from the
@@ -9,11 +12,18 @@ const literalData = "\0";
 const commands = /(?:'(?:[^']*)'|"(?:\\.|[^"\\])*"|\\.|[^\s;&|()'"\\])+/g;
 const unquote = (word) => word.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/g, (_, a, b, c) => a ?? b?.replace(/\\(["\\$\x60])/g, "$1") ?? c);
 function executable(word) { return word?.split("/").at(-1); }
+function protectedBranch(ref) {
+  const branch = ref.replace(/^\+/, "").replace(/^refs\/heads\//, "");
+  const variable = /^\$\{?(DEFAULT_BRANCH|HEAD_BRANCH|BASE)\}?$/.exec(branch);
+  const target = variable ? process.env[variable[1]] : branch;
+  return !target || target === process.env.DEFAULT_BRANCH || (process.env.PR_STATE === "closed" && target === process.env.HEAD_BRANCH);
+}
 
 function graphqlMerge(query) {
   // Ignore GraphQL block strings, ordinary strings and line comments.
   const source = query.replace(/"""(?:\\"""|[\s\S])*?"""|"(?:\\.|[^"\\])*"|#[^\r\n]*/g, " ");
-  return /\bmutation\b/.test(source) && mergeMutation.test(source);
+  // Ref mutations can target opaque node IDs. Issue tasks should push a named branch instead.
+  return /\bmutation\b/.test(source) && (mergeMutation.test(source) || (conversation && /\b(?:updateRef|updateRefs|deleteRef|createCommitOnBranch)\b/.test(source)));
 }
 
 function graphqlArgument(word) {
@@ -66,6 +76,9 @@ function commandWords(words, depth, piped, pipedBody, raw) {
     if (i >= 0 && words[i + 1]) return shellMerge(words[i + 1], depth + 1);
   }
   if (name === "merge-review.sh" || (["bash", "sh"].includes(name) && executable(words[0]) === "merge-review.sh")) return true;
+  if (conversation && name === "git" && words.includes("push")) {
+    return words.slice(words.indexOf("push") + 1).some(w => w === "--mirror" || w === "--all" || protectedBranch(w.split(":").at(-1)));
+  }
   if (name !== "gh" && name !== "curl") return false;
   if (name === "gh") {
     for (const [i, word] of words.entries()) {
@@ -100,7 +113,12 @@ function commandWords(words, depth, piped, pipedBody, raw) {
     const stdin = words.some((w, i) => (w === "--input" && words[i + 1] === "-") || w === "--input=-" || w.endsWith("@-"));
     if (stdin && piped.some(graphqlArgument)) return true;
   }
-  return words.some((w) => mergeEndpoint.test(w)) && Boolean(method && method !== "GET" && method !== "HEAD");
+  if (!method || method === "GET" || method === "HEAD") return false;
+  return words.some(w => {
+    if (mergeEndpoint.test(w)) return true;
+    const ref = conversation && /\/git\/refs?\/heads\/(.+?)(?:\?.*)?$/.exec(w);
+    return Boolean(ref && protectedBranch(ref[1].replace(/%2f/ig, "/")));
+  });
 }
 // Literal here-documents are data. Keep API payloads as one argument so the
 // GraphQL check sees the whole query without scanning its lines as commands.
