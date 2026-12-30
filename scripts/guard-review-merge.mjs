@@ -65,6 +65,23 @@ function inspectableGraphqlBody(body) {
 function hasInputRedirect(raw) {
   return raw.some((word) => word.replace(/'[^']*'|"(?:\\.|[^"\\])*"|\\./g, "").includes("<"));
 }
+function pushOperands(raw) {
+  const operands = [];
+  let optionValue = false;
+  for (let i = 0; i < raw.length; i++) {
+    // A shell redirect can share a word with a ref or a file descriptor.
+    const token = raw[i];
+    const redirect = Array.from(token.matchAll(/'[^']*'|"(?:\\.|[^"\\])*"|\\.|([<>]+)/g)).find(match => match[1]);
+    const prefix = token.slice(0, redirect?.index);
+    if (redirect && prefix.length + redirect[1].length === token.length) i++;
+    if (redirect && /^\d*$/.test(prefix)) continue;
+    if (optionValue) { optionValue = false; continue; }
+    const word = unquote(prefix);
+    if (!word.startsWith("-")) operands.push(word);
+    else optionValue = ["-o", "--push-option", "--receive-pack", "--exec", "--recurse-submodules"].includes(word);
+  }
+  return operands;
+}
 function commandWords(words, depth, piped, pipedBody, raw) {
   while (words.length && (/^[A-Za-z_][A-Za-z_0-9]*=/.test(words[0]) || ["{", "env", "command", "exec", "if", "then", "else", "elif", "do", "!", "time"].includes(executable(words[0])))) words.shift();
   const name = executable(words.shift());
@@ -81,7 +98,7 @@ function commandWords(words, depth, piped, pipedBody, raw) {
     if (words.shift() !== "push") return false;
     // With no explicit destination Git can update the tracked branch, including the default branch.
     if (words.some(w => ["--mirror", "--all", "--branches"].includes(w))) return true;
-    const refs = words.filter(w => !w.startsWith("-")).slice(1);
+    const refs = pushOperands(raw.slice(raw.length - words.length)).slice(1);
     return !refs.length || refs.some(w => {
       const target = w.split(":").at(-1).replace(/^\+/, "");
       return ["HEAD", "@"].includes(target) || target.includes("*") || protectedBranch(target);

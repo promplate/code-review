@@ -147,6 +147,15 @@ test("hosted issue work keeps the default branch intact and can propose a fix fr
   expect(run({ hook_event_name: "PreToolUse", tool_name: "mcp__gh__github_graphql", tool_input: { query: "mutation { updateRef(input: {}) { clientMutationId } }" } }, issue)?.permissionDecision).toBe("deny");
 });
 
+test.each([" 2>&1", ">push.log", " > push.log", " 2>/dev/null", " < /dev/null", " -o notify", " --push-option notify", " --recurse-submodules check"])("push destinations are independent of %s", extra => {
+  const issue = { REVIEW_SEPARATE_DISCUSSIONS: "true", AGENT: "true", DEFAULT_BRANCH: "main" };
+  for (const [ref, decision] of [["", "deny"], [" HEAD:main", "deny"], [" HEAD:fix", undefined]]) {
+    const command = `git -C work push origin${ref}${extra}`;
+    expect(run(bash(command), issue)?.permissionDecision, command).toBe(decision);
+    expect(run(bash(command)), command).toBeUndefined();
+  }
+});
+
 test("an open PR can receive requested changes, a closed one can only use a new branch", () => {
   const pr = { REVIEW_SEPARATE_DISCUSSIONS: "true", AGENT: "true", DEFAULT_BRANCH: "main", HEAD_BRANCH: "feature", BASE: "main" };
   for (const command of ["git push origin HEAD:$HEAD_BRANCH", "git push origin feature", "gh api -X PATCH repos/o/r/git/refs/heads/feature -f sha=abc"]) {
