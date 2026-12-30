@@ -200,8 +200,8 @@ runs:
             echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::Fork PRs are not reviewed."
           fi
           jq -r '"PR_NUMBER=\(.number)\nPR_STATE=\(.state)\nHEAD_SHA=\(.head.sha)\nHEAD_BRANCH=\(.head.ref)\nBASE=\(.base.ref)\nPR_AUTHOR=\(.user.login)"' <<< "$pr" >> "$GITHUB_ENV"
-          # The App's own PRs wait until they leave draft, so a half-written fix PR is not reviewed; no workflow has to name this App to get that.
-          if [ "$(jq -r .user.login <<< "$pr")" = "$BOT_LOGIN" ] && [ "$(jq -r '.draft // false' <<< "$pr")" = true ]; then
+          # An unfinished fix is exempt from automatic review, but its author does not decide who may ask about it.
+          if [ "$discussion" != true ] && [ "$(jq -r .user.login <<< "$pr")" = "$BOT_LOGIN" ] && [ "$(jq -r '.draft // false' <<< "$pr")" = true ]; then
             echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::The App's own PRs wait until they leave draft."
           fi
           SESSION_KEY=${SESSION_KEY:-pr-$(jq .number <<< "$pr")}

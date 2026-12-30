@@ -543,8 +543,10 @@ test("hosted approval refreshes reviews and head after prefetching context witho
 const issueEnv = { EVENT_NAME: "issues", ISSUE_NUMBER: "8", PR_NUMBER: "", SESSION_KEY: "issue-8", ACTIVITY_WRITER: "true" };
 const opened = { action: "opened", sender: { login: "writer", type: "User" }, issue: { number: 8, title: "@claude check this", body: "See the example." } };
 
-test.each(["issue_comment", "pull_request_review", "pull_request_review_comment"])("hosted %s requests answer the writer without starting a PR review", (event) => {
-  const f = fixture(event === "issue_comment" ? "closed" : "merge");
+test.each([
+  ["issue_comment", "closed"], ["pull_request_review", "merge"], ["pull_request_review_comment", "merge"], ["issue_comment", "app-draft"],
+])("hosted %s requests answer the writer without starting a PR review (%s)", (event, mode) => {
+  const f = fixture(mode);
   const text = { id: 99, body: "@claude explain this line", user: opened.sender };
   const target = event === "issue_comment" ? { issue: { number: 7, pull_request: {} } } : { pull_request: { number: 7, head: { sha: f.head } } };
   const request = { ...target, sender: opened.sender, ...(event === "pull_request_review" ? { action: "submitted", review: text } : { action: "created", comment: text }) };

@@ -361,18 +361,20 @@ test.each([
   ["issue_comment", "discussion-7"], ["pull_request_review", "discussion-7"], ["pull_request_review_comment", "discussion-7"],
   ["issue_comment", "issue-7"], ["issues", "issue-7"],
 ])("separate discussions route %s to %s and consume only the trigger", (event, key) => {
-  const issue = key === "issue-7";
+  const issue = key === "issue-7", draft = event === "pull_request_review_comment";
   const setup = fixture(issue ? { ...comment, issue: { number: 7 } } : event === "issue_comment" ? comment : { sender: writer, pull_request: { number: 7 } });
   executable(setup.dir, "curl", '#!/bin/sh\ntouch "$RUNNER_TEMP/subscribed"\nexit 1');
   executable(setup.dir, "gh", `#!/bin/sh
+[ "$2" != repos/owner/repo/git/ref/heads/feature ] || { echo '{"object":{"sha":"old"}}'; exit 0; }
 [ "$2" = repos/owner/repo/pulls/7 ] || exit 1
-echo '{"number":7,"state":"closed","head":{"ref":"deleted","sha":"old","repo":{"full_name":"owner/repo"}},"base":{"ref":"main"},"user":{"login":"writer"}}'`);
+echo '{"number":7,"state":"${draft ? "open" : "closed"}","draft":${draft},"head":{"ref":"feature","sha":"old","repo":{"full_name":"owner/repo"}},"base":{"ref":"main"},"user":{"login":"${draft ? setup.env.BOT_LOGIN : "writer"}"}}'`);
   const inputs = { GITHUB_EVENT_NAME: event, SESSION_KEY: "", PR_NUMBER: "", GITHUB_REF_NAME: "main", GITHUB_SHA: "main-sha", SEPARATE_DISCUSSIONS: "true", EVENTS_URL: "https://example.test/events" };
   const result = run("Resolve the review target", setup, inputs, root, 15000);
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   const env = Object.fromEntries(readFileSync(setup.env.GITHUB_ENV, "utf8").trimEnd().split("\n").map(line => line.split("=")));
   expect(env).toMatchObject({ AGENT: "true", REVIEW_SEPARATE_DISCUSSIONS: "true", EVENTS_URL: "", SESSION_KEY: key, ISSUE_NUMBER: issue ? "7" : "", HEAD_SHA: issue ? "main-sha" : "old" });
-  if (!issue) expect(env).toMatchObject({ PR_NUMBER: "7", PR_STATE: "closed" });
+  expect(env.SKIP).not.toBe("true");
+  if (!issue) expect(env).toMatchObject({ PR_NUMBER: "7", PR_STATE: draft ? "open" : "closed" });
   expect(run("Subscribe PR updates via SSE", setup, { ...inputs, ...env, ACTIVITY_ID: delivery, ACTIVITY_WRITER: "true" }).exitCode).toBe(0);
   expect(readFileSync(join(setup.dir, "sse.jsonl"), "utf8")).toContain("id: " + delivery);
   expect(readFileSync(setup.env.GITHUB_ENV, "utf8")).not.toContain("SSE_PID=");
