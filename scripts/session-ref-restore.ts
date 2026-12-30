@@ -1,6 +1,6 @@
 // Invoked in the private staging directory by session-ref.sh.
 import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { validateFiles } from "./session-ref-crypto";
 import { decodeFrame, maxFrame, sessionJsonl } from "./session-ref-format";
@@ -76,4 +76,9 @@ for (const file of files) {
   if (size !== file.size || hash.digest("hex") !== file.sha256) throw new Error("Session snapshot file digest mismatch");
 }
 if (chunk) throw new Error("Unexpected session snapshot chunks");
-if (prefixes.length) writeFileSync("prefixes", JSON.stringify(prefixes));
+if (prefixes.length) {
+  try {
+    writeFileSync("prefixes.tmp", JSON.stringify(prefixes));
+    renameSync("prefixes.tmp", "prefixes");
+  } catch { /* A failed cache write must not discard the verified session or publish a partial index. */ }
+}
