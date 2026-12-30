@@ -37,6 +37,9 @@ if [ -n "${ISSUE_NUMBER:-}" ] || [[ "$SESSION_KEY" == discussion-* ]]; then
          else env.EVENT_NAME == "pull_request_review_comment" and (.action | IN("created","edited")) and authored(.comment) end)
       end)' "$GITHUB_EVENT_PATH" >/dev/null 2>&1 || invalid_target
   export AGENT=true REVIEW_SEPARATE_DISCUSSIONS=true
+  # Keep the caller's delivery ID for manual retries before activity.mjs derives the receipt.
+  # Legacy hashes can repeat across requests, so leave those to the receipt fallback.
+  [[ "$ACTIVITY_ID" =~ ^[0-9a-f]{40}$ ]] || export REVIEW_REQUEST_ID="${REVIEW_REQUEST_ID:-$ACTIVITY_ID}"
   unset EXTRA_INSTRUCTIONS EVENTS_URL
 else
   [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$EVENT_NAME" != issues ]] || invalid_target

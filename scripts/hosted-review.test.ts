@@ -665,11 +665,11 @@ test.each(["silent-once", "silent-issue"])("an empty hosted issue turn resumes o
   expect(existsSync(join(f.state, "sessions/.github-deliveries.json"))).toBe(recovered);
 }, 30_000);
 
-test("an unanswered issue keeps new drafts pending through session recovery", () => {
+test.each(["question-a", ""])("an unanswered issue keeps new drafts pending through session recovery (request ID %s)", requestId => {
   const f = fixture("silent-issue"), draft = "https://github.com/owner/repo/pull/8\n";
   writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
   writeFileSync(join(f.temp, "forked-prs"), draft);
-  const request = { ...issueEnv, REVIEW_REQUEST_ID: "question-a" }, pending = join(f.state, "sessions/.github-pending-drafts");
+  const request = { ...issueEnv, REVIEW_REQUEST_ID: requestId }, pending = join(f.state, "sessions/.github-pending-drafts");
   expect(f.run(request).exitCode).toBe(1);
   expect(JSON.parse(readFileSync(join(f.temp, "result.json"), "utf8"))).toMatchObject({ status: "failed", published: false });
   expect(existsSync(join(f.state, "sessions/.github-deliveries.json"))).toBe(false);
@@ -679,7 +679,7 @@ test("an unanswered issue keeps new drafts pending through session recovery", ()
   expect(f.run({ ...issueEnv, TEST_MODE: "success", EVENT_NAME: "issue_comment", ACTIVITY_ID: "reply", REVIEW_REQUEST_ID: "question-b" }).exitCode).toBe(0);
   expect(existsSync(pending)).toBe(false);
   writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
-  expect(f.run({ ...request, TEST_MODE: "success", ACTIVITY_ID: "manual:retry" }).exitCode).toBe(0);
+  expect(f.run({ ...request, TEST_MODE: "success", ACTIVITY_ID: "manual:retry", REVIEW_REQUEST_ID: requestId || f.env.ACTIVITY_ID }).exitCode).toBe(0);
   expect(readFileSync(pending, "utf8")).toBe(draft);
 }, 60_000);
 
