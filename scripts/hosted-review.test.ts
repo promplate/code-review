@@ -154,6 +154,11 @@ if(process.env.ACTIVITY_BATCH_PATH && !process.env.TEST_SKIP_HOOK) {
   if(await live.exists()) appendFileSync(dir+'/sse.jsonl',await live.text());
   const hook=Bun.spawnSync(['bash',process.env.GITHUB_ACTION_PATH+'/scripts/review-hook.sh'],{stdin:Buffer.from('{"hook_event_name":"UserPromptSubmit"}')});
   if(hook.exitCode) throw Error(hook.stderr.toString());
+  if(mode==='resume-fallback' && retry) {
+    await Bun.write(dir+'/resume-hook.json',hook.stdout);
+    console.log(JSON.stringify({type:'turn.failed',error:{message:'unsupported_persisted_item_context'}}));
+    process.exit(1);
+  }
   await Bun.write(dir+'/hook.json',hook.stdout);
 }
 if(process.env.REVIEW_TRACE_RELAY_URL||process.env.TEST_TRACE_ENV==='true') await Bun.write(process.env.RUNNER_TEMP+'/trace-env.json', JSON.stringify({
@@ -1105,6 +1110,15 @@ test("hosted reviews inject queued activity once before live updates and return 
   expect(setup.run({ ...env, EVENT_NAME: first.event, ACTIVITY_ID: first.delivery }).exitCode).toBe(0);
   expect(read("result.json").status).toBe("skipped");
   expect(read("result.json")).not.toHaveProperty("coveredDeliveries");
+}, 20_000);
+
+test("a fresh thread replays queued and live events after a failed resume ran the hook", () => {
+  const setup = fixture("resume-fallback"), { env, first, read } = backlog(setup);
+  writeFileSync(join(setup.state, "last-thread-id"), "previous\n");
+  expect(setup.run(env).exitCode).toBe(0);
+  expect(read("resume-hook.json").hookSpecificOutput.additionalContext).toContain("check the caller");
+  expect(read("hook.json")).toEqual(read("resume-hook.json"));
+  expect(read("result.json").coveredDeliveries).toEqual([first.delivery, "webhook:review"]);
 }, 20_000);
 
 test.each(["moved", "closed-during-review", "publish-fails", "unread", "evicted"])("queued jobs stay pending on %s", mode => {

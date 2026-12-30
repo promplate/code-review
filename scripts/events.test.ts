@@ -1726,7 +1726,11 @@ writeFileSync(process.env.RUNNER_TEMP + "/comment-body", await Bun.stdin.text())
 
 test("a session saved under another provider starts a fresh thread", () => {
   const { dir, env } = fixture();
-  const block = step("Run codex review").run.match(/\nif grep -Eq[\s\S]*?\nfi\n/)![0];
+  mkdirSync(join(dir, "sessions"));
+  writeFileSync(join(dir, "sessions/.github-deliveries.json"), '["previous"]');
+  Object.assign(env, { ACTIVITY_ID: "trigger" });
+  const script = step("Run codex review").run;
+  const block = script.match(/\nseed_activity\(\) {[\s\S]*?\n} > .*\n/)![0] + script.match(/\nif grep -Eq[\s\S]*?\nfi\n/)![0];
   const run = () => Bun.spawnSync(["bash", "-ec", `ran=0\nfresh() { echo fresh-ran; }\nlog() { cat; }\n${block}\necho "ran=$ran"`], { env });
   for (const line of [
     'Error: thread/resume: thread/resume failed: This chat uses openai, but your current provider is review. (code -32600), data: {"type":"modelProviderMismatch","modelProvider":"openai"}',
@@ -1734,8 +1738,10 @@ test("a session saved under another provider starts a fresh thread", () => {
   ]) {
     writeFileSync(join(dir, "codex.jsonl"), line + "\n");
     writeFileSync(join(dir, "last-thread-id"), "thread");
+    writeFileSync(join(dir, "injected-deliveries.log"), "unseen\n");
     const result = run();
     expect(result.exitCode).toBe(0);
+    expect(readFileSync(join(dir, "injected-deliveries.log"), "utf8")).toBe("previous\ntrigger\n");
     expect(result.stdout.toString()).toContain("fresh-ran");
     expect(result.stdout.toString()).toContain("ran=1");
     expect(existsSync(join(dir, "last-thread-id"))).toBe(false);

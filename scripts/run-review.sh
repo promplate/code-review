@@ -19,11 +19,12 @@ PRICE_PID=$!
 # A task can share a session key with a branch review without advancing its reviewed range.
 [ "$AGENT" = true ] || [ -n "$OVERRIDE_INSTRUCTIONS" ] || jq -cn --arg sha "$HEAD_SHA" --arg id "$CHECK_ID" '{sha: $sha, id: $id}' >> "$CODEX_HOME/check-runs.jsonl"
 # Seed the hook receipts in delivery order. The trigger follows the restored session and precedes any live edits.
-{
+seed_activity() {
+  rm -f "$RUNNER_TEMP/injected.size" "$RUNNER_TEMP/queued-receipts.json" "$RUNNER_TEMP/sse-replay.scanned"
   if [ -f "$CODEX_HOME/sessions/.github-deliveries.json" ]; then jq -r '.[] | select(. != env.ACTIVITY_ID)' "$CODEX_HOME/sessions/.github-deliveries.json"; fi
   [ -z "$ACTIVITY_ID" ] || printf '%s\n' "$ACTIVITY_ID"
 } > "$RUNNER_TEMP/injected-deliveries.log"
-rm -f "$RUNNER_TEMP/injected.size"
+seed_activity
 # Codex runs the project's own scripts, and some of those append to the job summary (platform's deploy script does).
 # Keep that file for this review's own lines; the path stays here so the usage line can still reach it.
 STEP_SUMMARY=${GITHUB_STEP_SUMMARY:-}
@@ -248,6 +249,8 @@ if grep -Eq '^(Error: .*|.*"type":"(error|turn\.failed)".*)(unsupported_persiste
   echo "::warning::The saved session cannot continue here; reviewing from a new thread."
   rm -f "$CODEX_HOME/last-thread-id"
   resume_compactions=0
+  # The failed turn may have run its hooks before the provider rejected the request.
+  seed_activity
   : > "$RUNNER_TEMP/codex.jsonl"
   fresh < /dev/null 2>&1 | tee "$RUNNER_TEMP/codex.jsonl" | log && ran=1 || codex_status=${PIPESTATUS[0]}
 fi
