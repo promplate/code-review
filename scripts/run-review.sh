@@ -219,7 +219,7 @@ if [ -n "$FORK_KEY" ]; then
   [ ! -d "$CODEX_HOME/fork" ] || fork=$CODEX_HOME/fork
   cp -R "$fork/sessions" "$fork/last-thread-id" "$CODEX_HOME/"
   # Only the source session should release its drafts. Its event receipts and published head also belong to that review.
-  rm -f "$CODEX_HOME/sessions/.github-deliveries.json" "$CODEX_HOME/sessions/.github-published-head" "$CODEX_HOME/sessions/.github-pending-drafts" "$CODEX_HOME/sessions"/.github-unfinished-drafts-*
+  rm -f "$CODEX_HOME/sessions/.github-deliveries.json" "$CODEX_HOME/sessions/.github-published-head" "$CODEX_HOME/sessions/.github-fixable-head" "$CODEX_HOME/sessions/.github-pending-drafts" "$CODEX_HOME/sessions"/.github-unfinished-drafts-*
   # Codex starts stdio MCP servers in the resumed thread's recorded working directory. On another
   # runner that path does not exist, and a required server then fails with ENOENT before the first
   # turn, so pin every resumed thread to this checkout.

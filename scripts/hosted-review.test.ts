@@ -218,7 +218,7 @@ if(mode==='stderr-after-verdict') {
     GITHUB_STATE:join(temp,"github-state"), GITHUB_STEP_SUMMARY:join(temp,"github-summary"),
     RUNNER_TEMP:temp, GH_CONFIG_DIR:join(dir,"gh"),BOT_LOGIN:"reviewer[bot]", GITHUB_EVENT_PATH:event,ACTIVITY_ID:"delivery",DETAILS_URL:"https://platform.example/reviews/run",DEFAULT_BRANCH:"main",
     CODEX_CONFIG_FILE:config,CODEX_AUTH_FILE:auth,REVIEW_RUN_ID:"job-id",EVENT_NAME:"pull_request",CHECK_ID:"",EYES_REACTION_ID:"",EYES_REACTION_PATH:"",EYES_BOT_ID:"",
-    REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:"",EVENTS_URL:""};
+    REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:"",REVIEW_FIX_MODE:"",EVENTS_URL:""};
   return {base,head,priorHead,state,temp,env,bin,checkout, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
 }
 
@@ -718,6 +718,7 @@ test("a forked review keeps its own drafts and acknowledges the triggering comme
   writeFileSync(join(fork, "last-thread-id"), "parent\n");
   const pending = "sessions/.github-pending-drafts", sibling = "https://github.com/owner/repo/pull/8\n", child = "https://github.com/owner/repo/pull/9\n";
   writeFileSync(join(fork, pending), sibling);
+  writeFileSync(join(fork, "sessions/.github-fixable-head"), setup.head + "\n");
   writeFileSync(join(setup.temp, "forked-prs"), child);
   const comment = { id: 99, body: "Please check the retry path." };
   writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({
@@ -728,6 +729,7 @@ test("a forked review keeps its own drafts and acknowledges the triggering comme
   const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
   expect(readFileSync(join(setup.state, pending), "utf8")).toBe(child);
   expect(readFileSync(join(fork, pending), "utf8")).toBe(sibling);
+  expect(existsSync(join(setup.state, "sessions/.github-fixable-head"))).toBe(false);
   expect(prompt).toContain("Review PR #7 independently");
   expect(prompt).toContain("hypotheses to verify against the current diff");
   expect(prompt).toContain(JSON.stringify(comment));

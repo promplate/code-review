@@ -270,9 +270,9 @@ For conversations, verify the human sender's write access and set `ACTIVITY_WRIT
 - `REVIEW_REQUEST_ID` defaults to the original `ACTIVITY_ID`. If a retry has a new delivery ID, pass the original ID as `REVIEW_REQUEST_ID`. Legacy 40-character hexadecimal hashes can repeat, so supply a stable, unique `REVIEW_REQUEST_ID` on every attempt when using them. Only a successful retry of an unfinished request can release its drafts.
 - For a PR request, use the scheduled PR head, `PR_NUMBER` and `SESSION_KEY=discussion-<number>`. Supply the author's comment or review delivery. Serialize with reviews of the same PR and set `REVIEW_SEPARATE_DISCUSSIONS=true` on those reviews so live hooks leave the conversation to the queue.
 
-Hosted coordinators can set `REVIEW_FIX_MODE` on automatic PR reviews. Give the sandbox a GitHub App token with read-only Contents access, including on refresh. Keep Checks and Pull requests write access for publication.
+Hosted coordinators can set `REVIEW_FIX_MODE` on automatic PR reviews. Give the sandbox a GitHub App token with read-only Contents access, including on refresh. Keep Checks and Pull requests write access for publication and Issues write access for PR reactions.
 
-- `once` sends one signed commit proposal for the reviewed head to `$RUNNER_TEMP/publish.js` over stdin. The coordinator must enforce the expected parent and a single ref update, even across retries. A separate draft can only create a new branch.
+- `once` sends the proposed Git objects for the reviewed head to `$RUNNER_TEMP/publish.js` over stdin. The coordinator must enforce the expected parent and a single ref update, even across retries. A separate draft can only create a new branch.
 - `verify` reviews a fix and publishes findings and checks without changing code or merging.
 - `report` skips automatic fixes but can still request a merge after successful publication. Both `once` and `report` delegate that final merge to the coordinator after the existing gates pass.
 
@@ -284,7 +284,7 @@ To index the combined process log, redirect stdout and stderr to the same file w
 
 The entry writes `$RUNNER_TEMP/result.json` with `status` (`completed`, `superseded`, `skipped` or `failed`), `headSha`, `currentHead`, `checkId` and `published`. A superseded result tells the scheduler which head needs another run. It never treats receiving an event as a completed publication. Persist `sessions/`, `last-thread-id` and `check-runs.jsonl` from `CODEX_HOME`, and save any refreshed `auth.json` back to the encrypted credential store. Auth belongs to the repository credential store, separately from conversation snapshots.
 
-Hosted reviews use the same receipt and head checks as the action. A `synchronize` for an already published head needs no new verdict. A fresh comment or edit on that head still starts a review.
+Hosted reviews use the same receipt and head checks as the action. A `synchronize` for an already published head is skipped unless this is the first `once` review of that head. For a verification scheduled by head, use `ACTIVITY_ID=head:<sha>` so the runner skips it if that head already has a published verdict. A fresh comment or edit on that head still starts a review.
 
 After persisting a successful publication, call `scripts/finish-hosted-review.sh` with the same environment to mark any fix PRs ready and perform an approved merge. Save the updated pending-draft list afterward. This ordering lets the child review restore its opening conversation before it starts and keeps the merged review's session durable. Stop the sandbox in a `finally` block, including after command failure, and inspect the command's exit code.
 
