@@ -535,6 +535,7 @@ test("every publication precedes checkpointing and snapshot upload, while merge 
   expect(subscribe).toBeLessThan(index("Find the session snapshot ref"));
   expect(index("Restore the session snapshot from its ref")).toBeLessThan(index("Skip activity another review already handled"));
   expect(step("Save the session snapshot to its ref").env.SESSION_REF_BASE).toBe(`\${{ steps.${restored.id}.outputs.commit }}`);
+  expect(step("Save the session snapshot to its ref").env.SESSION_REF_PREFIXES).toBe(`\${{ steps.${restored.id}.outputs.prefixes }}`);
   expect(index("Restore the session snapshot from its ref")).toBeLessThan(index("Run codex review"));
   expect(index("Restore the session to fork from its ref")).toBeLessThan(index("Run codex review"));
   expect(restored["continue-on-error"]).not.toBe(true);
@@ -563,7 +564,7 @@ test("Git snapshot objects and encryption settings stay in storage steps, outsid
       if (line.includes("$GITHUB_ENV")) expect(line).not.toMatch(/SESSION_REF_|ENCRYPT_SNAPSHOTS|SNAPSHOT_KEY/);
     }
   }
-  for (const name of ["SESSION_REF_CACHE", "SESSION_REF_PREFIX", "SESSION_REF_BASE", "BROKER", "ENCRYPT_SNAPSHOTS"]) {
+  for (const name of ["SESSION_REF_CACHE", "SESSION_REF_PREFIX", "SESSION_REF_BASE", "SESSION_REF_PREFIXES", "BROKER", "ENCRYPT_SNAPSHOTS"]) {
     expect(step("Run codex review").env[name]).toBeUndefined();
   }
 });
@@ -575,31 +576,46 @@ test.each([
   ["false", "public", false],
   ["false", "unavailable", false],
 ])("Git saves recheck private visibility only for plaintext (encryption: %s, visibility: %s)", (encryption, visibility, saved) => {
-  const setup = fixture(), action = join(setup.dir, "action"), scripts = join(action, "scripts");
-  mkdirSync(scripts, { recursive: true });
-  for (const file of ["require-private-session-repo.sh", "retry.sh"]) cpSync(join(root, "scripts", file), join(scripts, file));
-  executable(setup.dir, "gh", `#!/bin/sh
+  const setup = fixture();
+  // Neither read can finish first in a serial implementation.
+  executable(setup.dir, "gh", `#!/bin/bash
 echo checked >> "$RUNNER_TEMP/visibility-check"
+for i in {1..100}; do [ -e "$RUNNER_TEMP/lookup" ] && break; sleep 0.01; done
+[ -e "$RUNNER_TEMP/lookup" ] || exit 1
 [ "$SESSION_TEST_VISIBILITY" != unavailable ] || exit 1
 printf '%s\\n' "$SESSION_TEST_VISIBILITY"
 `);
-  executable(scripts, "session-ref.sh", `#!/bin/sh
-[ "$*" = 'save pr-7' ] || exit 1
+  executable(setup.dir, "git", `#!/bin/bash
+case " $* " in
+  *" ls-remote --get-url "*|*" remote get-url "*) echo https://github.com/owner/repo.git ;;
+  *" ls-remote "*)
+    touch "$RUNNER_TEMP/lookup"
+    if [ "$ENCRYPT_SNAPSHOTS" = false ]; then
+      for i in {1..100}; do [ -e "$RUNNER_TEMP/visibility-check" ] && break; sleep 0.01; done
+      [ -e "$RUNNER_TEMP/visibility-check" ] || exit 1
+    fi ;;
+  *" push "*) touch "$RUNNER_TEMP/saved" ;;
+  *) exec "$REAL_GIT" "$@" ;;
+esac
+`);
+  executable(setup.dir, "bun", `#!/bin/sh
 [ "$SESSION_REF_CACHE" = "$RUNNER_TEMP/session-ref-cache" ] || exit 1
 [ "$SESSION_REF_BASE" = restored-commit ] || exit 1
 [ "$BROKER" = https://broker.example ] || exit 1
-printf 'commit=saved-commit\\n' >> "$GITHUB_OUTPUT"
-touch "$RUNNER_TEMP/saved"
+touch "$RUNNER_TEMP/staged" tree/manifest.json
 `);
   const result = run("Save the session snapshot to its ref", setup, {
-    GITHUB_ACTION_PATH: action, ENCRYPT_SNAPSHOTS: encryption as string, SESSION_TEST_VISIBILITY: visibility as string,
+    REAL_GIT: Bun.which("git")!, SESSION_REF_PREFIX: "sessions", ENCRYPT_SNAPSHOTS: encryption as string, SESSION_TEST_VISIBILITY: visibility as string,
     SESSION_REF_CACHE: join(setup.dir, "session-ref-cache"), SESSION_REF_BASE: "restored-commit", BROKER: "https://broker.example",
-  });
-  expect(result.exitCode === 0).toBe(saved);
+  }, root, 10_000);
+  expect(result.exitCode).toBe(saved ? 0 : 1);
+  if (!saved) expect(result.stderr.toString()).toContain("verified private repository");
+  expect(existsSync(join(setup.dir, "lookup"))).toBe(true);
+  expect(existsSync(join(setup.dir, "staged"))).toBe(saved);
   expect(existsSync(join(setup.dir, "saved"))).toBe(saved);
   expect(existsSync(join(setup.dir, "visibility-check"))).toBe(encryption === "false");
   expect(readFileSync(setup.env.GITHUB_ENV, "utf8")).toBe("");
-});
+}, 15_000);
 
 test("final cache cleanup also runs after failure or skip and preserves the agent's session files", () => {
   const setup = fixture(), callerDir = join(setup.dir, "session-ref-cache");
