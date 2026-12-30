@@ -27,6 +27,12 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
   | $frames[$i] as $frame | ($frame.body | fromjson) as $body
   # Only the seed is always in the prompt. A later head change may reuse its delivery hash.
   | select($i > 0 or $frame.delivery != (env.ACTIVITY_ID // ""))
+  | select(env.REVIEW_SEPARATE_ISSUES != "true" or $frame.event != "issues")
+  # The caller queues explicit requests separately. A live review still needs head changes and CI,
+  # but must not reply to unmatched chatter or consume a delivery owed to the conversation.
+  | select(env.REVIEW_SEPARATE_DISCUSSIONS != "true" or
+      (env.AGENT != "true" and ($frame.event | IN("issue_comment", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "issues") | not)
+       and ($frame.event != "pull_request" or $body.action != "opened")))
   | select(
       ($frame.event == "subscription_recovery")
       or (if $issue != "" then ($frame.event == "issue_comment" and ($body.issue.number | tostring) == $issue)
@@ -57,7 +63,7 @@ def names_subject: (if $pr != "" then $pr else (env.ISSUE_NUMBER // "") end) as 
   # issue comments still are not, which keeps ordinary bot chatter out of the review.
   | select(($frame.event | IN("commit_comment", "issue_comment", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread") | not)
       or ($frame.writer == true and $body.sender.type != "Bot")
-      or (($frame.event | IN("pull_request_review", "pull_request_review_comment", "pull_request_review_thread")) and $body.sender.type == "Bot"))
+      or (env.REVIEW_EXCLUDE_BOTS != "true" and ($frame.event | IN("pull_request_review", "pull_request_review_comment", "pull_request_review_thread")) and $body.sender.type == "Bot"))
   | select(($frame.event | IN("check_run", "status") | not) or (env.GITHUB_RUN_ID // "") == ""
       or (($body.check_run.details_url // $body.target_url // "") | test("/actions/runs/" + env.GITHUB_RUN_ID + "(/|[?#]|$)") | not))
   | {delivery: $frame.delivery, receivedAt: $frame.receivedAt, body: $frame.body, context: (($body | event_context($frame.event))

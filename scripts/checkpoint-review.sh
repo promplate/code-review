@@ -8,7 +8,7 @@ if [ "$SUPERSEDED" = true ]; then
   exit 0
 elif [ -f "$RUNNER_TEMP/pr-closed" ]; then
   head=
-elif [ -n "$PR_NUMBER" ]; then
+elif [ -n "$PR_NUMBER" ] && [ "$AGENT" != true ]; then
   if ! head=$(cat "$RUNNER_TEMP/published-head") || [ -z "$head" ]; then
     echo "::error::Missing PR publication for #$PR_NUMBER."
     exit 1

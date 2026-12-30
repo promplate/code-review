@@ -248,6 +248,7 @@ test("discussion needs write access, and only review activity admits Bot senders
     const body = { action: "resolved", pull_request: { number: 7 }, thread: { resolved: true, comments: [{ path: "file.ts", line: 8 }] } };
     expect(runHook(frame(event, body, "no-write", false)).output).toBe("");
     expect(runHook(frame(event, { ...body, sender: bot }, "bot", false)).output.includes(event)).toBe(event !== "issue_comment");
+    expect(runHook(frame(event, { ...body, sender: bot }, "bot", false), { REVIEW_EXCLUDE_BOTS: "true" }).output).toBe("");
     expect(runHook(frame(event, body)).output).toContain(event);
     expect(runHook(frame(event, { ...body, pull_request: { number: 8 } })).output).toBe("");
   }
@@ -1336,6 +1337,19 @@ test("a failed initial credential write does not print the minted token", () => 
   expect(result.stdout.toString()).not.toContain("private-fixture-events");
 });
 
+test("separate discussions leave live CI in a review but never consume a comment from another session", () => {
+  const discussion = frame("issue_comment", { action: "created", issue: { number: 7 }, comment: { id: 12, body: "@claude explain", user: human } }) +
+    frame("pull_request_review", { action: "submitted", sender: bot, pull_request: { number: 7 }, review: { id: 13, body: "Bot noise" } }) +
+    frame("pull_request_review_comment", { action: "created", pull_request: { number: 7 }, comment: { id: 14, body: "unrelated", user: human } });
+  const log = discussion + frame("check_run", { action: "completed", check_run: check() });
+  const env = { REVIEW_SEPARATE_DISCUSSIONS: "true" };
+  const { contexts } = runLoggedHook(log, env);
+  expect(contexts.map((record: any) => record.event)).toEqual(["check_run"]);
+  for (const target of [{ PR_NUMBER: "7" }, { ISSUE_NUMBER: "7", PR_NUMBER: "" }]) {
+    expect(runHook(log, { ...env, AGENT: "true", ...target }).output).toBe("");
+  }
+});
+
 test("review instructions reach the prompt as one shell string", () => {
   const { env } = fixture();
   const commands = `. "${join(root, "scripts/instructions.sh")}"\nINSTRUCTIONS="$REVIEW_INSTRUCTIONS"`;
@@ -1355,7 +1369,7 @@ test.each([["issues", "labeled"], ["issue_comment", "created"], ["issue_comment"
   writeFileSync(join(dir, "issue.json"), JSON.stringify(activity));
   const block = run.slice(run.indexOf('if [ "$AGENT" = true ]; then'), run.indexOf("fresh() {")).replaceAll("${{ inputs.service-tier }}", "default");
   const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", block + '\nprintf "%s\\n" "$OPEN" "${SCHEMA[@]}"'], {
-    env: { ...env, AGENT: "true", ISSUE_NUMBER: "7", BASE: "main", HEAD_SHA: "abc123", RUNTIME_INFO: "Bun 1.3", GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: join(dir, "issue.json"), ACTIVITY_ID: "trigger" },
+    env: { ...env, AGENT: "true", PR_NUMBER: "", ISSUE_NUMBER: "7", BASE: "main", HEAD_SHA: "abc123", RUNTIME_INFO: "Bun 1.3", GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: join(dir, "issue.json"), ACTIVITY_ID: "trigger" },
   });
   expect(result.exitCode).toBe(0);
   const out = result.stdout.toString();
@@ -1466,6 +1480,7 @@ test("human-opened issues and pull requests reach the review only by naming the 
   const outsider = frame("issues", { action: "opened", issue: { number: 11, title: "Regarding #7", body: "Please look at #7." } }, "outsider", false);
   const long = frame("issues", { action: "opened", issue: { number: 14, title: "Unrelated", body: "-".repeat(65_000) + "#7" } }, "long-unrelated");
   const { contexts } = runLoggedHook(side + issue + other + foreign + color + self + outsider + long);
+  expect(runLoggedHook(side + issue, { REVIEW_SEPARATE_ISSUES: "true" }).contexts.map((record: any) => record.event)).toEqual(["pull_request"]);
   expect(contexts).toEqual([
     { event: "pull_request", action: "opened", sender: human,
       pull_request: { number: 8, title: "Retry the upload", body: "Covers #7...", head: { sha: "side" }, base: { ref: "main" }, draft: false } },
