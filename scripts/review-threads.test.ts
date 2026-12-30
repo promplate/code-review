@@ -40,7 +40,7 @@ case "$*" in
   *pulls/comments/4577300937*|*pulls/comments/4577369868*) echo 4577300937 ;;
   *pulls/comments/4577337965*) echo 4577334863 ;;
   *pulls/82/comments/4577300937/replies*)
-    printf '%s\n' "$2" >> "$FIXTURE/writes"
+    printf '%s\\n' "$2" >> "$FIXTURE/writes"
     exit ${failReply ? 1 : 0} ;;
   *pulls/comments/999*) echo 999 ;;
   *'mutation('*)

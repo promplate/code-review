@@ -350,6 +350,7 @@ test("separate discussions are opt-in, serialized with PR reviews, and never pub
   expect(workflow.jobs.agent.steps[0].with["separate-discussions"]).toBe("${{ inputs.separate-discussions }}");
   expect(workflow.jobs.agent.concurrency.group).not.toContain("discussion-");
   expect(step("Resolve the review target").env.SEPARATE_DISCUSSIONS).toBe("${{ inputs.separate-discussions }}");
+  expect(step("Run codex review").env.DEFAULT_BRANCH).toBe("${{ github.event.repository.default_branch }}");
   expect(step("Run codex review").env.EXTRA_INSTRUCTIONS).toContain("env.AGENT != 'true'");
   for (const name of ["Open check run", "Mark PR as reviewing", "Publish check run", "Publish other commit verdicts", "Publish PR review", "Finish PR reactions", "Merge PR"]) {
     expect(step(name).if).toContain("env.AGENT != 'true'");

@@ -419,7 +419,6 @@ runs:
       shell: bash
       env:
         BEFORE: ${{ github.event.before }}
-        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: |
         # A matching merged PR tree can reuse its head-bound PR verdict; the tip's commit check alone cannot cover it.
@@ -770,6 +769,7 @@ runs:
       shell: bash
       env:
         BEFORE: ${{ github.event.before }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         # Only the optional CI-name lookup uses this token; the reviewer keeps the App identity.
         REVIEW_ACTIONS_TOKEN: ${{ github.token }}
