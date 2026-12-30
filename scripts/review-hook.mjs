@@ -56,14 +56,16 @@ try {
   let remaining = (stop ? 10_000 : 64 * 1024) - Buffer.byteLength(header + instruction), pending = false;
   // A synchronize can announce a move away from the checkout before the first push arrives.
   let moved = false, pushed = false;
-  const fresh = [], events = [], batch = [];
-  for (const { context, workflow, body, delivery, receivedAt, echo, queued } of candidates) {
+  // A fresh reconnect covers earlier disconnects. Exclude them before sizing the page so they can't hide a later outage.
+  const restored = candidates.findLastIndex(({ context, delivery }) => context.reason === "connection_restored" && !seen.has(delivery));
+  const fresh = [], delivered = [], batch = [];
+  for (const [i, { context, workflow, body, delivery, receivedAt, echo, queued }] of candidates.entries()) {
     const push = context.event === "push", synchronize = context.event === "pull_request" && context.action === "synchronize";
     const head = push ? context.after : synchronize ? context.pull_request.head.sha : null;
     const trigger = delivery === process.env.ACTIVITY_ID;
     if (trigger && !head) continue;
     const checkout = push && !pushed && head === process.env.HEAD_SHA;
-    const duplicate = head ? !moved && (echo || trigger || checkout) : echo;
+    const duplicate = head ? !moved && (echo || trigger || checkout) : echo || (i < restored && context.reason === "connection_failed");
     if (push) pushed = true;
     if (head && head !== process.env.HEAD_SHA) moved = true;
     const id = activityId(context.event, JSON.parse(body), delivery, receivedAt);
@@ -71,12 +73,12 @@ try {
     if (!known && !duplicate && !consumed(seen, id)) {
       const line = JSON.stringify(context);
       const bytes = Buffer.byteLength(line) + 1;
-      if (bytes > remaining && events.length) {
+      if (bytes > remaining && delivered.length) {
         pending = true;
         break;
       }
       remaining -= bytes;
-      events.push({ context, workflow, line });
+      delivered.push({ context, workflow, line });
     }
     // Read-only reviews can see a user's push, but only its own job can authorize the first fix on that head.
     const needsFixPass = synchronize && context.sender?.type === "User" && ["report", "verify"].includes(process.env.REVIEW_FIX_MODE);
@@ -86,9 +88,6 @@ try {
     seen.add(id);
     fresh.push(id);
   }
-  // A fresh reconnect covers earlier disconnects in this batch. A later disconnect still needs a read.
-  const restored = events.findLastIndex(({ context }) => context.reason === "connection_restored");
-  const delivered = events.filter(({ context }, i) => i >= restored || context.reason !== "connection_failed");
   if (stop && (existsSync(gap) || readReady() !== caughtUp || (replaying() && !caughtUp))) refuseStop();
   const lines = values => values.length ? values.join("\n") + "\n" : "";
   // The live log is best effort and is not a delivery receipt.
