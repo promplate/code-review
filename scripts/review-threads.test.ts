@@ -39,6 +39,9 @@ case "$*" in
     case "$*" in *--paginate*) cat "$FIXTURE/pages" ;; *) head -n1 "$FIXTURE/pages" ;; esac ;;
   *pulls/comments/4577300937*|*pulls/comments/4577369868*) echo 4577300937 ;;
   *pulls/comments/4577337965*) echo 4577334863 ;;
+  *pulls/82/comments/4577300937/replies*)
+    printf '%s\n' "$2" >> "$FIXTURE/writes"
+    exit ${failReply ? 1 : 0} ;;
   *pulls/comments/999*) echo 999 ;;
   *'mutation('*)
     printf '%s\\n' "$@" >> "$FIXTURE/writes"
@@ -50,9 +53,24 @@ esac
     GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "82", FAIL_READS: String(failReads) };
   const run = (script: string, ...args: string[]) => Bun.spawnSync(["bash", join(import.meta.dir, script), ...args], { env });
   return { run: (...args: string[]) => run("review-threads.sh", ...args), legacy: (...args: string[]) => run("resolve-thread.sh", ...args),
+    reply: (id: string) => {
+      const event = join(dir, "event.json");
+      writeFileSync(event, JSON.stringify({ comment: { id: 4577369868, in_reply_to_id: 4577300937 } }));
+      return Bun.spawnSync(["bash", join(import.meta.dir, "reply-thread.sh"), id, "Reply"], { env: { ...env, GITHUB_EVENT_NAME: "pull_request_review_comment", GITHUB_EVENT_PATH: event } });
+    },
     reads: () => readFileSync(join(dir, "reads"), "utf8").trim().split("\n"),
     writes: () => readFileSync(join(dir, "writes"), "utf8") };
 }
+
+test("a follow-up answers the root of its inline thread exactly once", () => {
+  const f = fixture(), target = "repos/owner/repo/pulls/82/comments/4577300937/replies";
+  expect(f.reply("4577369868").exitCode).toBe(0);
+  expect(f.reads()).toEqual([target]);
+  const failed = fixture({ failReply: true });
+  expect(failed.reply("4577300937").exitCode).toBe(1);
+  expect(failed.reads()).toEqual(["repos/owner/repo/pulls/comments/4577300937", target]);
+  expect(failed.writes()).toBe(target + "\n");
+});
 
 test("list and lookup include open and resolved threads across pages", () => {
   const f = fixture();
