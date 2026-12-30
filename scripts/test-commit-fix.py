@@ -1,4 +1,4 @@
-"""Run with python3 scripts/test-commit-fix.py (requires Git, Bash and jq).
+"""Run with python3 scripts/test-commit-fix.py (requires Git, Bash, jq and Bun).
 
 All commits and simulated API calls target disposable local Git databases.
 """
@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 COMMIT = Path(__file__).resolve().with_name("commit-fix.sh")
 ZERO = "0" * 40
-ENV = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+ENV = {name: value for name, value in os.environ.items() if not name.startswith(("GIT_", "GITHUB_", "REVIEW_")) and name != "AGENT"}
 ENV.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
            GIT_AUTHOR_NAME="Offline fixture", GIT_AUTHOR_EMAIL="fixture@example.test",
            GIT_COMMITTER_NAME="Offline fixture", GIT_COMMITTER_EMAIL="fixture@example.test")
@@ -34,10 +34,16 @@ def mocked_gh():
     root = Path(os.environ["MOCK_GH_ROOT"])
     remote = os.environ["MOCK_GH_DB"]
     route = next(x for x in sys.argv[2:] if x.startswith("repos/offline/fixture/")).removeprefix("repos/offline/fixture/")
-    req = json.load(sys.stdin)
+    req = sys.argv[4:] if route == "check-runs" else json.load(sys.stdin)
     with open(os.environ["MOCK_GH_LOG"], "a") as log:
         log.write(json.dumps([route, req]) + "\n")
-    if route == "git/blobs":
+    if route == "pulls":
+        print("https://example.test/pull/1")
+    elif route == "check-runs":
+        return
+    elif route == "git/refs":
+        git(remote, "update-ref", req["ref"], req["sha"], ZERO)
+    elif route == "git/blobs":
         assert req["encoding"] == "base64", req
         sys.stdout.buffer.write(git(remote, "hash-object", "-w", "--stdin", input=base64.b64decode(req["content"])))
     elif route == "git/trees":
@@ -82,13 +88,23 @@ class Fixture:
         self.original = git(self.work, "rev-parse", "HEAD").decode().strip()
         git(self.work, "clone", "-q", "--bare", ".", str(self.db))
         git(self.work, "remote", "add", "origin", str(self.db))
-    def publish(self, *paths, branch="head"):
-        env = dict(ENV, GITHUB_ACTION_PATH=str(ROOT), GITHUB_REPOSITORY="offline/fixture",
-                   HEAD_BRANCH=branch, MOCK_GH_DB=str(self.db), MOCK_GH_LOG=str(self.log),
+    def publish(self, *paths, branch="head", mode=None, draft=False, reject=None, **settings):
+        env = dict(ENV, GITHUB_ACTION_PATH=str(COMMIT.parent.parent), GITHUB_REPOSITORY="offline/fixture",
+                   RUNNER_TEMP=str(ROOT), BASE="main", HEAD_BRANCH="head" if draft else branch,
+                   HEAD_SHA=self.original, MOCK_GH_DB=str(self.db), MOCK_GH_LOG=str(self.log),
                    MOCK_GH_ROOT=str(ROOT),
                    PATH=str(ROOT / "bin") + os.pathsep + os.environ["PATH"])
-        run(["bash", str(COMMIT), "fixture change", *paths], cwd=self.work, env=env)
+        env.update(settings)
+        if mode:
+            env["REVIEW_FIX_MODE"] = mode
+        cmd = ["bash", str(COMMIT.with_name("open-pr.sh")), branch, "fixture change", "details", *paths] if draft else ["bash", str(COMMIT), "fixture change", *paths]
+        if reject:
+            out = subprocess.run(cmd, cwd=self.work, env=env, capture_output=True)
+            assert out.returncode and reject in out.stderr.decode(), out
+            return
+        out = run(cmd, cwd=self.work, env=env)
         assert self.rev("HEAD") == self.remote_rev(branch)
+        assert out.decode().splitlines()[0] == self.rev("HEAD")
     def rev(self, target):
         return git(self.work, "rev-parse", target).decode().strip()
     def remote_rev(self, target):
@@ -106,8 +122,8 @@ class Fixture:
 def init_basic(w):
     (w/"plain").write_text("base\n")
 
-def unchanged_merge():
-    f = Fixture("unchanged", init_basic)
+def unchanged_merge(mode=""):
+    f = Fixture("unchanged" + mode, init_basic)
     git(f.work, "branch", "base")
     git(f.work, "commit", "--allow-empty", "-qm", "head parent")
     head = f.rev("HEAD")
@@ -118,11 +134,16 @@ def unchanged_merge():
     git(f.work, "push", "-q", "origin", "base")
     git(f.work, "switch", "-q", "head")
     git(f.work, "merge", "--no-commit", "--no-ff", "base")
-    f.publish("plain")
+    f.publish("plain", mode=mode, HEAD_SHA=head)
     assert f.remote_rev("head^{tree}") == f.remote_rev(head+"^{tree}")
     assert f.requests("git/trees") == [] and f.requests("git/blobs") == []
-    assert f.requests("git/commits")[0]["parents"] == [head, base]
-    f.pass_("same-tree merge reuses the tree and preserves both parents")
+    if mode:
+        [request] = f.requests("publish")
+        assert request["entries"] == request["blobs"] == []
+        assert request["commit"]["parents"] == [head, base]
+    else:
+        assert f.requests("git/commits")[0]["parents"] == [head, base]
+    f.pass_(("hosted " if mode else "") + "same-tree merge reuses the tree and preserves both parents")
 
 def mixed_merge():
     def init(w):
@@ -266,14 +287,67 @@ def file_to_directory():
     assert f.blob("plain/child") == b"new child\n"
     f.pass_("a directory replaces a tracked file")
 
+def hosted_fix():
+    f = Fixture("hosted", init_basic)
+    (f.work/"plain").unlink()
+    (f.work/"new").write_bytes(b"binary\0fix")
+    (f.work/"untracked").write_text("unrelated")
+    for mode in ("verify", "report"):
+        for draft in (False, True):
+            f.publish("plain", "new", mode=mode, draft=draft, reject="cannot push")
+    assert not f.log.exists() and git(f.work, "write-tree").strip().decode() == f.rev("HEAD^{tree}")
+    f.publish("plain", "new", mode="once", MOCK_REJECT="1", reject="publication rejected")
+    assert f.rev("HEAD") == f.remote_rev("head") == f.original and (f.work/"new").read_bytes() == b"binary\0fix"
+    # The deletion is already staged after the rejection and no longer matches a pathspec.
+    f.publish("new", mode="once")
+    [rejected, request] = f.requests("publish")
+    assert request == rejected
+    assert request == {"kind": "fix", "branch": "head", "commit": {"parents": [f.original], "message": "fixture change", "tree": f.remote_rev("head^{tree}")},
+                       "entries": [{"path": path, "type": "blob", "mode": "100644", "sha": sha} for path, sha in [("new", f.remote_rev("head:new")), ("plain", None)]],
+                       "blobs": [base64.b64encode(b"binary\0fix").decode()]}
+    assert f.entry("untracked") is None
+    (f.work/"new").write_text("another fix")
+    f.publish("new", mode="once", reject="head has moved")
+    assert len(f.log.read_text().splitlines()) == 2
+    f.pass_("hosted review submits only one head-bound fix and refuses writes in report and verify")
+
+def draft_fixes():
+    for mode, exclude in (("once", "true"), ("once", "false"), ("", "false")):
+        f = Fixture("draft" + mode + exclude, init_basic)
+        (f.work/"plain").write_text("separate fix")
+        discussion = {} if mode else dict(AGENT="true", REVIEW_SEPARATE_DISCUSSIONS="true", PR_STATE="closed")
+        if discussion:
+            f.publish("plain", reject="Open a fix PR", **discussion)
+        f.publish("plain", branch="fix/other", draft=True, mode=mode, HEAD_SHA=ZERO, REVIEW_EXCLUDE_BOTS=exclude, **discussion)
+        assert f.remote_rev("head") == f.original
+        assert f.requests("pulls") == [{"head": "fix/other", "base": "main", "draft": True, "title": "fixture change", "body": "details"}]
+        if mode:
+            [request] = f.requests("publish")
+            assert (request["kind"], request["branch"], request["commit"]["parents"]) == ("draft", "fix/other", [f.original])
+            steps = ["publish", "pulls"] if exclude == "true" else ["publish", "check-runs", "pulls"]
+            assert [json.loads(line)[0] for line in f.log.read_text().splitlines()] == steps
+        else:
+            assert f.requests("git/refs") and not f.requests("publish") and not f.requests("check-runs")
+    f.pass_("only hosted drafts delegate branch creation; both routes open a draft PR")
+
 if __name__ == "__main__":
     if sys.argv[1:] and sys.argv[1] == "--mock-gh":
         mocked_gh()
     else:
         with tempfile.TemporaryDirectory(prefix="commit-fix-") as tmp:
             ROOT = Path(tmp)
-            (ROOT / "scripts").mkdir()
-            (ROOT / "scripts/retry.sh").write_bytes(Path(__file__).with_name("retry.sh").read_bytes())
+            # Simulate the coordinator's accepted ref update so the real helper fetches its result.
+            (ROOT / "publish.js").write_text("""
+import { $ } from "bun";
+import { appendFileSync } from "node:fs";
+const request = await Bun.stdin.json(), { commit, branch } = request;
+appendFileSync(process.env.MOCK_GH_LOG, JSON.stringify(["publish", request]) + "\\n");
+if (process.env.MOCK_REJECT) throw Error("publication rejected");
+const parents = commit.parents.flatMap(sha => ["-p", sha]);
+const sha = (await $`git commit-tree ${commit.tree} ${parents} -m ${commit.message}`.text()).trim();
+await $`git push -q ${process.env.MOCK_GH_DB} ${sha}:refs/heads/${branch}`;
+console.log(sha);
+""")
             (ROOT / "bin").mkdir()
             gh = ROOT / "bin/gh"
             gh.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} '
@@ -281,3 +355,6 @@ if __name__ == "__main__":
             gh.chmod(0o755)
             for test in (unchanged_merge, mixed_merge, ignored_submodule_merge, indexed_blobs, type_changes, literal_branch, literal_paths, file_to_directory):
                 test()
+            unchanged_merge("once")
+            hosted_fix()
+            draft_fixes()
