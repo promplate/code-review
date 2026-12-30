@@ -2,7 +2,7 @@
 // not a credential boundary: the review process intentionally has a write token.
 const conversation = process.env.REVIEW_SEPARATE_DISCUSSIONS === "true" && process.env.AGENT === "true";
 const deny = conversation
-  ? "Push changes to a new branch and open a pull request. Leave the default branch and merging to the reviewers."
+  ? "Name the destination explicitly. Push changes to a new branch and open a pull request. Leave the default branch and merging to the reviewers."
   : "Return a merge proposal in the structured verdict instead. Only the action may merge after publishing this exact head and checking the configured gate. For GraphQL reads, submit an inspectable literal query (gh api graphql -f query=...) or use the GitHub MCP read tool; opaque --input bodies are not accepted.";
 const mergeMutation = /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b/;
 const mergeEndpoint = /^(?:https:\/\/api\.github\.com\/)?\/?repos\/(?:[^/\s]+\/){1,2}pulls\/[^/\s]+\/merge(?:\?.*)?$/;
@@ -76,8 +76,16 @@ function commandWords(words, depth, piped, pipedBody, raw) {
     if (i >= 0 && words[i + 1]) return shellMerge(words[i + 1], depth + 1);
   }
   if (name === "merge-review.sh" || (["bash", "sh"].includes(name) && executable(words[0]) === "merge-review.sh")) return true;
-  if (conversation && name === "git" && words.includes("push")) {
-    return words.slice(words.indexOf("push") + 1).some(w => w === "--mirror" || w === "--all" || protectedBranch(w.split(":").at(-1)));
+  if (conversation && name === "git") {
+    while (words[0]?.startsWith("-")) words.splice(0, ["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(words[0]) ? 2 : 1);
+    if (words.shift() !== "push") return false;
+    // With no explicit destination Git can update the tracked branch, including the default branch.
+    if (words.some(w => ["--mirror", "--all", "--branches"].includes(w))) return true;
+    const refs = words.filter(w => !w.startsWith("-")).slice(1);
+    return !refs.length || refs.some(w => {
+      const target = w.split(":").at(-1).replace(/^\+/, "");
+      return ["HEAD", "@"].includes(target) || target.includes("*") || protectedBranch(target);
+    });
   }
   if (name !== "gh" && name !== "curl") return false;
   if (name === "gh") {
