@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eo pipefail
+[ "$REVIEW_FIX_MODE" != verify ] || exit 0
 merge=$(jq -c 'select(.conclusion == "success") | .merge // empty' "$RUNNER_TEMP/review.json")
 [ -n "$merge" ] || exit 0
 # Unless a repository opts into a merge gate, the verdict already weighed running or flaky checks.
@@ -47,6 +48,11 @@ if [ "${1:-}" = --skip-own-pr ]; then
   [ "$author" != "${BOT_LOGIN:?GitHub App login}" ] || exit 0
 fi
 merge_command=(gh pr merge)
+if [ -n "$REVIEW_FIX_MODE" ]; then
+  # Keep the publication and CI gates below. Only the coordinator can merge the approved head.
+  request=$(jq -c --arg head "$target" '{kind: "merge", head: $head, merge: .}' <<< "$merge")
+  merge_command=(bash -c 'exec "$GITHUB_ACTION_PATH/scripts/review-bun.sh" --no-env-file "$RUNNER_TEMP/publish.js" <<< "$1"' _ "$request")
+fi
 if [ -n "$gate_file" ]; then
   gate_ready() {
     valid_gate || return 1
@@ -84,8 +90,8 @@ if [ -n "$gate_file" ]; then
       exit 0
     fi 2>&4
     shift 4
-    exec gh pr merge "$@"
-  ' _ "$base" "$script" "$target" "$identity")
+    exec "$@"
+  ' _ "$base" "$script" "$target" "$identity" "${merge_command[@]}")
 elif [ "$require_ci" = true ]; then
   # The opt-in is also useful without a repository-specific policy. Every
   # actual retry must read the current PR and CI again after backoff.
@@ -97,8 +103,8 @@ elif [ "$require_ci" = true ]; then
       exit 0
     fi 2>&4
     shift 2
-    exec gh pr merge "$@"
-  ' _ "$target" "$identity")
+    exec "$@"
+  ' _ "$target" "$identity" "${merge_command[@]}")
 fi
 log=$(mktemp)
 trap 'rm -f "$log"; [ -z "$script" ] || rm -f "$script"' EXIT

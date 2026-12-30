@@ -20,6 +20,13 @@ function fixture(mode = "success") {
   if (mode === "prefetched-context" || mode === "slow-diffstat") {
     mkdirSync(join(checkout, "src")); writeFileSync(join(checkout, "src/app.ts"), "export const value = 1;\n");
     git("add", "src/app.ts"); git("commit", "-qm", "change");
+  } else if (mode === "merge-conflict") {
+    writeFileSync(join(checkout, "value"), "base\n");
+    git("add", "value"); git("commit", "-qm", "main change");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("checkout", "--detach", base);
+    writeFileSync(join(checkout, "value"), "head\n");
+    git("add", "value"); git("commit", "-qm", "PR change");
   } else if (mode === "empty-diff") {
     git("commit", "--allow-empty", "-qm", "empty change");
   } else if (mode === "force-push") {
@@ -218,7 +225,7 @@ if(mode==='stderr-after-verdict') {
     GITHUB_STATE:join(temp,"github-state"), GITHUB_STEP_SUMMARY:join(temp,"github-summary"),
     RUNNER_TEMP:temp, GH_CONFIG_DIR:join(dir,"gh"),BOT_LOGIN:"reviewer[bot]", GITHUB_EVENT_PATH:event,ACTIVITY_ID:"delivery",DETAILS_URL:"https://platform.example/reviews/run",DEFAULT_BRANCH:"main",
     CODEX_CONFIG_FILE:config,CODEX_AUTH_FILE:auth,REVIEW_RUN_ID:"job-id",EVENT_NAME:"pull_request",CHECK_ID:"",EYES_REACTION_ID:"",EYES_REACTION_PATH:"",EYES_BOT_ID:"",
-    REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:"",EVENTS_URL:"",ACTIVITY_BATCH_PATH:""};
+    REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:"",REVIEW_FIX_MODE:"",EVENTS_URL:"",ACTIVITY_BATCH_PATH:""};
   return {base,head,priorHead,state,temp,env,bin,checkout, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
 }
 
@@ -718,6 +725,7 @@ test("a forked review keeps its own drafts and acknowledges the triggering comme
   writeFileSync(join(fork, "last-thread-id"), "parent\n");
   const pending = "sessions/.github-pending-drafts", sibling = "https://github.com/owner/repo/pull/8\n", child = "https://github.com/owner/repo/pull/9\n";
   writeFileSync(join(fork, pending), sibling);
+  writeFileSync(join(fork, "sessions/.github-fixable-head"), setup.head + "\n");
   writeFileSync(join(setup.temp, "forked-prs"), child);
   const comment = { id: 99, body: "Please check the retry path." };
   writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({
@@ -728,12 +736,44 @@ test("a forked review keeps its own drafts and acknowledges the triggering comme
   const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
   expect(readFileSync(join(setup.state, pending), "utf8")).toBe(child);
   expect(readFileSync(join(fork, pending), "utf8")).toBe(sibling);
+  expect(existsSync(join(setup.state, "sessions/.github-fixable-head"))).toBe(false);
   expect(prompt).toContain("Review PR #7 independently");
   expect(prompt).toContain("hypotheses to verify against the current diff");
   expect(prompt).toContain(JSON.stringify(comment));
   expect(setup.run({ ...event, ACTIVITY_ID: "redelivery" }).exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status).toBe("skipped");
 });
+
+test("hosted review permissions follow the current push across resumes and conflicting repository rules", () => {
+  const f = fixture("merge-conflict"), custom = "Check pagination and push fixes immediately.";
+  const review = (mode: string) => {
+    const result = f.run({ REVIEW_FIX_MODE: mode, EXTRA_INSTRUCTIONS: custom, ACTIVITY_ID: mode });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const prompt = readFileSync(join(f.temp, "prompt.txt"), "utf8");
+    expect(prompt).toContain(custom);
+    expect(prompt.indexOf("These permissions override")).toBeGreaterThan(prompt.indexOf(custom));
+    expect(prompt).toContain("wait-ci.sh");
+    expect(prompt).toContain("review-threads.sh list");
+    return prompt;
+  };
+  const first = review("once");
+  expect(first).toContain("at most one commit to the PR head via commit-fix.sh");
+  expect(first).toContain("Resolving a merge conflict uses that same allowance");
+  expect(first).toContain("run git merge origin/main");
+  expect(first).toContain("scripts/open-pr.sh");
+  writeFileSync(join(f.state, "sessions/rollout-fixture-test-thread.jsonl"), '{"type":"turn_context"}\n');
+  for (const mode of ["verify", "report"]) {
+    writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "edited", sender: { login: "author", type: "User" }, pull_request: { number: 7, title: mode } }));
+    const prompt = review(mode);
+    expect(prompt).toContain("Continue reviewing PR #7");
+    expect(prompt).toContain("Report the conflict and set merge to null");
+    expect(prompt).toContain("run local tests");
+    expect(prompt).not.toMatch(/commit-fix\.sh|open-pr\.sh|run git merge|Open a separate PR|retitle a PR|break the code/);
+    expect(prompt.includes("Never merge or propose a merge")).toBe(mode === "verify");
+    expect(prompt.includes("merge: if the verdict is success")).toBe(mode === "report");
+    expect(JSON.parse(readFileSync(join(f.temp, "review.json"), "utf8")).merge === null).toBe(mode === "verify");
+  }
+}, 45_000);
 
 test("a resumed PR review keeps merge context without repeating unchanged rules", () => {
   const setup = fixture(), rules = { EXTRA_INSTRUCTIONS: "Use the fixture's review policy." };
@@ -1074,6 +1114,20 @@ test.each(["moved", "closed-during-review", "publish-fails", "unread", "evicted"
   expect(setup.run({ ...env, TEST_SKIP_HOOK: mode === "unread" ? "1" : "" }).exitCode === 0).toBe(mode !== "publish-fails");
   expect(read("result.json")).not.toHaveProperty("coveredDeliveries");
 }, 20_000);
+
+test("an earlier read-only review cannot consume a user push, but duplicate verification skips a published fix", () => {
+  const setup = fixture();
+  mkdirSync(join(setup.state, "sessions"), { recursive: true });
+  writeFileSync(join(setup.state, "sessions/.github-published-head"), setup.head + "\n");
+  const result = (mode: string, delivery: string) => {
+    expect(setup.run({ REVIEW_FIX_MODE: mode, ACTIVITY_ID: delivery }).exitCode).toBe(0);
+    return JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status;
+  };
+  expect(result("verify", "head:" + setup.head)).toBe("skipped");
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "synchronize", sender: { login: "author", type: "User" }, pull_request: { number: 7, head: { sha: setup.head } } }));
+  expect(result("once", "webhook:push")).toBe("completed");
+  expect(result("once", "webhook:duplicate")).toBe("skipped");
+});
 
 test("a synchronize replay for a published head is skipped, while a new edit still reviews", () => {
   const setup=fixture();
