@@ -137,11 +137,11 @@ test("synthetic shell boundary: before-hook raw merge reaches CLI, after-hook ne
 
 test("hosted issue work keeps the default branch intact and can propose a fix from another branch", () => {
   const issue = { REVIEW_SEPARATE_DISCUSSIONS: "true", AGENT: "true", ISSUE_NUMBER: "7", DEFAULT_BRANCH: "release/main" };
-  for (const command of ["git push", "git push origin", "git push -u origin HEAD", "git push origin @", "git push origin HEAD:refs/heads/*", "git push origin release/main", "git -C fix push origin +HEAD:refs/heads/release/main", "git push origin HEAD:$BASE", "gh api -X PATCH repos/o/r/git/refs/heads/release%2Fmain -f sha=abc", "curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/release/main"]) {
+  for (const command of ["git push", "git push origin", "git push -u origin HEAD", "git push origin @", "git push origin HEAD:refs/heads/*", "git push origin release/main", "git push origin fix/branch", "git push origin HEAD:heads/release/main", "git -C fix push origin +HEAD:refs/heads/release/main", "git push origin HEAD:$BASE", "gh api -X PATCH repos/o/r/git/refs/heads/release%2Fmain -f sha=abc", "curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/release/main"]) {
     expect(run(bash(command), issue), command).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("new branch") });
     expect(run(bash(command)), command).toBeUndefined();
   }
-  for (const command of ["git stash push", "git push origin fix/branch", "git push origin HEAD:refs/heads/fix/branch", "git push origin release/main:fix/branch", "gh pr create --base release/main", "gh api repos/o/r/git/ref/heads/release/main", "gh api -X PATCH repos/o/r/git/refs/heads/fix/branch"]) {
+  for (const command of ["git stash push", "git push origin fix/branch:fix/branch", "git push origin HEAD:heads/fix/branch", "git push origin HEAD:refs/heads/fix/branch", "git push origin release/main:fix/branch", "gh pr create --base release/main", "gh api repos/o/r/git/ref/heads/release/main", "gh api -X PATCH repos/o/r/git/refs/heads/fix/branch"]) {
     expect(run(bash(command), issue), command).toBeUndefined();
   }
   expect(run({ hook_event_name: "PreToolUse", tool_name: "mcp__gh__github_graphql", tool_input: { query: "mutation { updateRef(input: {}) { clientMutationId } }" } }, issue)?.permissionDecision).toBe("deny");
@@ -158,7 +158,8 @@ test.each([" 2>&1", ">push.log", " > push.log", " 2>/dev/null", " < /dev/null", 
 
 test("an open PR can receive requested changes, a closed one can only use a new branch", () => {
   const pr = { REVIEW_SEPARATE_DISCUSSIONS: "true", AGENT: "true", DEFAULT_BRANCH: "main", HEAD_BRANCH: "feature", BASE: "main" };
-  for (const command of ["git push origin HEAD:$HEAD_BRANCH", "git push origin feature", "gh api -X PATCH repos/o/r/git/refs/heads/feature -f sha=abc"]) {
+  expect(run(bash("git push origin feature"), { ...pr, PR_STATE: "open" })?.permissionDecision).toBe("deny");
+  for (const command of ["git push origin HEAD:$HEAD_BRANCH", "git push origin feature:feature", "git push origin HEAD:heads/feature", "gh api -X PATCH repos/o/r/git/refs/heads/feature -f sha=abc"]) {
     expect(run(bash(command), { ...pr, PR_STATE: "open" })).toBeUndefined();
     expect(run(bash(command), { ...pr, PR_STATE: "closed" })?.permissionDecision).toBe("deny");
   }
