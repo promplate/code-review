@@ -2409,7 +2409,20 @@ test("an unfinished conversation saves its draft without acknowledging the reque
   const held = run("Mark forked PRs ready", setup, { SAVE_DRAFTS_ONLY: "true", SAVED_REF: "snapshot" });
   expect(held.exitCode).toBe(1);
   expect(held.stdout.toString()).toContain("Conversation incomplete");
-  expect(readFileSync(join(setup.dir, "sessions/.github-pending-drafts"), "utf8")).toBe(draft);
+  const pending = join(setup.dir, "sessions/.github-pending-drafts");
+  expect(existsSync(pending)).toBe(false);
+  rmSync(join(setup.dir, "forked-prs"));
+  expect(fail().exitCode).toBe(1);
+  executable(setup.dir, "gh", '#!/bin/sh\ntouch "$RUNNER_TEMP/unexpected"\nexit 1\n');
+  expect(run("Mark forked PRs ready", setup).exitCode).toBe(0);
+  expect(existsSync(join(setup.dir, "unexpected"))).toBe(false);
+  writeFileSync(join(setup.dir, "injected-deliveries.log"), "");
+  const attempt = { AGENT: "true", REVIEW_SEPARATE_DISCUSSIONS: "true" };
+  expect(run("Checkpoint published review", setup, { ...attempt, GITHUB_RUN_ID: "13" }).exitCode).toBe(0);
+  expect(existsSync(pending)).toBe(false);
+  expect(run("Checkpoint published review", setup, { ...attempt, GITHUB_RUN_ATTEMPT: "3" }).exitCode).toBe(0);
+  expect(readFileSync(pending, "utf8")).toBe(draft);
+  expect(readFileSync(join(setup.dir, "forked-prs"), "utf8")).toBe(draft);
 });
 
 test("a consumed retry still releases its cached pending drafts", () => {

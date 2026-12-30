@@ -669,11 +669,19 @@ test("an unanswered issue keeps new drafts pending through session recovery", ()
   const f = fixture("silent-issue"), draft = "https://github.com/owner/repo/pull/8\n";
   writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
   writeFileSync(join(f.temp, "forked-prs"), draft);
-  expect(f.run(issueEnv).exitCode).toBe(1);
+  const request = { ...issueEnv, REVIEW_REQUEST_ID: "question-a" }, pending = join(f.state, "sessions/.github-pending-drafts");
+  expect(f.run(request).exitCode).toBe(1);
   expect(JSON.parse(readFileSync(join(f.temp, "result.json"), "utf8"))).toMatchObject({ status: "failed", published: false });
-  expect(readFileSync(join(f.state, "sessions/.github-pending-drafts"), "utf8")).toBe(draft);
   expect(existsSync(join(f.state, "sessions/.github-deliveries.json"))).toBe(false);
-}, 30_000);
+  expect(existsSync(pending)).toBe(false);
+  rmSync(join(f.temp, "forked-prs"));
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify({ ...opened, action: "created", comment: { id: 99, user: opened.sender, body: "@claude unrelated" } }));
+  expect(f.run({ ...issueEnv, TEST_MODE: "success", EVENT_NAME: "issue_comment", ACTIVITY_ID: "reply", REVIEW_REQUEST_ID: "question-b" }).exitCode).toBe(0);
+  expect(existsSync(pending)).toBe(false);
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
+  expect(f.run({ ...request, TEST_MODE: "success", ACTIVITY_ID: "manual:retry" }).exitCode).toBe(0);
+  expect(readFileSync(pending, "utf8")).toBe(draft);
+}, 60_000);
 
 test("failed hosted issue work can be retried without a check or receipt", () => {
   const f = fixture("codex-fails");

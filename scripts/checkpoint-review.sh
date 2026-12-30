@@ -20,3 +20,6 @@ jq -Rsc 'split("\n") - [""] | reduce .[] as $id ([]; (. - [$id] + [$id])[-200:])
   | if (env.ACTIVITY_ID // "") == "" or index(env.ACTIVITY_ID) then . else [env.ACTIVITY_ID] + .[-199:] end' "$RUNNER_TEMP/injected-deliveries.log" > "$CODEX_HOME/sessions/.github-deliveries.json"
 rm -f "$CODEX_HOME/sessions/.github-published-head"
 [ -z "$head" ] || printf '%s\n' "$head" > "$CODEX_HOME/sessions/.github-published-head"
+if [[ "$AGENT" = true && "$REVIEW_SEPARATE_DISCUSSIONS" = true ]]; then
+  bash "$GITHUB_ACTION_PATH/scripts/conversation-drafts.sh" checkpoint
+fi
