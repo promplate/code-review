@@ -270,6 +270,14 @@ For conversations, verify the human sender's write access and set `ACTIVITY_WRIT
 - `REVIEW_REQUEST_ID` defaults to the original `ACTIVITY_ID`. If a retry has a new delivery ID, pass the original ID as `REVIEW_REQUEST_ID`. Legacy 40-character hexadecimal hashes can repeat, so supply a stable, unique `REVIEW_REQUEST_ID` on every attempt when using them. Only a successful retry of an unfinished request can release its drafts.
 - For a PR request, use the scheduled PR head, `PR_NUMBER` and `SESSION_KEY=discussion-<number>`. Supply the author's comment or review delivery. Serialize with reviews of the same PR and set `REVIEW_SEPARATE_DISCUSSIONS=true` on those reviews so live hooks leave the conversation to the queue.
 
+Hosted coordinators can set `REVIEW_FIX_MODE` on automatic PR reviews. Give the sandbox a GitHub App token with read-only Contents access, including on refresh. Keep Checks and Pull requests write access for publication.
+
+- `once` sends one signed commit proposal for the reviewed head to `$RUNNER_TEMP/publish.js` over stdin. The coordinator must enforce the expected parent and a single ref update, even across retries. A separate draft can only create a new branch.
+- `verify` reviews a fix and publishes findings and checks without changing code or merging.
+- `report` skips automatic fixes but can still request a merge after successful publication. Both `once` and `report` delegate that final merge to the coordinator after the existing gates pass.
+
+The helper prints the commit SHA on success and exits nonzero on rejection. Leave this option unset for other hosts, issue conversations and explicit PR requests.
+
 Optional `CHECK_ID` reuses a check owned by the hosting service. `REVIEW_RUN_ID` and `REVIEW_RUN_ATTEMPT` identify an attempt for subscription recovery. `DEFAULT_BRANCH`, `SERVICE_TIER`, `EXTRA_INSTRUCTIONS`, `CATALOG` and `MODEL_CATALOG` use the same meanings as the action. To fork an opening review's conversation, restore its state into `$CODEX_HOME/fork` and set `FORK_KEY` to its session key.
 
 To index the combined process log, redirect stdout and stderr to the same file with `> "$REVIEW_OUTPUT_LOG" 2>&1` and set `REVIEW_STEP_INDEX` to a fresh file path for the attempt. Export both paths. As each step starts, the entry appends a line of the form `<step> <byte-offset> <unix-milliseconds>` to the index. The offset points to the start of that step's output in the raw log; the timestamp is captured at the runner's actual transition.

@@ -24,3 +24,4 @@ jq -Rsc 'split("\n") - [""] | reduce .[] as $id ([]; (. - [$id] + [$id])[-200:])
   | if (env.ACTIVITY_ID // "") == "" or index(env.ACTIVITY_ID) then . else [env.ACTIVITY_ID] + .[-199:] end' "$RUNNER_TEMP/injected-deliveries.log" > "$CODEX_HOME/sessions/.github-deliveries.json"
 rm -f "$CODEX_HOME/sessions/.github-published-head"
 [ -z "$head" ] || printf '%s\n' "$head" > "$CODEX_HOME/sessions/.github-published-head"
+if [[ "$REVIEW_FIX_MODE" = once && "$head" = "$HEAD_SHA" ]]; then printf '%s\n' "$head" > "$CODEX_HOME/sessions/.github-fixable-head"; fi

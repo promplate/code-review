@@ -155,6 +155,9 @@ if (import.meta.main) {
   // Open reviews still owe a verdict on the live head. Closed discussions and issue sessions have no such verdict.
   const ready = env.AGENT === "true" ? !!published : sameHead || (!!env.PR_NUMBER && env.PR_STATE === "closed");
   const synchronized = event === "pull_request" && body.action === "synchronize" && sameHead;
-  const skip = env.TASK_RUN !== "true" && (synchronized || (ready && consumed(new Set(JSON.parse(read(".github-deliveries.json", "[]"))), id, body)));
+  // An older delivery can reach this head first, without permission to fix it. Keep the user's own push eligible.
+  const firstFixPass = sameHead && env.REVIEW_FIX_MODE === "once" && read(".github-fixable-head", "") !== published;
+  const verified = sameHead && env.REVIEW_FIX_MODE === "verify" && delivery?.startsWith("head:");
+  const skip = env.TASK_RUN !== "true" && !firstFixPass && (verified || synchronized || (ready && consumed(new Set(JSON.parse(read(".github-deliveries.json", "[]"))), id, body)));
   process.stdout.write(`${event} ${id} ${skip}\n`);
 }
