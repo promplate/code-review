@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 const root = resolve(import.meta.dir, "..");
 const denied = "GraphQL: refusing to allow a GitHub App to create or update workflow .github/workflows/llm-gateway-rs-deploy.yml without workflows permission (mergePullRequest)";
 
-function run(error: string, { published = true, head = "reviewed", gate = "", gateScript = "exit 0", gateFetchFails = false, gateFile = {}, gateErrors = false, moveAfter = "", closedAfter = false } = {}) {
+function run(error: string, { mode = "", published = true, head = "reviewed", gate = "", gateScript = "exit 0", gateFetchFails = false, gateFile = {}, gateErrors = false, moveAfter = "", closedAfter = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "review-merge-"));
   try {
     const summary = join(dir, "summary");
@@ -38,12 +38,13 @@ fi
 `, { mode: 0o755 });
     writeFileSync(join(dir, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     writeFileSync(join(dir, "calls"), "");
+    if (mode) writeFileSync(join(dir, "publish.js"), 'console.log(JSON.stringify(await Bun.stdin.json()));');
     const oid = createHash("sha1").update("blob " + Buffer.byteLength(gateScript) + "\0" + gateScript).digest("hex");
     const file = { path: gate, mode: 0o100644, oid, object: { text: gateScript, isTruncated: false }, ...gateFile };
     const target = { oid: "1".padStart(40, "0"), file };
     const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_ACTION_PATH: root,
       // Cleanup must leave this caller-owned file intact even when no gate script was created.
-      script: summary,
+      script: summary, REVIEW_FIX_MODE: mode,
       GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "2245", GITHUB_STEP_SUMMARY: summary, PR_HEAD: head, MERGE_ERROR: error,
       GATE_DATA: JSON.stringify({ data: { repository: { defaultBranchRef: { target } } }, errors: gateErrors ? [{}] : undefined }),
       MERGE_GATE_FILE: gate, GATE_FETCH_FAILS: String(gateFetchFails), MOVE_AFTER: moveAfter, CLOSED_AFTER: String(closedAfter) };
@@ -82,6 +83,22 @@ test("keeps a successful merge successful", () => {
   expect(result.code).toBe(0);
   expect(result.summary).toBe("");
   expect(result.calls).toContain("pr merge 2245");
+});
+
+test("only once and report can delegate a published merge, subject to the existing gate", () => {
+  const gate = ".github/scripts/ui-gate.sh";
+  for (const options of [{ mode: "once" }, { mode: "report", gate }]) {
+    const result = run("", options);
+    expect(result.code).toBe(0);
+    expect(result.calls).not.toContain("pr merge");
+    expect(JSON.parse(result.out)).toEqual({ kind: "merge", head: "reviewed", merge: { method: "squash", subject: "fix lint", body: "" } });
+  }
+  for (const options of [{ mode: "verify" }, { mode: "report", published: false }, { mode: "once", head: "moved" }, { mode: "report", gate, gateScript: "exit 1" }]) {
+    const result = run("", options);
+    expect(result.code).toBe(0);
+    expect(result.calls).not.toContain("pr merge");
+    expect(result.out).not.toContain('"kind":"merge"');
+  }
 });
 
 test("still requires a published verdict on the current head", () => {
