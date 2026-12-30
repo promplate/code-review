@@ -857,11 +857,7 @@ runs:
         BROKER: ${{ inputs.broker }}
         ENCRYPT_SNAPSHOTS: ${{ steps.storage.outputs.encryption }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
-      run: |
-        if [ "$ENCRYPT_SNAPSHOTS" != true ]; then
-          bash "$GITHUB_ACTION_PATH/scripts/require-private-session-repo.sh"
-        fi
-        bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" save "$SESSION_KEY"
+      run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" save "$SESSION_KEY"
 
     - name: Save codex session
       id: save-session

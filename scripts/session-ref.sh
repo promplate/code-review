@@ -120,11 +120,18 @@ init_repo() {
 }
 
 prepare() {
-  local work=$1 ref=$2 tip=${3:-}
+  local mode=$1 work=$2 ref=$3 tip=${4:-} visibility="" status=0
   unset GIT_OBJECT_DIRECTORY
   # Only restore can reuse find's exact commit. Every save attempt must observe the live ref for its lease.
   if [ -z "$tip" ]; then
-    tip=$(lookup_tip "$ref") || return 1
+    # ls-remote reads only the ref. Both checks must finish before we fetch or stage any snapshot bytes.
+    if [ "$mode" = save ] && [ "$encryption" = false ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+      bash "$script_dir/require-private-session-repo.sh" &
+      visibility=$!
+    fi
+    tip=$(lookup_tip "$ref") || status=$?
+    if [ -n "$visibility" ]; then wait "$visibility" || return 1; fi
+    [ "$status" = 0 ] || return 1
   elif ! [[ "$tip" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
     echo "::error::Invalid session snapshot commit" >&2; return 1
   fi
@@ -170,7 +177,7 @@ restore_files() {
 restore() {
   local key=$1 dest=$2 ref work rc staging
   ref=$(ref_for "$key"); work=$(tmpdir); cleanup=$work; trap 'rm -rf "$cleanup"' EXIT
-  if prepare "$work" "$ref" "${3:-}"; then rc=0; else rc=$?; fi
+  if prepare restore "$work" "$ref" "${3:-}"; then rc=0; else rc=$?; fi
   if [ "$rc" = 3 ]; then echo "::error::The session ref $ref disappeared before it could be restored"; return 1; fi
   [ "$rc" = 0 ] || return "$rc"
   git_ref -C "$work" show FETCH_HEAD:manifest.json > "$work/manifest.json"
@@ -211,7 +218,7 @@ save() {
   candidate=""
   for attempt in 1 2 3 4 5; do
     rm -rf "$work/repo"; mkdir -p "$work/repo"
-    if prepare "$work/repo" "$ref"; then rc=0; else rc=$?; fi
+    if prepare save "$work/repo" "$ref"; then rc=0; else rc=$?; fi
     [ "$rc" = 3 ] || [ "$rc" = 0 ] || return "$rc"
     if [ "$rc" = 3 ]; then
       if [ -n "$expected" ]; then

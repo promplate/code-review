@@ -575,27 +575,41 @@ test.each([
   ["false", "public", false],
   ["false", "unavailable", false],
 ])("Git saves recheck private visibility only for plaintext (encryption: %s, visibility: %s)", (encryption, visibility, saved) => {
-  const setup = fixture(), action = join(setup.dir, "action"), scripts = join(action, "scripts");
-  mkdirSync(scripts, { recursive: true });
-  for (const file of ["require-private-session-repo.sh", "retry.sh"]) cpSync(join(root, "scripts", file), join(scripts, file));
-  executable(setup.dir, "gh", `#!/bin/sh
+  const setup = fixture();
+  // Neither read can finish first in a serial implementation.
+  executable(setup.dir, "gh", `#!/bin/bash
 echo checked >> "$RUNNER_TEMP/visibility-check"
+for i in {1..100}; do [ -e "$RUNNER_TEMP/lookup" ] && break; sleep 0.01; done
+[ -e "$RUNNER_TEMP/lookup" ] || exit 1
 [ "$SESSION_TEST_VISIBILITY" != unavailable ] || exit 1
 printf '%s\\n' "$SESSION_TEST_VISIBILITY"
 `);
-  executable(scripts, "session-ref.sh", `#!/bin/sh
-[ "$*" = 'save pr-7' ] || exit 1
+  executable(setup.dir, "git", `#!/bin/bash
+case " $* " in
+  *" ls-remote --get-url "*|*" remote get-url "*) echo https://github.com/owner/repo.git ;;
+  *" ls-remote "*)
+    touch "$RUNNER_TEMP/lookup"
+    if [ "$ENCRYPT_SNAPSHOTS" = false ]; then
+      for i in {1..100}; do [ -e "$RUNNER_TEMP/visibility-check" ] && break; sleep 0.01; done
+      [ -e "$RUNNER_TEMP/visibility-check" ] || exit 1
+    fi ;;
+  *" push "*) touch "$RUNNER_TEMP/saved" ;;
+  *) exec "$REAL_GIT" "$@" ;;
+esac
+`);
+  executable(setup.dir, "bun", `#!/bin/sh
 [ "$SESSION_REF_CACHE" = "$RUNNER_TEMP/session-ref-cache" ] || exit 1
 [ "$SESSION_REF_BASE" = restored-commit ] || exit 1
 [ "$BROKER" = https://broker.example ] || exit 1
-printf 'commit=saved-commit\\n' >> "$GITHUB_OUTPUT"
-touch "$RUNNER_TEMP/saved"
+touch "$RUNNER_TEMP/staged" tree/manifest.json
 `);
   const result = run("Save the session snapshot to its ref", setup, {
-    GITHUB_ACTION_PATH: action, ENCRYPT_SNAPSHOTS: encryption as string, SESSION_TEST_VISIBILITY: visibility as string,
+    REAL_GIT: Bun.which("git")!, SESSION_REF_PREFIX: "sessions", ENCRYPT_SNAPSHOTS: encryption as string, SESSION_TEST_VISIBILITY: visibility as string,
     SESSION_REF_CACHE: join(setup.dir, "session-ref-cache"), SESSION_REF_BASE: "restored-commit", BROKER: "https://broker.example",
   });
   expect(result.exitCode === 0).toBe(saved);
+  expect(existsSync(join(setup.dir, "lookup"))).toBe(true);
+  expect(existsSync(join(setup.dir, "staged"))).toBe(saved);
   expect(existsSync(join(setup.dir, "saved"))).toBe(saved);
   expect(existsSync(join(setup.dir, "visibility-check"))).toBe(encryption === "false");
   expect(readFileSync(setup.env.GITHUB_ENV, "utf8")).toBe("");
