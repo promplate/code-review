@@ -1054,7 +1054,8 @@ function backlog(setup: ReturnType<typeof fixture>) {
 }
 
 test("hosted reviews inject queued activity once before live updates and return only checkpointed batch deliveries", () => {
-  const setup = fixture(), { env, first, read } = backlog(setup);
+  const setup = fixture("empty-diff"), { env, first, read } = backlog(setup);
+  expect(setup.base).not.toBe(setup.head);
   expect(setup.run(env).exitCode).toBe(0);
   const message = read("hook.json").hookSpecificOutput.additionalContext;
   expect(message.match(/check the caller|check the callee|revoked|live update/g)).toEqual(["check the caller", "check the callee", "live update"]);
