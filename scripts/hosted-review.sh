@@ -143,6 +143,11 @@ fi
 # Only frame zero is in the prompt. Give the hook the backlog before the subscriber can append live activity.
 jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event "$GITHUB_EVENT_NAME" --arg delivery "$ACTIVITY_ID" --arg id "$ACTIVITY_ID" \
   --argjson writer "${ACTIVITY_WRITER:-false}" --rawfile body "$GITHUB_EVENT_PATH" --slurpfile batch "${ACTIVITY_BATCH_PATH:-/dev/null}" > "$RUNNER_TEMP/sse.jsonl"
+# Only the frames written here can cover queued jobs, regardless of fields on live envelopes.
+if [ -n "${ACTIVITY_BATCH_PATH:-}" ]; then
+  REVIEW_SEEDED_FRAMES=$(grep -c '^data: ' "$RUNNER_TEMP/sse.jsonl")
+  export REVIEW_SEEDED_FRAMES
+fi
 rm -f -- "$RUNNER_TEMP/sse-response"
 if [ -n "${EVENTS_URL:-}" ]; then
   bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" > "$RUNNER_TEMP/sse.err" 2>&1 & SSE_PID=$!

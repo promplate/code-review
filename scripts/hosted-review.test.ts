@@ -1095,7 +1095,8 @@ function backlog(setup: ReturnType<typeof fixture>) {
   const legacy = { ...comment(4, "legacy"), delivery: "a".repeat(40) };
   writeFileSync(batch, JSON.stringify([first, comment(2, "revoked", false), legacy, review]));
   const frame = (event: typeof first) => "data: " + JSON.stringify(event) + "\n\n";
-  writeFileSync(join(setup.temp, "live"), frame(first) + frame(comment(3, "live update")));
+  const live = { ...comment(3, "live update"), queued: true };
+  writeFileSync(join(setup.temp, "live"), frame(first) + frame(live));
   return { first, env: { ACTIVITY_BATCH_PATH: batch }, read: (file: string) => JSON.parse(readFileSync(join(setup.temp, file), "utf8")) };
 }
 

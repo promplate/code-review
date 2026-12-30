@@ -12,4 +12,4 @@ def frame($cursor):
 ($ARGS.named.batch[]?[]
  # A legacy hash needs its original receipt time to identify an occurrence. Only batch unique webhook deliveries.
  | select((.event | test("^[a-z_0-9]+\\z")) and (.delivery | test("^webhook:[a-zA-Z0-9_-]+\\z")))
- | {event, delivery, body, writer, queued: true} | frame(.delivery))
+ | {event, delivery, body, writer} | frame(.delivery))
