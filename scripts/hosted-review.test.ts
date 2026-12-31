@@ -754,6 +754,10 @@ test("hosted review permissions follow the current push across resumes and confl
   expect(first).toContain("Resolving a merge conflict uses that same allowance");
   expect(first).toContain("run git merge origin/main");
   expect(first).toContain("scripts/open-pr.sh");
+  expect(first).toContain("If only bots participated");
+  expect(first).toContain("disproves the entire finding, resolve it even without a fix commit");
+  expect(first).toContain("Leave disputed or inconclusive cases open");
+  expect(first).toContain("review-threads.sh resolve <threadId> --reply");
   writeFileSync(join(f.state, "sessions/rollout-fixture-test-thread.jsonl"), '{"type":"turn_context"}\n');
   for (const mode of ["verify", "report"]) {
     writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "edited", sender: { login: "author", type: "User" }, pull_request: { number: 7, title: mode } }));
@@ -761,7 +765,7 @@ test("hosted review permissions follow the current push across resumes and confl
     expect(prompt).toContain("Continue reviewing PR #7");
     expect(prompt).toContain("Report the conflict and set merge to null");
     expect(prompt).toContain("run local tests");
-    expect(prompt).not.toMatch(/commit-fix\.sh|open-pr\.sh|run git merge|Open a separate PR|retitle a PR|break the code/);
+    expect(prompt).not.toMatch(/commit-fix\.sh|open-pr\.sh|review-threads\.sh resolve|run git merge|Open a separate PR|retitle a PR|break the code/);
     expect(prompt.includes("Never merge or propose a merge")).toBe(mode === "verify");
     expect(prompt.includes("merge: if the verdict is success")).toBe(mode === "report");
     expect(JSON.parse(readFileSync(join(f.temp, "review.json"), "utf8")).merge === null).toBe(mode === "verify");
