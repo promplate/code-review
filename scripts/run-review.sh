@@ -279,7 +279,9 @@ fi
 # A commit without a conclusion, or without the one being reviewed, would fail the publish step instead of this one.
 # A failure that names nothing is unreadable on the pull request, so it is asked again like a missing verdict.
 # The review's own verdict and the head's check run are what readers see; an older commit that introduced a defect keeps its failure.
-verdict() { diagnose; [ -z "$problem" ]; }
+# Reuse the diagnosis until Codex replies again. A second lookup could reject the same answer after the retry loop has ended.
+unset problem
+verdict() { [ -n "${problem+set}" ] || diagnose; [ -z "$problem" ]; }
 # A hosted run can see the new head through live activity while its check still belongs to the scheduled head.
 supersede_stale_hosted_check() {
   [ "$REVIEW_HOSTED" != true ] || bash "$GITHUB_ACTION_PATH/scripts/publish-check.sh" --superseded-only
@@ -299,8 +301,18 @@ diagnose() {
     elif (.summary | type) != "string" then "it did not fill the review object as \($schema) requires"
     elif any(.commits[]; .sha == $sha and .conclusion == "failure") and silent_failure then "it marked \($sha) failed but left the summary empty, so the overall conclusion contradicts that entry"
     elif .conclusion == "failure" and silent_failure then "it concluded failure but left the summary empty, so the overall conclusion contradicts its entries"
-    else "ok" end' "$RUNNER_TEMP/review.json" 2>/dev/null) || problem="the JSON did not parse"
-  if [ "$problem" = ok ]; then problem=; fi
+    elif any(.commits[].sha; . != $sha and (test("\\A[0-9a-f]{40}\\z") | not)) then "it did not use full 40-character commit SHAs"
+    else "" end' "$RUNNER_TEMP/review.json" 2>/dev/null) || problem="the JSON did not parse"
+  [ -z "$problem" ] || return 0
+  # A live push can be newer than the checkout. Only a confirmed rejection should send the verdict back to the model.
+  local sha
+  while IFS= read -r sha; do
+    [ "$(git cat-file -t "$sha" 2>/dev/null)" = commit ] && continue
+    bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --report-rejection gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=1" </dev/null && continue
+    [ "$?" = 2 ] || continue
+    problem="GitHub rejected the additional commit $sha. Copy the exact SHAs of the commits you reviewed"
+    break
+  done < <(jq -r --arg head "$HEAD_SHA" '.commits[].sha | select(. != $head)' "$RUNNER_TEMP/review.json")
 }
 # A recovered verdict takes precedence over a late authentication error.
 if [ -f "$RUNNER_TEMP/codex-reauth" ] && { [ "$ran" = 1 ] || [ "$codex_status" = 0 ] || verdict; }; then rm -f "$RUNNER_TEMP/codex-reauth"; fi
@@ -328,6 +340,7 @@ while [ "$AGENT" != true ] && [ "$attempt" -lt "$retries" ] && ! verdict && [ -s
       supersede_stale_hosted_check
       [ -s "$RUNNER_TEMP/superseded" ] || exit "$retry_status"
     }
+  unset problem
   rm -f "$RUNNER_TEMP/codex-reauth"
 done
 # Use this run's per-response usage: resumed exec streams can report cumulative session totals.
