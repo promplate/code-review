@@ -279,7 +279,9 @@ fi
 # A commit without a conclusion, or without the one being reviewed, would fail the publish step instead of this one.
 # A failure that names nothing is unreadable on the pull request, so it is asked again like a missing verdict.
 # The review's own verdict and the head's check run are what readers see; an older commit that introduced a defect keeps its failure.
-verdict() { diagnose; [ -z "$problem" ]; }
+# Reuse the diagnosis until Codex replies again. A second lookup could reject the same answer after the retry loop has ended.
+unset problem
+verdict() { [ -n "${problem+set}" ] || diagnose; [ -z "$problem" ]; }
 # A hosted run can see the new head through live activity while its check still belongs to the scheduled head.
 supersede_stale_hosted_check() {
   [ "$REVIEW_HOSTED" != true ] || bash "$GITHUB_ACTION_PATH/scripts/publish-check.sh" --superseded-only
@@ -338,6 +340,7 @@ while [ "$AGENT" != true ] && [ "$attempt" -lt "$retries" ] && ! verdict && [ -s
       supersede_stale_hosted_check
       [ -s "$RUNNER_TEMP/superseded" ] || exit "$retry_status"
     }
+  unset problem
   rm -f "$RUNNER_TEMP/codex-reauth"
 done
 # Use this run's per-response usage: resumed exec streams can report cumulative session totals.

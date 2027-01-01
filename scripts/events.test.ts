@@ -1700,17 +1700,22 @@ test("an unusable verdict is diagnosed by the requirement it broke", () => {
 });
 
 test("a mistyped extra commit gets a verdict retry only when GitHub confirms the rejection", () => {
-  const define = step("Run codex review").run.match(/diagnose\(\) \{[\s\S]*?\n\}/)![0];
+  const run = step("Run codex review").run;
+  const define = run.match(/diagnose\(\) \{[\s\S]*?\n\}/)![0] + "\n" + run.match(/verdict\(\) \{[\s\S]*?; \}/)![0];
   const local = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: root }).stdout.toString().trim();
   const typo = local.slice(0, -1) + (local.endsWith("0") ? "1" : "0");
   const check = (sha: string, status: number) => {
     const { dir, env } = fixture();
     executable(dir, "gh", `#!/bin/sh\necho "$@" >> "$RUNNER_TEMP/calls"\necho 'HTTP/2 ${status}'\nexit ${status === 200 ? 0 : 1}\n`);
     writeFileSync(join(dir, "review.json"), JSON.stringify({ summary: "", commits: [env.HEAD_SHA, sha].map(sha => ({ sha, conclusion: "success" })) }));
-    const result = Bun.spawnSync(["bash", "-ec", `${define}\ndiagnose\nprintf '%s' "$problem"`], { cwd: root, env });
+    // The retry loop and the final publication guard see the same answer.
+    const result = Bun.spawnSync(["bash", "-ec", `${define}\nverdict || true\nverdict || true\nprintf '%s' "$problem"`], { cwd: root, env });
     expect(result.exitCode).toBe(0);
-    if (sha === typo) expect(readFileSync(join(dir, "calls"), "utf8")).toContain(`api repos/owner/repo/commits/${sha}/check-runs`);
-    else expect(existsSync(join(dir, "calls"))).toBe(false);
+    if (sha === typo) {
+      const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toContain(`api repos/owner/repo/commits/${sha}/check-runs`);
+    } else expect(existsSync(join(dir, "calls"))).toBe(false);
     return result.stdout.toString();
   };
   expect(check(typo, 422)).toContain(typo);
