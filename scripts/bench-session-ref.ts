@@ -131,7 +131,7 @@ try {
         if (JSON.stringify(files(home)) !== JSON.stringify(files(dest))) throw new Error("Restore changed paths or file bytes");
         const append = records(64 * 1024, size * 256 + index * 16);
         appendFileSync(join(home, rollout), append); appendFileSync(join(dest, rollout), append);
-        const saved = await run(["save", key], { CODEX_HOME: dest, SESSION_REF_CACHE: cache, SESSION_REF_BASE: restored.values.commit });
+        const saved = await run(["save", key], { CODEX_HOME: dest, SESSION_REF_CACHE: cache, SESSION_REF_BASE: restored.values.commit, SESSION_REF_PREFIXES: restored.values.prefixes ?? "" });
         if (saved.values.saved !== "true") throw new Error("Updated snapshot was not saved");
         tip = saved.values.commit; samples.push({ restore: restored.measurement, save: saved.measurement });
         rmSync(dest, { recursive: true }); if (cache) rmSync(cache, { recursive: true });

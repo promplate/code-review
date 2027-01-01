@@ -18,6 +18,6 @@ if [ -s "$pending" ]; then
   if [ -s "$left" ]; then mv "$left" "$pending"; else rm -f "$pending"; fi
 fi
 # Merge has the same durable-session boundary as draft release. A refusal leaves the completed review intact.
-if [ -f "${RUNNER_TEMP:-}/result.json" ] && jq -e '.status == "completed" and .published == true' "$RUNNER_TEMP/result.json" >/dev/null; then
+if [[ -n "$PR_NUMBER" && -z "$ISSUE_NUMBER" && "$SESSION_KEY" != discussion-* ]] && [ -f "${RUNNER_TEMP:-}/result.json" ] && jq -e '.status == "completed" and .published == true' "$RUNNER_TEMP/result.json" >/dev/null; then
   bash "$GITHUB_ACTION_PATH/scripts/merge-review.sh" --skip-own-pr || echo '::warning::The review was published, but its merge could not be completed.'
 fi

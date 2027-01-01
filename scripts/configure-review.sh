@@ -49,21 +49,22 @@ cat >> "$CODEX_HOME/config.toml" <<'EOF'
 [[hooks.UserPromptSubmit]]
 [[hooks.UserPromptSubmit.hooks]]
 type = "command"
+# review-hook.mjs pages complete events. Codex's default head/tail preview can drop an entire request.
+additionalContextLimit = 0
 command = 'bash "$GITHUB_ACTION_PATH/scripts/review-hook.sh"'
 [[hooks.PostToolUse]]
 matcher = ".*"
 [[hooks.PostToolUse.hooks]]
 type = "command"
+additionalContextLimit = 0
 command = 'bash "$GITHUB_ACTION_PATH/scripts/review-hook.sh"'
 [[hooks.Stop]]
 [[hooks.Stop.hooks]]
 type = "command"
 command = 'bash "$GITHUB_ACTION_PATH/scripts/review-hook.sh"'
 EOF
-# PR verdicts are published by the action after the review turn. Block common
-# direct merging tool calls during that turn; custom operator/issue tasks retain
-# their existing behavior. This is an accidental-action guard, not a sandbox.
-if [ -n "${PR_NUMBER:-}" ] && [ "${AGENT:-}" != true ]; then
+# A separate conversation can answer a request, but it can never authorize a merge.
+if [ "${REVIEW_HOSTED:-}" = true ] || [ "${REVIEW_SEPARATE_DISCUSSIONS:-}" = true ] || { [ -n "${PR_NUMBER:-}" ] && [ "${AGENT:-}" != true ]; }; then
   cat >> "$CODEX_HOME/config.toml" <<'EOF'
 [[hooks.PreToolUse]]
 matcher = "Bash|mcp__gh__github_graphql"

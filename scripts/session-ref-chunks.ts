@@ -10,6 +10,19 @@ import { fetchSnapshotKey } from "./snapshot-crypto";
 const LF = 10;
 const ordinal = (index: number) => String(index).padStart(8, "0");
 type PreviousSize = (prefix: string, index: number) => number | undefined;
+const reusable = new Map<string, { oid: string; digest: string }>(), reused: string[] = [];
+
+function restoredPrefixes(): Map<string, string> | undefined {
+  const dir = process.env.GIT_OBJECT_DIRECTORY, digest = process.env.SESSION_REF_PREFIXES?.split("-")[1];
+  if (!dir || !digest || !/^[a-f0-9]{64}$/.test(digest)) return;
+  try {
+    const path = join(dir, "..", "prefixes-" + digest);
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > limit) return;
+    const bytes = readFileSync(path);
+    if (createHash("sha256").update(bytes).digest("hex") === digest) return new Map(JSON.parse(bytes.toString()));
+  } catch { /* A missing cache only costs a fresh encoding. */ }
+}
 
 // Only inspect short Codex headers near new cuts. Unrecognized rows keep their ordinary LF boundaries.
 function toolBoundary(data: Buffer, cut: number, target: number) {
@@ -83,7 +96,6 @@ function captureFile(tree: string, path: string, previousSize: PreviousSize, buf
       let offset = 0;
       while (offset < buffered) {
         const data = buffer.subarray(offset, buffered);
-        // The parent only suggests boundaries. Always hash and store the current bytes.
         // Coalescing even small check-runs.jsonl chunks can slow down server-side packing on fetch.
         const length = chunkSize(data, eof, jsonl, part, target, previousSize(prefix, index));
         if (!length) break;
@@ -91,10 +103,13 @@ function captureFile(tree: string, path: string, previousSize: PreviousSize, buf
         // Keep the old split suffixes so a long record never renumbers the records after it.
         const more = length === limit && data.length > limit && (!jsonl || bytes[length - 1] !== LF);
         const name = ordinal(index) + (part || more ? "-" + ordinal(part) : "");
-        // The next save can recover LF boundaries from ls-tree without inflating the parent.
-        if (compress) writeFileSync(join(tree, prefix, name + "." + length + ".zst"), Bun.zstdCompressSync(bytes, { level: 3 }));
-        else writeFileSync(join(tree, prefix, name), bytes);
         hash.update(bytes);
+        if (compress) {
+          // The name fixes the raw length. Equal prefixes through this cut therefore end in the exact same chunk.
+          const path = prefix + "/" + name + "." + length + ".zst", old = reusable.get(path);
+          if (old && hash.copy().digest("hex") === old.digest) reused.push(`100644 ${old.oid}\t${path}\n`);
+          else writeFileSync(join(tree, path), Bun.zstdCompressSync(bytes, { level: 3 }));
+        } else writeFileSync(join(tree, prefix, name), bytes);
         offset += length; size += length;
         if (more) part++;
         else { part = 0; index++; }
@@ -124,13 +139,19 @@ if (encryption === "true") {
   // Legacy trees can have one entry per line. Retain only sizes, not the listing or a copy of every path.
   const sizes = new Map<string, number[]>();
   if (existsSync("previous")) {
+    const prefixes = restoredPrefixes();
     for await (const line of createInterface({ input: createReadStream("previous") })) {
-      const entry = /^100644 blob [a-f0-9]+ +(\d+)\t(chunks\/[a-f0-9]{64})\/(\d{6,8})(?:\.([1-9][0-9]{0,7})\.zst)?$/.exec(line);
+      const entry = /^100644 blob ([a-f0-9]+) +(\d+)\t((chunks\/[a-f0-9]{64})\/(\d{6,8})(-[0-9]{8})?(?:\.([1-9][0-9]{0,7})\.zst)?)$/.exec(line);
       if (!entry) continue;
-      const [, size, prefix, index, raw] = entry;
+      const [, oid, size, path, prefix, index, part, raw] = entry;
+      // Only the selected Git parent supplies blob IDs. Split records can reuse blobs but don't suggest LF cuts.
+      const digest = prefixes?.get(path);
+      if (digest) reusable.set(path, { oid, digest });
+      if (part) continue;
       if (!sizes.has(prefix)) sizes.set(prefix, []);
       sizes.get(prefix)![Number(index)] = Number(raw ?? size);
     }
   }
   buildTree("tree", (prefix, index) => sizes.get(prefix)?.[index]);
+  if (reused.length) writeFileSync("reused", reused.join(""));
 } else throw new Error("encrypt-snapshots must be true or false");

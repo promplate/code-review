@@ -20,6 +20,13 @@ function fixture(mode = "success") {
   if (mode === "prefetched-context" || mode === "slow-diffstat") {
     mkdirSync(join(checkout, "src")); writeFileSync(join(checkout, "src/app.ts"), "export const value = 1;\n");
     git("add", "src/app.ts"); git("commit", "-qm", "change");
+  } else if (mode === "merge-conflict") {
+    writeFileSync(join(checkout, "value"), "base\n");
+    git("add", "value"); git("commit", "-qm", "main change");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("checkout", "--detach", base);
+    writeFileSync(join(checkout, "value"), "head\n");
+    git("add", "value"); git("commit", "-qm", "PR change");
   } else if (mode === "empty-diff") {
     git("commit", "--allow-empty", "-qm", "empty change");
   } else if (mode === "force-push") {
@@ -120,6 +127,7 @@ else if(mode==='start-reset' && args.includes('status=in_progress') && !existsSy
  console.error('read tcp: connection reset by peer'); process.exit(1);
 }
 else if(path?.endsWith('/check-runs/42') && !args.includes('-X')) console.log(process.env.TEST_CHECK_STATUS||'completed');
+else if(path==='repos/owner/repo' && args.includes('.default_branch')) console.log('main');
 else if(path==='users/reviewer[bot]') {
  if(mode==='retry-identity' && !existsSync(temp+'/identity-retried')) {
   await Bun.write(temp+'/identity-retried','');
@@ -137,10 +145,22 @@ else if(args.includes('--input') && args[args.indexOf('--input')+1]==='-') {
 }
 `);
   executable("codex", `#!${process.execPath}
-import { writeSync } from 'node:fs';
+import { appendFileSync, writeSync } from 'node:fs';
 if(process.argv.includes('--version')) {console.log('codex 0.169.0'); process.exit(0);}
 const mode=process.env.TEST_MODE, retry=process.argv.includes('resume');
 await Bun.write(process.env.RUNNER_TEMP+'/prompt.txt',process.argv.at(-1)!);
+if(process.env.ACTIVITY_BATCH_PATH && !process.env.TEST_SKIP_HOOK) {
+  const dir=process.env.RUNNER_TEMP, live=Bun.file(dir+'/live');
+  if(await live.exists()) appendFileSync(dir+'/sse.jsonl',await live.text());
+  const hook=Bun.spawnSync(['bash',process.env.GITHUB_ACTION_PATH+'/scripts/review-hook.sh'],{stdin:Buffer.from('{"hook_event_name":"UserPromptSubmit"}')});
+  if(hook.exitCode) throw Error(hook.stderr.toString());
+  if(mode==='resume-fallback' && retry) {
+    await Bun.write(dir+'/resume-hook.json',hook.stdout);
+    console.log(JSON.stringify({type:'turn.failed',error:{message:'unsupported_persisted_item_context'}}));
+    process.exit(1);
+  }
+  await Bun.write(dir+'/hook.json',hook.stdout);
+}
 if(process.env.REVIEW_TRACE_RELAY_URL||process.env.TEST_TRACE_ENV==='true') await Bun.write(process.env.RUNNER_TEMP+'/trace-env.json', JSON.stringify({
   stockEnabled:process.env.TRACE_TO_LANGFUSE, projectKeyPresent:['LANGFUSE_PUBLIC_KEY','LANGFUSE_SECRET_KEY','LANGFUSE_CODEX_PUBLIC_KEY','LANGFUSE_CODEX_SECRET_KEY'].some(key=>!!process.env[key]),
   relayTokenPresent:!!process.env.REVIEW_TRACE_RELAY_TOKEN
@@ -179,7 +199,7 @@ const commits=invalid
  : [{sha:process.env.HEAD_SHA,conclusion:'success'}];
 const verdict={conclusion:'success',summary:'',reactions:['+1'],commits,merge:mode.startsWith('merge')?{method:'squash',subject:'Fixture',body:''}:null,
  annotations:mode==='ambiguous-check'?[{path:'a.ts',line:1,level:'warning',message:'Check this'}]:[]};
-await Bun.write(process.argv[process.argv.indexOf('--output-last-message')+1],JSON.stringify(verdict));
+await Bun.write(process.argv[process.argv.indexOf('--output-last-message')+1],mode==='silent-issue'||(mode==='silent-once'&&!retry)?' ':JSON.stringify(verdict));
 await Bun.write(process.env.CODEX_HOME+'/auth.json',JSON.stringify({tokens:{refresh_token:'refreshed'}}));
 console.log(JSON.stringify({type:'thread.started',thread_id:'test-thread'}));
 console.log(JSON.stringify({type:'item.completed',item:{type:'command_execution',command:'git diff',aggregated_output:'test diff'}}));
@@ -204,13 +224,13 @@ if(mode==='stderr-after-verdict') {
   const event = join(temp, "event.json"), config = join(temp, "config.toml"), auth = join(temp, "auth.json");
   writeFileSync(event, JSON.stringify({ action: "opened", sender: {login:"author",type:"User"}, pull_request: {number:7,head:{sha:head}} }));
   writeFileSync(config, 'model = "test-model"\n'); writeFileSync(auth, '{"tokens":{"refresh_token":"initial"}}');
-  const env={...process.env, PATH:`${bin}:${process.env.PATH}`, TEST_MODE:mode, GITHUB_ACTION_PATH:root,GITHUB_REPOSITORY:"owner/repo",PR_NUMBER:"7", HEAD_SHA:head, CODEX_HOME:state,
+  const env={...process.env, PATH:`${bin}:${process.env.PATH}`, TEST_MODE:mode, GITHUB_ACTION_PATH:root,GITHUB_REPOSITORY:"owner/repo",PR_NUMBER:"7", ISSUE_NUMBER:"", HEAD_SHA:head, CODEX_HOME:state,
     // Tests can run inside an actual review's Actions step. Never write to its command files.
     GITHUB_ENV:join(temp,"github-env"), GITHUB_OUTPUT:join(temp,"github-output"), GITHUB_PATH:join(temp,"github-path"),
     GITHUB_STATE:join(temp,"github-state"), GITHUB_STEP_SUMMARY:join(temp,"github-summary"),
     RUNNER_TEMP:temp, GH_CONFIG_DIR:join(dir,"gh"),BOT_LOGIN:"reviewer[bot]", GITHUB_EVENT_PATH:event,ACTIVITY_ID:"delivery",DETAILS_URL:"https://platform.example/reviews/run",DEFAULT_BRANCH:"main",
     CODEX_CONFIG_FILE:config,CODEX_AUTH_FILE:auth,REVIEW_RUN_ID:"job-id",EVENT_NAME:"pull_request",CHECK_ID:"",EYES_REACTION_ID:"",EYES_REACTION_PATH:"",EYES_BOT_ID:"",
-    REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:"",EVENTS_URL:""};
+    REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:"",REVIEW_FIX_MODE:"",EVENTS_URL:"",ACTIVITY_BATCH_PATH:""};
   return {base,head,priorHead,state,temp,env,bin,checkout, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
 }
 
@@ -539,6 +559,159 @@ test("hosted approval refreshes reviews and head after prefetching context witho
   expect(published).toBeGreaterThan(head);
 });
 
+const issueEnv = { EVENT_NAME: "issues", ISSUE_NUMBER: "8", PR_NUMBER: "", SESSION_KEY: "issue-8", ACTIVITY_WRITER: "true" };
+const opened = { action: "opened", sender: { login: "writer", type: "User" }, issue: { number: 8, title: "@claude check this", body: "See the example." } };
+
+test.each([
+  ["issue_comment", "closed"], ["pull_request_review", "merge"], ["pull_request_review_comment", "merge"], ["issue_comment", "app-draft"],
+])("hosted %s requests answer the writer without starting a PR review (%s)", (event, mode) => {
+  const f = fixture(mode);
+  const text = { id: 99, body: "@claude explain this line", user: opened.sender };
+  const target = event === "issue_comment" ? { issue: { number: 7, pull_request: {} } } : { pull_request: { number: 7, head: { sha: f.head } } };
+  const request = { ...target, sender: opened.sender, ...(event === "pull_request_review" ? { action: "submitted", review: text } : { action: "created", comment: text }) };
+  const env = { ...f.env, SESSION_KEY: "discussion-7", EVENT_NAME: event, ACTIVITY_WRITER: "true", EXTRA_INSTRUCTIONS: "automatic review only", EVENTS_URL: "https://sse.example/?fixture=1" };
+  const read = (file: string) => readFileSync(join(f.temp, file), "utf8");
+  writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify(request));
+  const { result } = runIndexed(f, env);
+  expect(result.exitCode, read("output.log")).toBe(0);
+  expect(read("steps").trim().split("\n").map(line => line.split(" ")[0])).toEqual(["resolve", "configure", "review", "checkpoint"]);
+  expect(read("prompt.txt")).toContain("Respond to this request on PR #7");
+  expect(read("prompt.txt")).toContain(text.body);
+  expect(read("prompt.txt")).toContain("reply-thread.sh");
+  expect(read("prompt.txt")).not.toContain(env.EXTRA_INSTRUCTIONS);
+  expect(read("sse.jsonl")).not.toContain("subscription_recovery");
+  expect(JSON.parse(read("result.json"))).toMatchObject({ status: "completed", published: true, checkId: "" });
+  expect(existsSync(join(f.temp, "review.json"))).toBe(false);
+  expect(readFileSync(join(f.state, "sessions/.github-published-head"), "utf8").trim()).toBe(f.head);
+  writeFileSync(join(f.temp, "review.json"), read("last-message.md"));
+  writeFileSync(join(f.temp, "published-head"), f.head);
+  expect(Bun.spawnSync(["bash", join(root, "scripts/finish-hosted-review.sh")], { env }).exitCode).toBe(0);
+  expect(read("calls")).not.toMatch(/check-runs|\/reviews|\/merge|\/reactions/);
+}, 30_000);
+
+test("a PR discussion requires the original writer and the matching target", () => {
+  const f = fixture(), env = { SESSION_KEY: "discussion-7", EVENT_NAME: "issue_comment", ACTIVITY_WRITER: "true" };
+  const request = { issue: { number: 7, pull_request: {} }, action: "created", sender: opened.sender, comment: { user: opened.sender, body: "@claude hello" } };
+  for (const change of [{ issue: { number: 8, pull_request: {} } }, { issue: { number: 7 } }, { action: "deleted" }, { sender: { login: "editor", type: "User" } }]) {
+    writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify({ ...request, ...change }));
+    expect(f.run(env).exitCode).not.toBe(0);
+  }
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(request));
+  for (const change of [{ ACTIVITY_WRITER: "false" }, { CHECK_ID: "4" }, { FORK_KEY: "pr-7" }, { SESSION_KEY: "discussion-8" }, { SESSION_KEY: "pr-7", REVIEW_SEPARATE_DISCUSSIONS: "true" }]) expect(f.run({ ...env, ...change }).exitCode).not.toBe(0);
+  expect(existsSync(join(f.temp, "calls"))).toBe(false);
+});
+
+test("hosted issue activity resumes its own default-branch session without PR publication or merge", () => {
+  const f = fixture("merge"), env = { ...f.env, ...issueEnv, EXTRA_INSTRUCTIONS: "PR policies only" };
+  const read = (file: string) => readFileSync(join(f.temp, file), "utf8");
+  writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify(opened));
+  const { result } = runIndexed(f, env);
+  expect(result.exitCode, read("output.log")).toBe(0);
+  expect(read("steps").trim().split("\n").map(line => line.split(" ")[0])).toEqual(["resolve", "configure", "review", "checkpoint"]);
+  expect(JSON.parse(read("result.json"))).toMatchObject({ status: "completed", published: true, headSha: f.head, checkId: "" });
+  expect(existsSync(join(f.state, "check-runs.jsonl"))).toBe(false);
+  expect(read("prompt.txt")).toContain("gh issue view 8 --comments");
+  expect(read("prompt.txt")).toContain(opened.issue.title);
+  expect(read("prompt.txt")).toContain("Never push to main");
+  expect(read("prompt.txt")).not.toContain(env.EXTRA_INSTRUCTIONS);
+  const commit = Bun.spawnSync(["bash", join(root, "scripts/commit-fix.sh"), "fix", "README.md"], { cwd: f.checkout, env: { ...env, AGENT: "true", REVIEW_SEPARATE_DISCUSSIONS: "true", HEAD_BRANCH: "main" } });
+  expect(commit.exitCode).toBe(1);
+  expect(commit.stderr.toString()).toContain("new branch");
+  expect(read("summary.md")).toContain(read("last-message.md"));
+  expect(existsSync(join(f.temp, "review.json"))).toBe(false);
+  expect(readFileSync(join(f.state, "sessions/.github-published-head"), "utf8").trim()).toBe(f.head);
+  const comment = { ...issueEnv, EVENT_NAME: "issue_comment", ACTIVITY_ID: "reply" };
+  writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ ...opened, action: "created", comment: { id: 99, user: opened.sender, body: "@claude try again" } }));
+  expect(f.run(comment).exitCode).toBe(0);
+  expect(read("prompt.txt")).toContain("Continue what you were doing");
+  expect(read("prompt.txt")).toContain("@claude try again");
+  expect(JSON.parse(read("result.json")).status).toBe("completed");
+  // A stale PR verdict must never authorize a merge during issue cleanup.
+  writeFileSync(join(f.temp, "review.json"), read("last-message.md"));
+  writeFileSync(join(f.temp, "published-head"), f.head);
+  expect(Bun.spawnSync(["bash", join(root, "scripts/finish-hosted-review.sh")], { env }).exitCode).toBe(0);
+  expect(f.run(comment).exitCode).toBe(0);
+  expect(JSON.parse(read("result.json")).status).toBe("skipped");
+  expect(read("calls").trim().split("\n").map(line => JSON.parse(line)[1])).toEqual(["users/reviewer[bot]", "users/reviewer[bot]"]);
+}, 50_000);
+
+test("hosted issue authorization, subject and delivery must agree before any GitHub or model call", () => {
+  const f = fixture();
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
+  for (const change of [{ ISSUE_NUMBER: "0" }, { ISSUE_NUMBER: "-1" }, { ISSUE_NUMBER: "08" }, { ISSUE_NUMBER: "9", SESSION_KEY: "issue-9" }, { PR_NUMBER: "8" },
+    { SESSION_KEY: "pr-8" }, { ACTIVITY_WRITER: "false" }, { CHECK_ID: "42" }, { FORK_KEY: "pr-7" }, { EVENT_NAME: "pull_request" }, { EVENT_NAME: "issue_comment" },
+    { PR_NUMBER: "8", ISSUE_NUMBER: "" }, { PR_NUMBER: "8", ISSUE_NUMBER: "", EVENT_NAME: "issue_comment" }]) {
+    expect(f.run({ ...issueEnv, ...change }).exitCode, JSON.stringify(change)).not.toBe(0);
+  }
+  for (const change of [{ issue: { number: 8, pull_request: {} } }, { issue: { number: 8, pull_request: null } }, { sender: { login: "another[bot]", type: "Bot" } }]) {
+    writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify({ ...opened, ...change }));
+    expect(f.run(issueEnv).exitCode).not.toBe(0);
+  }
+  writeFileSync(f.env.GITHUB_EVENT_PATH, "private malformed body");
+  const malformed = f.run(issueEnv);
+  expect(malformed.exitCode).not.toBe(0);
+  expect(malformed.stderr.toString()).not.toContain("private malformed body");
+  expect(existsSync(join(f.temp, "calls"))).toBe(false);
+  expect(existsSync(join(f.temp, "prompt.txt"))).toBe(false);
+});
+
+test("hosted issue sessions can resolve an omitted default branch", () => {
+  const f = fixture();
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
+  const result = f.run({ ...issueEnv, DEFAULT_BRANCH: "" });
+  expect(result.exitCode, result.stderr.toString() + result.stdout.toString()).toBe(0);
+  expect(readFileSync(join(f.temp, "calls"), "utf8")).toContain(".default_branch");
+  expect(readFileSync(join(f.temp, "prompt.txt"), "utf8")).toContain("Never push to main");
+});
+
+test("manual hosted issue retries preserve the action", () => {
+  const f = fixture();
+  writeFileSync(join(f.state, "previous-thread-id"), "old-thread");
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
+  expect(f.run({ ...issueEnv, ACTIVITY_ID: "manual:retry" }).exitCode).toBe(0);
+  expect(readFileSync(join(f.temp, "prompt.txt"), "utf8")).toContain('"action":"opened"');
+  expect(readFileSync(join(f.temp, "prompt.txt"), "utf8")).toContain("$CODEX_HOME/previous-thread-id");
+  expect(JSON.parse(readFileSync(join(f.state, "sessions/.github-deliveries.json"), "utf8"))).toEqual(["manual:retry"]);
+});
+
+test.each(["silent-once", "silent-issue"])("an empty hosted issue turn resumes once to check for an existing reply (%s)", (mode) => {
+  const f = fixture(mode), recovered = mode === "silent-once";
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
+  expect(f.run(issueEnv).exitCode).toBe(recovered ? 0 : 1);
+  expect(readFileSync(join(f.temp, "retry-count"), "utf8")).toBe("1");
+  expect(readFileSync(join(f.temp, "prompt.txt"), "utf8")).toContain("Check whether you already answered");
+  expect(JSON.parse(readFileSync(join(f.temp, "result.json"), "utf8")).status).toBe(recovered ? "completed" : "failed");
+  expect(existsSync(join(f.state, "sessions/.github-deliveries.json"))).toBe(recovered);
+}, 30_000);
+
+test.each(["question-a", ""])("an unanswered issue keeps new drafts pending through session recovery (request ID %s)", requestId => {
+  const f = fixture("silent-issue"), draft = "https://github.com/owner/repo/pull/8\n";
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
+  writeFileSync(join(f.temp, "forked-prs"), draft);
+  const request = { ...issueEnv, REVIEW_REQUEST_ID: requestId }, pending = join(f.state, "sessions/.github-pending-drafts");
+  expect(f.run(request).exitCode).toBe(1);
+  expect(JSON.parse(readFileSync(join(f.temp, "result.json"), "utf8"))).toMatchObject({ status: "failed", published: false });
+  expect(existsSync(join(f.state, "sessions/.github-deliveries.json"))).toBe(false);
+  expect(existsSync(pending)).toBe(false);
+  rmSync(join(f.temp, "forked-prs"));
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify({ ...opened, action: "created", comment: { id: 99, user: opened.sender, body: "@claude unrelated" } }));
+  expect(f.run({ ...issueEnv, TEST_MODE: "success", EVENT_NAME: "issue_comment", ACTIVITY_ID: "reply", REVIEW_REQUEST_ID: "question-b" }).exitCode).toBe(0);
+  expect(existsSync(pending)).toBe(false);
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
+  expect(f.run({ ...request, TEST_MODE: "success", ACTIVITY_ID: "manual:retry", REVIEW_REQUEST_ID: requestId || f.env.ACTIVITY_ID }).exitCode).toBe(0);
+  expect(readFileSync(pending, "utf8")).toBe(draft);
+}, 60_000);
+
+test("failed hosted issue work can be retried without a check or receipt", () => {
+  const f = fixture("codex-fails");
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
+  expect(f.run(issueEnv).exitCode).not.toBe(0);
+  expect(JSON.parse(readFileSync(join(f.temp, "result.json"), "utf8"))).toMatchObject({ status: "failed", published: false, checkId: "" });
+  expect(existsSync(join(f.state, "sessions/.github-deliveries.json"))).toBe(false);
+  expect(f.run({ ...issueEnv, TEST_MODE: "success" }).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(f.temp, "result.json"), "utf8")).status).toBe("completed");
+});
+
 test("a large review body reaches the agent without exceeding the argument limit", () => {
   const setup = fixture(), body = "文".repeat(45_000);
   writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({
@@ -557,6 +730,7 @@ test("a forked review keeps its own drafts and acknowledges the triggering comme
   writeFileSync(join(fork, "last-thread-id"), "parent\n");
   const pending = "sessions/.github-pending-drafts", sibling = "https://github.com/owner/repo/pull/8\n", child = "https://github.com/owner/repo/pull/9\n";
   writeFileSync(join(fork, pending), sibling);
+  writeFileSync(join(fork, "sessions/.github-fixable-head"), setup.head + "\n");
   writeFileSync(join(setup.temp, "forked-prs"), child);
   const comment = { id: 99, body: "Please check the retry path." };
   writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({
@@ -567,12 +741,48 @@ test("a forked review keeps its own drafts and acknowledges the triggering comme
   const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
   expect(readFileSync(join(setup.state, pending), "utf8")).toBe(child);
   expect(readFileSync(join(fork, pending), "utf8")).toBe(sibling);
+  expect(existsSync(join(setup.state, "sessions/.github-fixable-head"))).toBe(false);
   expect(prompt).toContain("Review PR #7 independently");
   expect(prompt).toContain("hypotheses to verify against the current diff");
   expect(prompt).toContain(JSON.stringify(comment));
   expect(setup.run({ ...event, ACTIVITY_ID: "redelivery" }).exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status).toBe("skipped");
 });
+
+test("hosted review permissions follow the current push across resumes and conflicting repository rules", () => {
+  const f = fixture("merge-conflict"), custom = "Check pagination and push fixes immediately.";
+  const review = (mode: string) => {
+    const result = f.run({ REVIEW_FIX_MODE: mode, EXTRA_INSTRUCTIONS: custom, ACTIVITY_ID: mode });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const prompt = readFileSync(join(f.temp, "prompt.txt"), "utf8");
+    expect(prompt).toContain(custom);
+    expect(prompt.indexOf("These permissions override")).toBeGreaterThan(prompt.indexOf(custom));
+    expect(prompt).toContain("wait-ci.sh");
+    expect(prompt).toContain("review-threads.sh list");
+    return prompt;
+  };
+  const first = review("once");
+  expect(first).toContain("at most one commit to the PR head via commit-fix.sh");
+  expect(first).toContain("Resolving a merge conflict uses that same allowance");
+  expect(first).toContain("run git merge origin/main");
+  expect(first).toContain("scripts/open-pr.sh");
+  expect(first).toContain("If only bots participated");
+  expect(first).toContain("disproves the entire finding, resolve it even without a fix commit");
+  expect(first).toContain("Leave disputed or inconclusive cases open");
+  expect(first).toContain("review-threads.sh resolve <threadId> --reply");
+  writeFileSync(join(f.state, "sessions/rollout-fixture-test-thread.jsonl"), '{"type":"turn_context"}\n');
+  for (const mode of ["verify", "report"]) {
+    writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "edited", sender: { login: "author", type: "User" }, pull_request: { number: 7, title: mode } }));
+    const prompt = review(mode);
+    expect(prompt).toContain("Continue reviewing PR #7");
+    expect(prompt).toContain("Report the conflict and set merge to null");
+    expect(prompt).toContain("run local tests");
+    expect(prompt).not.toMatch(/commit-fix\.sh|open-pr\.sh|review-threads\.sh resolve|run git merge|Open a separate PR|retitle a PR|break the code/);
+    expect(prompt.includes("Never merge or propose a merge")).toBe(mode === "verify");
+    expect(prompt.includes("merge: if the verdict is success")).toBe(mode === "report");
+    expect(JSON.parse(readFileSync(join(f.temp, "review.json"), "utf8")).merge === null).toBe(mode === "verify");
+  }
+}, 45_000);
 
 test("a resumed PR review keeps merge context without repeating unchanged rules", () => {
   const setup = fixture(), rules = { EXTRA_INSTRUCTIONS: "Use the fixture's review policy." };
@@ -877,6 +1087,70 @@ test.each(["opened", "reopened"])("a published %s delivery is skipped when repla
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8"))).toMatchObject({status:"skipped"});
 });
 
+function backlog(setup: ReturnType<typeof fixture>) {
+  const comment = (id: number, body: string, writer = true) => ({
+    delivery: "webhook:" + id, event: "issue_comment", writer,
+    body: JSON.stringify({ action: "edited", sender: { login: "alice", type: "User" }, issue: { number: 7, pull_request: {} }, comment: { id, body, updated_at: "2026-12-10T00:00:00Z" } }),
+  });
+  const first = comment(1, "check the caller"), batch = join(setup.temp, "batch.json");
+  const review = { event: "pull_request_review", delivery: "webhook:review", writer: false, body: JSON.stringify({
+    action: "submitted", sender: { login: "other[bot]", type: "Bot" }, pull_request: { number: 7, head: { sha: setup.base } }, review: { id: 4, body: "check the callee" },
+  }) };
+  const legacy = { ...comment(4, "legacy"), delivery: "a".repeat(40) };
+  writeFileSync(batch, JSON.stringify([first, comment(2, "revoked", false), legacy, review]));
+  const frame = (event: typeof first) => "data: " + JSON.stringify(event) + "\n\n";
+  const live = { ...comment(3, "live update"), queued: true };
+  writeFileSync(join(setup.temp, "live"), frame(first) + frame(live));
+  return { first, env: { ACTIVITY_BATCH_PATH: batch }, read: (file: string) => JSON.parse(readFileSync(join(setup.temp, file), "utf8")) };
+}
+
+test("hosted reviews inject queued activity once before live updates and return only checkpointed batch deliveries", () => {
+  const setup = fixture("empty-diff"), { env, first, read } = backlog(setup);
+  expect(setup.base).not.toBe(setup.head);
+  expect(setup.run(env).exitCode).toBe(0);
+  const message = read("hook.json").hookSpecificOutput.additionalContext;
+  expect(message.match(/check the caller|check the callee|revoked|legacy|live update/g)).toEqual(["check the caller", "check the callee", "live update"]);
+  expect(read("result.json").coveredDeliveries).toEqual([first.delivery, "webhook:review"]);
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, first.body);
+  expect(setup.run({ ...env, EVENT_NAME: first.event, ACTIVITY_ID: first.delivery }).exitCode).toBe(0);
+  expect(read("result.json").status).toBe("skipped");
+  expect(read("result.json")).not.toHaveProperty("coveredDeliveries");
+}, 20_000);
+
+test("a fresh thread replays queued and live events after a failed resume ran the hook", () => {
+  const setup = fixture("resume-fallback"), { env, first, read } = backlog(setup);
+  writeFileSync(join(setup.state, "last-thread-id"), "previous\n");
+  expect(setup.run(env).exitCode).toBe(0);
+  expect(read("resume-hook.json").hookSpecificOutput.additionalContext).toContain("check the caller");
+  expect(read("hook.json")).toEqual(read("resume-hook.json"));
+  expect(read("result.json").coveredDeliveries).toEqual([first.delivery, "webhook:review"]);
+}, 20_000);
+
+test.each(["moved", "closed-during-review", "publish-fails", "unread", "evicted"])("queued jobs stay pending on %s", mode => {
+  const setup = fixture(mode), { env, read } = backlog(setup);
+  if (mode === "evicted") writeFileSync(join(setup.temp, "live"), Array.from({ length: 200 }, (_, i) =>
+    "data: " + JSON.stringify({ event: "issue_comment", delivery: "live:" + i, writer: true, body: JSON.stringify({ issue: { number: 7 }, comment: { id: i + 100 } }) }) + "\n\n").join(""));
+  expect(setup.run({ ...env, TEST_SKIP_HOOK: mode === "unread" ? "1" : "" }).exitCode === 0).toBe(mode !== "publish-fails");
+  expect(read("result.json")).not.toHaveProperty("coveredDeliveries");
+}, 20_000);
+
+test("an earlier read-only review cannot consume a user push, but duplicate verification skips a published fix", () => {
+  const setup = fixture();
+  const push = JSON.stringify({ action: "synchronize", sender: { login: "author", type: "User" }, pull_request: { number: 7, head: { sha: setup.head } } });
+  const batch = join(setup.temp, "batch.json");
+  writeFileSync(batch, JSON.stringify([{ event: "pull_request", delivery: "webhook:push", body: push, writer: false }]));
+  expect(setup.run({ REVIEW_FIX_MODE: "report", ACTIVITY_BATCH_PATH: batch }).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8"))).not.toHaveProperty("coveredDeliveries");
+  const result = (mode: string, delivery: string) => {
+    expect(setup.run({ REVIEW_FIX_MODE: mode, ACTIVITY_ID: delivery }).exitCode).toBe(0);
+    return JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status;
+  };
+  expect(result("verify", "head:" + setup.head)).toBe("skipped");
+  writeFileSync(setup.env.GITHUB_EVENT_PATH, push);
+  expect(result("once", "webhook:push")).toBe("completed");
+  expect(result("once", "webhook:duplicate")).toBe("skipped");
+}, 30_000);
+
 test("a synchronize replay for a published head is skipped, while a new edit still reviews", () => {
   const setup=fixture();
   mkdirSync(join(setup.state,"sessions"),{recursive:true});
@@ -893,6 +1167,16 @@ test("a synchronize replay for a published head is skipped, while a new edit sti
   expect(setup.run({ACTIVITY_ID:"redelivery"}).exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(setup.temp,"result.json"),"utf8")).status).toBe("skipped");
 });
+
+test.each([undefined, "2026-12-10T00:00:00Z"])("a reused hosted hash is not a run ID after a reversal at %s", updated_at => {
+  const setup = fixture();
+  for (const action of ["ready_for_review", "converted_to_draft", "ready_for_review"]) {
+    const draft = action === "converted_to_draft";
+    writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ action, sender: { login: "author" }, pull_request: { number: 7, head: { sha: setup.head }, draft, updated_at } }));
+    expect(setup.run({ ACTIVITY_ID: (draft ? "d" : "a").repeat(40), REVIEW_RUN_ID: "" }).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status).toBe("completed");
+  }
+}, 20_000);
 
 test("a legacy delivery hash alone cannot suppress a return to earlier text", () => {
   const setup = fixture(), event = { EVENT_NAME: "issue_comment", ACTIVITY_ID: "f".repeat(40), ACTIVITY_WRITER: "true" };

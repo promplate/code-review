@@ -113,6 +113,8 @@ The initial prompt and live hooks use [the same activity IDs](scripts/activity.m
 
 The tool and stop hooks record a receipt after delivering context to the root agent. Once all required publication steps succeed, the action saves the last 200 distinct receipts, including the trigger, with the session. The default Actions artifacts, custom git refs and Actions cache all carry this checkpoint. When no artifact exists, the action can resume from a legacy cache visible to the trigger. Forked sessions start with their own receipts.
 
+When the App opens a follow-up PR, its queued `code-review` check identifies the parent session. If CI pushes before the first review, the action recovers the handoff from the PR's first commit and completes that placeholder as neutral. Only the new head gets the review verdict. A manual dispatch can also retire a leftover placeholder without replacing the PR's saved session.
+
 On an open PR or branch, skipping a queued run also requires a saved publication for the current head. A closed PR can acknowledge discussion without publishing a verdict, so reopening still allows a review. The subscription's replay cursor tracks transport progress independently. Simply receiving a webhook never acknowledges it.
 
 New session artifacts expire after 1 day by default. When using the reusable workflow, set the repository Actions variable `REVIEW_SESSION_RETENTION_DAYS` to a positive whole number of days to keep them longer. Direct action callers can set `session-retention-days`. GitHub caps the requested retention at the repository limit. Invalid values warn and fall back to 1 day.
@@ -135,7 +137,7 @@ Each changed Git snapshot appends a commit containing the complete session. A fo
 
 The writer scans the current files on every save. It keeps compatible JSONL boundaries from the parent, including older one-line chunks and `check-runs.jsonl` receipts. New chunks group whole lines up to 4 MiB and try to keep nearby tool calls and replies together. A longer line gets its own chunk. Only lines over 16 MiB span chunks. An unfinished line can be regrouped as it grows.
 
-Unencrypted Git snapshots use plaintext v2 below 128 MiB of original files. At or above that size, v4 stores each `sessions/**/*.jsonl` chunk as an independent level-3 zstd frame and targets 8 MiB for new chunks. The suffix `.<original byte count>.zst` records each boundary. Receipts and other metadata stay readable. Compression provides no confidentiality. Upgrade all readers of a shared ref before writing v4. Existing v1, v2 and encrypted v3 snapshots remain readable, and older commits stay intact.
+Unencrypted Git snapshots use plaintext v2 below 128 MiB of original files. At or above that size, v4 stores each `sessions/**/*.jsonl` chunk as an independent level-3 zstd frame and targets 8 MiB for new chunks. The suffix `.<original byte count>.zst` records each boundary. A verified restore can cache the SHA-256 of the file prefix through each of the first 65,536 compressed chunks in the snapshot. When the prefix and chunk length still match on save, the writer can reuse the compressed blob from the restored commit without recompressing it. Receipts and other metadata stay readable. Compression provides no confidentiality. Upgrade all readers of a shared ref before writing v4. Existing v1, v2 and encrypted v3 snapshots remain readable, and older commits stay intact.
 
 Encrypted snapshots use format v3: the manifest and compressed chunks are encrypted with AES-256-GCM using the same broker-derived repository key as encrypted artifacts. An unchanged chunk at the same path in the same session reuses its previous ciphertext. The plaintext manifest envelope records the lineage identity the chunks are sealed under, and a fork keeps its source's identity, so a fork's first save reuses the ciphertext it inherited and seals only what changed; envelopes without an identity fall back to the session's own. The envelope also binds that identity to the session key with a tag only a repository key holder can produce, and the encrypted manifest records the session it was sealed for, so a snapshot moved to another session's ref — or stripped of its envelope back to the legacy path — still refuses to open. Each new encryption uses a fresh nonce. File paths and plaintext digests are inside the encrypted manifest. Git object counts, ciphertext sizes and the reuse of unchanged blobs remain visible. The next run decrypts when necessary and reassembles each file, verifying its size and SHA-256 digest before Codex resumes. Plaintext v1/v2 snapshots remain readable. The stored format determines decryption, so a private repository can still restore an encrypted snapshot after turning encryption off.
 
@@ -200,6 +202,14 @@ A plain issue is not a review: the agent works on the default branch, keeps one 
 
 An active issue agent receives writer comments on its own issue. A queued run skips activity acknowledged by the session even when the default branch has advanced. On both issues and PRs, a newer edit covers older edits by the same sender to the same comment. If a queued edit matches an earlier revision followed by a different one in the same second, the action checks the current text on GitHub. It runs the agent if the text matches again or the read fails.
 
+## PR conversations
+
+Set `exclude-bots: true` on the reusable workflow to ignore triggers sent by bots. A person can still request help on a bot-authored PR. Live reviews keep push and CI updates while ignoring new bot comments and reviews.
+
+If an independent workflow handles issues but the reviewer still answers PR comments, set `separate-issues: true` so an issue referencing the PR goes only to its own queue.
+
+Set `separate-discussions: true` on the reusable workflow when the caller filters comments and reviews for explicit requests. The caller decides which messages qualify. Leave `authorize: true` to require write access. Each matching PR comment, inline comment or review gets a reply task in `discussion-<number>`, or `discussion-key-<key>` with an explicit `session-key`. The task shares the caller's queue with reviews and keeps its own session. It can answer a question on a closed PR without opening a check, submitting a review or merging. Automatic reviews still receive live pushes and CI updates. Discussion and issue tasks work from their triggering delivery so a later request can queue independently.
+
 ## Custom tasks
 
 Set `override-instructions` to give Codex a complete task on the workflow's checkout. Both the action and reusable workflow accept it:
@@ -254,13 +264,31 @@ Run it from a full checkout of the scheduled PR head with the default branch fet
 - `CODEX_CONFIG_FILE`, `CODEX_AUTH_FILE`: trusted configuration and credentials, unless supplied directly through `CODEX_CONFIG` and `CODEX_AUTH`.
 - `DETAILS_URL`: the authenticated run page linked from the review check. `EVENTS_URL` supplies live SSE updates in the broker's existing format.
 
+For conversations, verify the human sender's write access and set `ACTIVITY_WRITER=true`. Leave `CHECK_ID`, `FORK_KEY` and `OVERRIDE_INSTRUCTIONS` unset. The agent saves a closing summary and delivery receipt. Use the same finish step after persistence to release draft fix PRs.
+
+- For a plain issue, check out the scheduled default branch commit. Set `ISSUE_NUMBER` and `SESSION_KEY=issue-<number>`. Leave `PR_NUMBER` unset and supply an opening, label or comment delivery for that issue.
+- `REVIEW_REQUEST_ID` defaults to the original `ACTIVITY_ID`. If a retry has a new delivery ID, pass the original ID as `REVIEW_REQUEST_ID`. Legacy 40-character hexadecimal hashes can repeat, so supply a stable, unique `REVIEW_REQUEST_ID` on every attempt when using them. Only a successful retry of an unfinished request can release its drafts.
+- For a PR request, use the scheduled PR head, `PR_NUMBER` and `SESSION_KEY=discussion-<number>`. Supply the author's comment or review delivery. Serialize with reviews of the same PR and set `REVIEW_SEPARATE_DISCUSSIONS=true` on those reviews so live hooks leave the conversation to the queue.
+
+Hosted coordinators can set `REVIEW_FIX_MODE` on automatic PR reviews. Give the sandbox a GitHub App token with read-only Contents access, including on refresh. Keep Checks and Pull requests write access for publication and Issues write access for PR reactions.
+
+- `once` sends the proposed Git objects for the reviewed head to `$RUNNER_TEMP/publish.js` over stdin. The coordinator must enforce the expected parent and a single ref update, even across retries. A separate draft can only create a new branch.
+- `verify` reviews a fix and publishes findings and checks without changing code or merging.
+- `report` skips automatic fixes but can still request a merge after successful publication. Both `once` and `report` delegate that final merge to the coordinator after the existing gates pass.
+
+The helper prints the commit SHA on success and exits nonzero on rejection. Leave this option unset for other hosts, issue conversations and explicit PR requests.
+
 Optional `CHECK_ID` reuses a check owned by the hosting service. `REVIEW_RUN_ID` and `REVIEW_RUN_ATTEMPT` identify an attempt for subscription recovery. `DEFAULT_BRANCH`, `SERVICE_TIER`, `EXTRA_INSTRUCTIONS`, `CATALOG` and `MODEL_CATALOG` use the same meanings as the action. To fork an opening review's conversation, restore its state into `$CODEX_HOME/fork` and set `FORK_KEY` to its session key.
 
 To index the combined process log, redirect stdout and stderr to the same file with `> "$REVIEW_OUTPUT_LOG" 2>&1` and set `REVIEW_STEP_INDEX` to a fresh file path for the attempt. Export both paths. As each step starts, the entry appends a line of the form `<step> <byte-offset> <unix-milliseconds>` to the index. The offset points to the start of that step's output in the raw log; the timestamp is captured at the runner's actual transition.
 
 The entry writes `$RUNNER_TEMP/result.json` with `status` (`completed`, `superseded`, `skipped` or `failed`), `headSha`, `currentHead`, `checkId` and `published`. A superseded result tells the scheduler which head needs another run. It never treats receiving an event as a completed publication. Persist `sessions/`, `last-thread-id` and `check-runs.jsonl` from `CODEX_HOME`, and save any refreshed `auth.json` back to the encrypted credential store. Auth belongs to the repository credential store, separately from conversation snapshots.
 
-Hosted reviews use the same receipt and head checks as the action. A `synchronize` for an already published head needs no new verdict. A fresh comment or edit on that head still starts a review.
+Hosted reviews use the same receipt and head checks as the action. A `synchronize` for an already published head is skipped unless this is the first `once` review of that head. For a verification scheduled by head, use `ACTIVITY_ID=head:<sha>` so the runner skips it if that head already has a published verdict. A fresh comment or edit on that head still starts a review.
+
+For an automatic PR review, the host can set `ACTIVITY_BATCH_PATH` to a file containing a bounded, ordered JSON array of additional webhooks for that session. Each entry has `event`, a unique `delivery` (`webhook:<GitHub delivery ID>`), the original JSON text in `body` and a verified boolean `writer`. Legacy hashes stay out of batches because they can repeat. The trigger stays in the prompt. The hook reads the batch before live updates and applies the same filters and deduplication to both.
+
+After publication, `result.json` can include `coveredDeliveries` for batch entries whose receipts survived the checkpoint. Only skip those queued jobs after saving the session for the published head. Leave everything else queued, including the entire batch if the attempt failed, was superseded or skipped the review.
 
 After persisting a successful publication, call `scripts/finish-hosted-review.sh` with the same environment to mark any fix PRs ready and perform an approved merge. Save the updated pending-draft list afterward. This ordering lets the child review restore its opening conversation before it starts and keeps the merged review's session durable. Stop the sandbox in a `finally` block, including after command failure, and inspect the command's exit code.
 

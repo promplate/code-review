@@ -47,6 +47,9 @@ inputs:
     default: "[]"
   session-key:
     description: Codex session this review continues; one per PR, or per branch for pushes, by default.
+  separate-discussions:
+    description: Answer PR comments and reviews in a separate conversation without publishing verdicts. Each discussion or issue run handles its own trigger.
+    default: "false"
   session-data-storage:
     description: >-
       Where session snapshots live: `workflow-artifacts` (default) keeps Actions artifacts,
@@ -136,6 +139,7 @@ runs:
         TASK_RUN: ${{ inputs.override-instructions != '' }}
         JOB_CHECK_RUN_ID: ${{ job.check_run_id }}
         SESSION_KEY: ${{ inputs.session-key }}
+        SEPARATE_DISCUSSIONS: ${{ inputs.separate-discussions }}
         CODEX_CONFIG: ${{ inputs.codex-config }}
         CONFIG_FILE: ${{ inputs.codex-config-file }}
         CATALOG_FILE: ${{ inputs.model-catalog == '' && inputs.model-catalog-file || '' }}
@@ -146,8 +150,6 @@ runs:
         if [ "$TASK_RUN" = true ]; then
           DISPATCHED_PR= DISPATCHED_ISSUE= DISPATCHED_SHA= DISPATCHED_BASE=
           SESSION_KEY=${SESSION_KEY:-task-$GITHUB_RUN_ID-${JOB_CHECK_RUN_ID:-$GITHUB_JOB}}
-        else
-          bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" --prepare
         fi
         # A queued webhook can name an old head; only its PR number remains authoritative.
         number=$(jq -r '.pull_request.number // .issue.number // empty' "$GITHUB_EVENT_PATH")
@@ -171,7 +173,26 @@ runs:
           [ "$has_pr" = false ] || { echo "::error::#$DISPATCHED_ISSUE is a pull request; dispatch it with the pr input."; exit 1; }
           agent=true
         fi
+        # An explicit PR question needs the same live checkout as a review, but has its own conversation and no verdict.
+        discussion=false
+        if [ "$SEPARATE_DISCUSSIONS" = true ] && [ "$TASK_RUN" != true ]; then
+          echo "REVIEW_SEPARATE_DISCUSSIONS=true" >> "$GITHUB_ENV"
+          if [ "$agent" != true ] && [[ "$GITHUB_EVENT_NAME" =~ ^(issue_comment|pull_request_review|pull_request_review_comment)$ ]]; then
+            [[ "$number" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing PR number for discussion."; exit 1; }
+            # The queue uses the caller's explicit key, so two such queues must never save the same snapshot.
+            discussion=true
+            if [ -n "$SESSION_KEY" ]; then SESSION_KEY=discussion-key-$SESSION_KEY; else SESSION_KEY=discussion-$number; fi
+            printf 'AGENT=true\nISSUE_NUMBER=\n' >> "$GITHUB_ENV"
+          fi
+        fi
         [ "$agent" != true ] || printf 'AGENT=true\nISSUE_NUMBER=%s\n' "$number" >> "$GITHUB_ENV"
+        if [ "$TASK_RUN" != true ]; then
+          if [[ "$SEPARATE_DISCUSSIONS" = true && ( "$agent" = true || "$discussion" = true ) ]]; then
+            echo "EVENTS_URL=" >> "$GITHUB_ENV"
+          else
+            bash "$GITHUB_ACTION_PATH/scripts/subscribe.sh" --prepare
+          fi
+        fi
         # A queued webhook can name an old head; only its PR number remains authoritative.
         pr=
         [ "$agent" = true ] || [ -z "$number" ] || pr=$(bash "$GITHUB_ACTION_PATH/scripts/resolve-pr.sh" "$number" "$CATALOG_FILE")
@@ -181,8 +202,8 @@ runs:
             echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::Fork PRs are not reviewed."
           fi
           jq -r '"PR_NUMBER=\(.number)\nPR_STATE=\(.state)\nHEAD_SHA=\(.head.sha)\nHEAD_BRANCH=\(.head.ref)\nBASE=\(.base.ref)\nPR_AUTHOR=\(.user.login)"' <<< "$pr" >> "$GITHUB_ENV"
-          # The App's own PRs wait until they leave draft, so a half-written fix PR is not reviewed; no workflow has to name this App to get that.
-          if [ "$(jq -r .user.login <<< "$pr")" = "$BOT_LOGIN" ] && [ "$(jq -r '.draft // false' <<< "$pr")" = true ]; then
+          # An unfinished fix is exempt from automatic review, but its author does not decide who may ask about it.
+          if [ "$discussion" != true ] && [ "$(jq -r .user.login <<< "$pr")" = "$BOT_LOGIN" ] && [ "$(jq -r '.draft // false' <<< "$pr")" = true ]; then
             echo "SKIP=true" >> "$GITHUB_ENV"; echo "::notice::The App's own PRs wait until they leave draft."
           fi
           SESSION_KEY=${SESSION_KEY:-pr-$(jq .number <<< "$pr")}
@@ -269,6 +290,7 @@ runs:
         rm -f -- "$RUNNER_TEMP/sse-response" "$RUNNER_TEMP"/sse-replay.{cursor,ready,gap,scanned}
         # The webhook that started this run has the shape the broker relays, so the hooks read one stream and dedupe by id.
         jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event "${EVENT_NAME:-$GITHUB_EVENT_NAME}" --arg delivery "$ACTIVITY_ID" --arg id "$ACTIVITY_ID" --argjson writer "${ACTIVITY_WRITER:-false}" --rawfile body "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/sse.jsonl"
+        if [ "$REVIEW_SEPARATE_DISCUSSIONS" = true ] && [ "$AGENT" = true ]; then exit 0; fi
         # GitHub supplies current state; the subscription only supplies live activity.
         # The runner holds the step open for 5 seconds while a background child keeps its output pipe, so point the subscription at a file.
         : > "$RUNNER_TEMP/sse.err"
@@ -449,7 +471,6 @@ runs:
           break
         done <<< "$candidates"
         if [ -n "$unfinished" ]; then
-          echo "fork-key=$fork_key" >> "$GITHUB_OUTPUT"
           bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/${{ github.repository }}/check-runs/$id -X PATCH -f status=in_progress -f details_url=$DETAILS_URL \
             -f "output[title]=Restoring the Codex session…" -f "output[summary]=Looking for an earlier review to continue." </dev/null > /dev/null
         else
@@ -474,10 +495,16 @@ runs:
         echo "id=$id" >> "$GITHUB_OUTPUT"
         echo "details-url=$DETAILS_URL" >> "$GITHUB_OUTPUT"
         echo "CHECK_ID=$id" >> "$GITHUB_ENV"
+        # Keep the current check on the reviewed SHA. Only the parent session can follow a push.
+        if [[ -n "$unfinished" && -n "$fork_key" ]]; then
+          echo "fork-key=$fork_key" >> "$GITHUB_OUTPUT"
+        elif [[ -n "$PR_NUMBER" && "$PR_AUTHOR" = "$BOT_LOGIN" ]]; then
+          bash "$GITHUB_ACTION_PATH/scripts/moved-handoff.sh"
+        fi
 
     - name: Mark PR as reviewing
       id: mark
-      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.PR_NUMBER && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.AGENT != 'true' && env.PR_NUMBER && env.SKIP != 'true')
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
@@ -745,6 +772,7 @@ runs:
       shell: bash
       env:
         BEFORE: ${{ github.event.before }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         # Only the optional CI-name lookup uses this token; the reviewer keeps the App identity.
         REVIEW_ACTIONS_TOKEN: ${{ github.token }}
@@ -757,7 +785,7 @@ runs:
         LANGFUSE_CODEX_METADATA: '{"repository": "${{ github.repository }}", "pr": ${{ env.PR_NUMBER || ''null'' }}, "run_id": ${{ github.run_id }}, "head_sha": "${{ env.HEAD_SHA }}"}'
         SERVICE_TIER: ${{ inputs.service-tier }}
         VERDICT_RETRIES: ${{ inputs.verdict-retries }}
-        EXTRA_INSTRUCTIONS: ${{ inputs.instructions }}
+        EXTRA_INSTRUCTIONS: ${{ (env.REVIEW_SEPARATE_DISCUSSIONS != 'true' || env.AGENT != 'true') && inputs.instructions || '' }}
         OVERRIDE_INSTRUCTIONS: ${{ inputs.override-instructions }}
       run: bash "$GITHUB_ACTION_PATH/scripts/run-review.sh"
 
@@ -783,7 +811,7 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/scripts/publish-commits.sh"
 
     - name: Publish PR review
-      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SUPERSEDED != 'true' && env.PR_NUMBER && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.AGENT != 'true' && env.SUPERSEDED != 'true' && env.PR_NUMBER && env.SKIP != 'true')
       shell: bash
       env:
         REVIEW_SUCCESSOR_WORKFLOW_IDS: ${{ inputs.successor-workflow-ids }}
@@ -792,29 +820,19 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/scripts/publish-pr.sh"
 
     - name: Finish PR reactions
-      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SUPERSEDED != 'true' && env.PR_NUMBER && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.AGENT != 'true' && env.SUPERSEDED != 'true' && env.PR_NUMBER && env.SKIP != 'true')
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
       run: bash "$GITHUB_ACTION_PATH/scripts/finish-reactions.sh"
 
     - name: Write review summary
-      if: steps.app-token.outputs.skip != 'true' && (env.SUPERSEDED != 'true' && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (env.SUPERSEDED != 'true' && env.SKIP != 'true' && steps.review.outputs.save-drafts-only != 'true')
       shell: bash
-      run: |
-        # An agent run has no verdict to read, so its closing message is the summary; either way the page says how the run ended.
-        if [ "$AGENT" = true ]; then
-          summary=$(cat "$RUNNER_TEMP/last-message.md" 2>/dev/null) || summary=
-          [ -n "${summary//[[:space:]]/}" ] || summary="This run finished without a closing message."
-        elif [ -f "$RUNNER_TEMP/pr-closed" ]; then
-          summary="PR #$PR_NUMBER is closed. No review submitted."
-        else
-          summary=$(jq -L "$GITHUB_ACTION_PATH/scripts" -r 'include "summary"; summary_line(.conclusion)' "$RUNNER_TEMP/review.json")
-        fi
-        printf '%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+      run: bash "$GITHUB_ACTION_PATH/scripts/write-summary.sh"
 
     - name: Checkpoint published review
-      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SKIP != 'true' && steps.review.outputs.save-drafts-only != 'true')
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/scripts/checkpoint-review.sh"
 
@@ -847,17 +865,14 @@ runs:
       env:
         SESSION_REF_PREFIX: ${{ steps.storage.outputs.prefix }}
         SESSION_REF_BASE: ${{ steps.restore-session-ref.outputs.commit }}
+        SESSION_REF_PREFIXES: ${{ steps.restore-session-ref.outputs.prefixes }}
         SESSION_REF_CACHE: ${{ steps.ref-snapshot.outputs.cache }}
         FORK_KEY: ${{ steps.check.outputs.fork-key }}
         FORK_COMMIT: ${{ steps.restore-fork-ref.outputs.commit }}
         BROKER: ${{ inputs.broker }}
         ENCRYPT_SNAPSHOTS: ${{ steps.storage.outputs.encryption }}
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
-      run: |
-        if [ "$ENCRYPT_SNAPSHOTS" != true ]; then
-          bash "$GITHUB_ACTION_PATH/scripts/require-private-session-repo.sh"
-        fi
-        bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" save "$SESSION_KEY"
+      run: bash "$GITHUB_ACTION_PATH/scripts/session-ref.sh" save "$SESSION_KEY"
 
     - name: Save codex session
       id: save-session
@@ -960,12 +975,15 @@ runs:
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
         SNAPSHOT_ID: ${{ steps.save-session.outputs.artifact-id }}
+        SAVE_DRAFTS_ONLY: ${{ steps.review.outputs.save-drafts-only }}
         SAVED_REF: ${{ steps.save-session-ref.outputs.commit }}
         CACHE_HIT: ${{ steps.saved-cache.outputs.cache-hit }}
         RESTORED_CACHE: ${{ steps.selected-cache.outputs.cache-matched-key != '' }}
         SESSION_STORAGE_TYPE: ${{ steps.storage.outputs.type }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
+        # Do not consume the trigger or publish partial work when a conversation still needs a retry.
+        [ "$SAVE_DRAFTS_ONLY" != true ] || { echo "::error::Conversation incomplete. Retry before releasing drafts."; exit 1; }
         [ -n "$CODEX_HOME" ] || exit 0
         opened=$(if [ -f "$RUNNER_TEMP/forked-prs" ]; then cat "$RUNNER_TEMP/forked-prs"; fi) || exit 1
         restored=$(if [ -f "$CODEX_HOME/sessions/.github-pending-drafts" ]; then cat "$CODEX_HOME/sessions/.github-pending-drafts"; fi) || exit 1
@@ -1002,7 +1020,7 @@ runs:
         if [ -z "$left" ]; then rm -f "$CODEX_HOME/sessions/.github-pending-drafts"; else printf '%s' "$left" > "$CODEX_HOME/sessions/.github-pending-drafts"; fi
 
     - name: Merge PR
-      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.SUPERSEDED != 'true' && env.PR_NUMBER && env.PR_AUTHOR != env.BOT_LOGIN && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.AGENT != 'true' && env.SUPERSEDED != 'true' && env.PR_NUMBER && env.PR_AUTHOR != env.BOT_LOGIN && env.SKIP != 'true')
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
