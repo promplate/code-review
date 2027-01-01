@@ -869,7 +869,10 @@ test.each(["oversize-patch", "binary-patch"])("keeps the diffstat without inlini
   expect(prompt).toMatch(/Diffstat:\n.*src\/app\.ts/);
   expect(prompt).toContain("Choose how to read the diff");
   expect(prompt).not.toContain("diff --git");
-  if (mode === "oversize-patch") expect(prompt).toContain("[truncated]");
+  if (mode === "oversize-patch") {
+    const context = JSON.parse(prompt.split("\n").at(-1)!);
+    expect(context.comments.items[0].body).toBe("Fixture discussion".repeat(1000).slice(0, 700) + " [truncated]");
+  }
 });
 
 test("a large force push keeps the pinned PR range and at most thirty file rows", () => {
