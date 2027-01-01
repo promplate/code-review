@@ -1660,7 +1660,7 @@ test("a failure verdict has to name what blocks it", () => {
   const accepts = (verdict: object) => {
     const { dir, env } = fixture();
     writeFileSync(join(dir, "review.json"), JSON.stringify({ conclusion: "failure", summary: "", annotations: [], ...verdict }));
-    return Bun.spawnSync(["bash", "-ec", `${define}\nverdict`], { env }).exitCode;
+    return Bun.spawnSync(["bash", "-ec", `${define}\nverdict`], { cwd: root, env }).exitCode;
   };
   const commits = [{ sha: "head", conclusion: "failure" }];
   expect(accepts({ commits })).toBe(1);
@@ -1668,7 +1668,8 @@ test("a failure verdict has to name what blocks it", () => {
   expect(accepts({ commits, annotations: [{ path: "a", line: 1, level: "failure", message: "m" }] })).toBe(0);
   expect(accepts({ conclusion: "success", commits: [{ sha: "head", conclusion: "success" }] })).toBe(0);
   // Fixed defects retain a failing verdict on the commit that introduced them, while the current approval stays bodyless.
-  expect(accepts({ conclusion: "success", commits: [{ sha: "old", conclusion: "failure" }, { sha: "head", conclusion: "success" }] })).toBe(0);
+  const old = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: root }).stdout.toString().trim();
+  expect(accepts({ conclusion: "success", commits: [{ sha: old, conclusion: "failure" }, { sha: "head", conclusion: "success" }] })).toBe(0);
   expect(accepts({ commits: [] })).toBe(1);
   // A red check on the head needs the same explanation even when the review as a whole approves, and a change request needs one whatever the head says.
   expect(accepts({ conclusion: "success", commits })).toBe(1);
@@ -1696,6 +1697,27 @@ test("an unusable verdict is diagnosed by the requirement it broke", () => {
   // A wrong-typed field is a schema violation, not a parse failure: the model can fix the type.
   expect(problem({ conclusion: "failure", summary: 5, commits: [{ sha: "head", conclusion: "failure" }] })).toContain("it did not fill the review object");
   expect(problem({ conclusion: "failure", summary: 5, commits: [{ sha: "head", conclusion: "failure" }], annotations: [{ path: "a", line: 1, level: "failure", message: "m" }] })).toContain("it did not fill the review object");
+});
+
+test("a mistyped extra commit gets a verdict retry only when GitHub confirms the rejection", () => {
+  const define = step("Run codex review").run.match(/diagnose\(\) \{[\s\S]*?\n\}/)![0];
+  const local = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: root }).stdout.toString().trim();
+  const typo = local.slice(0, -1) + (local.endsWith("0") ? "1" : "0");
+  const check = (sha: string, status: number) => {
+    const { dir, env } = fixture();
+    executable(dir, "gh", `#!/bin/sh\necho "$@" >> "$RUNNER_TEMP/calls"\necho 'HTTP/2 ${status}'\nexit ${status === 200 ? 0 : 1}\n`);
+    writeFileSync(join(dir, "review.json"), JSON.stringify({ summary: "", commits: [env.HEAD_SHA, sha].map(sha => ({ sha, conclusion: "success" })) }));
+    const result = Bun.spawnSync(["bash", "-ec", `${define}\ndiagnose\nprintf '%s' "$problem"`], { cwd: root, env });
+    expect(result.exitCode).toBe(0);
+    if (sha === typo) expect(readFileSync(join(dir, "calls"), "utf8")).toContain(`api repos/owner/repo/commits/${sha}/check-runs`);
+    else expect(existsSync(join(dir, "calls"))).toBe(false);
+    return result.stdout.toString();
+  };
+  expect(check(typo, 422)).toContain(typo);
+  expect(check(typo, 200)).toBe("");
+  expect(check(typo, 403)).toBe("");
+  expect(check(local, 422)).toBe("");
+  expect(check("HEAD", 422)).toContain("full");
 });
 
 test("an unusable verdict is posted to the PR or reviewed commit", () => {

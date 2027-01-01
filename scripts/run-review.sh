@@ -299,8 +299,18 @@ diagnose() {
     elif (.summary | type) != "string" then "it did not fill the review object as \($schema) requires"
     elif any(.commits[]; .sha == $sha and .conclusion == "failure") and silent_failure then "it marked \($sha) failed but left the summary empty, so the overall conclusion contradicts that entry"
     elif .conclusion == "failure" and silent_failure then "it concluded failure but left the summary empty, so the overall conclusion contradicts its entries"
-    else "ok" end' "$RUNNER_TEMP/review.json" 2>/dev/null) || problem="the JSON did not parse"
-  if [ "$problem" = ok ]; then problem=; fi
+    elif any(.commits[].sha; . != $sha and (test("\\A[0-9a-f]{40}\\z") | not)) then "it did not use full 40-character commit SHAs"
+    else "" end' "$RUNNER_TEMP/review.json" 2>/dev/null) || problem="the JSON did not parse"
+  [ -z "$problem" ] || return 0
+  # A live push can be newer than the checkout. Only a confirmed rejection should send the verdict back to the model.
+  local sha
+  while IFS= read -r sha; do
+    [ "$(git cat-file -t "$sha" 2>/dev/null)" = commit ] && continue
+    bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --report-rejection gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=1" </dev/null && continue
+    [ "$?" = 2 ] || continue
+    problem="GitHub rejected the additional commit $sha. Copy the exact SHAs of the commits you reviewed"
+    break
+  done < <(jq -r --arg head "$HEAD_SHA" '.commits[].sha | select(. != $head)' "$RUNNER_TEMP/review.json")
 }
 # A recovered verdict takes precedence over a late authentication error.
 if [ -f "$RUNNER_TEMP/codex-reauth" ] && { [ "$ran" = 1 ] || [ "$codex_status" = 0 ] || verdict; }; then rm -f "$RUNNER_TEMP/codex-reauth"; fi
