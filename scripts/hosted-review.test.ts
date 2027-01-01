@@ -17,8 +17,9 @@ function fixture(mode = "success") {
   const base = git("rev-parse", "HEAD").stdout.toString().trim();
   git("update-ref", "refs/remotes/origin/main", base);
   let priorHead = "";
-  if (mode === "prefetched-context" || mode === "slow-diffstat") {
-    mkdirSync(join(checkout, "src")); writeFileSync(join(checkout, "src/app.ts"), "export const value = 1;\n");
+  if (["prefetched-context", "slow-diffstat", "oversize-patch", "binary-patch"].includes(mode)) {
+    const content = mode === "oversize-patch" ? "x".repeat(5000) : mode === "binary-patch" ? "binary\0file" : "export const value = 1;\n";
+    mkdirSync(join(checkout, "src")); writeFileSync(join(checkout, "src/app.ts"), content);
     git("add", "src/app.ts"); git("commit", "-qm", "change");
   } else if (mode === "merge-conflict") {
     writeFileSync(join(checkout, "value"), "base\n");
@@ -78,7 +79,7 @@ if(path==='graphql' && args.some(arg=>arg.includes('headRef {')) && ['success','
    {databaseId:10,name:'fixture-own-check',status:'IN_PROGRESS'},
    {name:'fixture-failing-ci',conclusion:'FAILURE',detailsUrl:'https://failure.example'}
   ]}}}}]},
-  comments:{pageInfo:{hasPreviousPage:true,hasNextPage:false},nodes:[{author,fullDatabaseId:11,body:'   '},{author,fullDatabaseId:12,body:'Fixture discussion'},
+  comments:{pageInfo:{hasPreviousPage:true,hasNextPage:false},nodes:[{author,fullDatabaseId:11,body:'   '},{author,fullDatabaseId:12,body:'Fixture discussion'.repeat(mode==='oversize-patch'?1000:50)},
    {author:{__typename:'Bot',login:'other'},fullDatabaseId:14,body:'External bot: null input bypasses validation'},
    {author:{__typename:'Bot',login:'reviewer'},fullDatabaseId:15,body:'Worth checking: fixture risk'}]},
   reviews:{pageInfo:{hasPreviousPage:true,hasNextPage:false},nodes:[{author,state:'APPROVED',body:''},{author,state:'CHANGES_REQUESTED',body:''},{author,state:'APPROVED',body:''}]},
@@ -149,6 +150,7 @@ import { appendFileSync, writeSync } from 'node:fs';
 if(process.argv.includes('--version')) {console.log('codex 0.169.0'); process.exit(0);}
 const mode=process.env.TEST_MODE, retry=process.argv.includes('resume');
 await Bun.write(process.env.RUNNER_TEMP+'/prompt.txt',process.argv.at(-1)!);
+if (mode==='prefetched-context') await Bun.write(process.env.RUNNER_TEMP+'/pycache',process.env.PYTHONPYCACHEPREFIX || '');
 if(process.env.ACTIVITY_BATCH_PATH && !process.env.TEST_SKIP_HOOK) {
   const dir=process.env.RUNNER_TEMP, live=Bun.file(dir+'/live');
   if(await live.exists()) appendFileSync(dir+'/sse.jsonl',await live.text());
@@ -534,16 +536,17 @@ test("hosted approval refreshes reviews and head after prefetching context witho
   const setup = fixture("prefetched-context");
   // The checkout's developer-local Git settings must not alter the reviewer's diff.
   writeFileSync(join(setup.checkout, ".env"), "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=diff.orderFile\nGIT_CONFIG_VALUE_0=developer-orderfile\n");
-  expect(setup.run({EVENTS_URL:"https://sse.example/?fixture=1"}).exitCode).toBe(0);
+  expect(setup.run({EVENTS_URL:"https://sse.example/?fixture=1",PYTHONPYCACHEPREFIX:""}).exitCode).toBe(0);
   const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
-  expect(prompt).toContain("Choose how to read the diff");
+  expect(readFileSync(join(setup.temp, "pycache"), "utf8")).toStartWith(setup.temp + "/");
+  expect(prompt).toContain("+export const value = 1;");
   expect(prompt).toContain(`${setup.base}..${setup.head}`);
   expect(prompt).toMatch(/Diffstat:\n.*src\/app\.ts/);
   const context = JSON.parse(prompt.split("\n").at(-1)!);
   expect(context).toEqual({
-    title:"Context fixture", body:"    if ready:\n        publish()",
+    title:"Context fixture", body:"    if ready:\n        publish()", headRefOid:setup.head,
     ci:{checks:{SUCCESS:["fixture-ci"],FAILURE:[{name:"fixture-failing-ci",url:"https://failure.example"}]}},
-    comments:{items:[{id:12,author:"author",body:"Fixture discussion"},{id:14,author:"other[bot]",body:"External bot: null input bypasses validation"},{id:15,author:"reviewer[bot]",body:"Worth checking: fixture risk"}],more:true},
+    comments:{items:[{id:12,author:"author",body:"Fixture discussion".repeat(50)},{id:14,author:"other[bot]",body:"External bot: null input bypasses validation"},{id:15,author:"reviewer[bot]",body:"Worth checking: fixture risk"}],more:true},
     reviews:{items:[{author:"author",state:"CHANGES_REQUESTED"},{author:"author",state:"APPROVED"}],more:true},
     reviewThreads:{items:[{id:"fixture-thread",path:"src/app.ts",line:1,outdated:true,
       comments:{items:[{id:13,author:"author",body:"Fixture review thread"}]}}],more:true},
@@ -857,6 +860,19 @@ test("comment-triggered review distinguishes an empty PR diff from a missing sum
   const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
   expect(prompt).toContain(`No file changes in \`${setup.base}..${setup.head}\``);
   expect(prompt).not.toContain("Diffstat:");
+});
+
+test.each(["oversize-patch", "binary-patch"])("keeps the diffstat without inlining an incomplete patch (%s)", mode => {
+  const setup = fixture(mode);
+  expect(setup.run({EVENTS_URL:"https://sse.example/?fixture=1"}).exitCode).toBe(0);
+  const prompt = readFileSync(join(setup.temp, "prompt.txt"), "utf8");
+  expect(prompt).toMatch(/Diffstat:\n.*src\/app\.ts/);
+  expect(prompt).toContain("Choose how to read the diff");
+  expect(prompt).not.toContain("diff --git");
+  if (mode === "oversize-patch") {
+    const context = JSON.parse(prompt.split("\n").at(-1)!);
+    expect(context.comments.items[0].body).toBe("Fixture discussion".repeat(1000).slice(0, 700) + " [truncated]");
+  }
 });
 
 test("a large force push keeps the pinned PR range and at most thirty file rows", () => {
