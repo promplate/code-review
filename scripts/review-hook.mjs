@@ -46,28 +46,48 @@ try {
     const payload = ({ installation, ...data }) => data; // The App webhook can also include its installation.
     first.echo = Bun.deepEquals(payload(JSON.parse(first.body)), payload(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"))));
   }
+  const issue = process.env.AGENT === "true" && process.env.ISSUE_NUMBER;
+  const subject = issue ? `issue #${issue}` : process.env.PR_NUMBER ? `PR #${process.env.PR_NUMBER}` : `branch ${process.env.HEAD_BRANCH}`;
+  const header = `New GitHub activity on ${subject}:\n`;
+  const instruction = issue ? "Continue working on the issue and reply there when useful."
+    : "Take it into account, answer each message where it was posted when useful, and output the JSON review covering what this run saw.";
+  // Stop reasons always spill past 2,500 approximate tokens (10,000 UTF-8 bytes), even with additionalContextLimit.
+  // Page on whole events so only activity delivered on this hook gets a receipt.
+  let remaining = (stop ? 10_000 : 64 * 1024) - Buffer.byteLength(header + instruction), pending = false;
   // A synchronize can announce a move away from the checkout before the first push arrives.
   let moved = false, pushed = false;
-  const fresh = [], events = [];
-  for (const { context, workflow, body, delivery, receivedAt, echo } of candidates) {
+  // A fresh reconnect covers earlier disconnects. Exclude them before sizing the page so they can't hide a later outage.
+  const restored = candidates.findLastIndex(({ context, delivery }) => context.reason === "connection_restored" && !seen.has(delivery));
+  const fresh = [], delivered = [], batch = [];
+  for (const [i, { context, workflow, body, delivery, receivedAt, echo, queued }] of candidates.entries()) {
     const push = context.event === "push", synchronize = context.event === "pull_request" && context.action === "synchronize";
     const head = push ? context.after : synchronize ? context.pull_request.head.sha : null;
     const trigger = delivery === process.env.ACTIVITY_ID;
     if (trigger && !head) continue;
     const checkout = push && !pushed && head === process.env.HEAD_SHA;
-    const duplicate = head ? !moved && (echo || trigger || checkout) : echo;
+    const duplicate = head ? !moved && (echo || trigger || checkout) : echo || (i < restored && context.reason === "connection_failed");
     if (push) pushed = true;
     if (head && head !== process.env.HEAD_SHA) moved = true;
     const id = activityId(context.event, JSON.parse(body), delivery, receivedAt);
-    if (recorded(seen, id)) continue;
+    const known = recorded(seen, id);
+    if (!known && !duplicate && !consumed(seen, id)) {
+      const line = JSON.stringify(context);
+      const bytes = Buffer.byteLength(line) + 1;
+      if (bytes > remaining && delivered.length) {
+        pending = true;
+        break;
+      }
+      remaining -= bytes;
+      delivered.push({ context, workflow, line });
+    }
+    // Read-only reviews can see a user's push, but only its own job can authorize the first fix on that head.
+    const needsFixPass = synchronize && context.sender?.type === "User" && ["report", "verify"].includes(process.env.REVIEW_FIX_MODE);
+    if (queued && !needsFixPass) batch.push({ delivery, id });
+    if (known) continue;
     // Remember even a second delivery of the current revision, so rescanning it after the next change cannot undo that change.
-    if (!duplicate && !consumed(seen, id)) events.push({ context, workflow });
     seen.add(id);
     fresh.push(id);
   }
-  // A fresh reconnect covers earlier disconnects in this batch. A later disconnect still needs a read.
-  const restored = events.findLastIndex(({ context }) => context.reason === "connection_restored");
-  const delivered = events.filter(({ context }, i) => i >= restored || context.reason !== "connection_failed");
   if (stop && (existsSync(gap) || readReady() !== caughtUp || (replaying() && !caughtUp))) refuseStop();
   const lines = values => values.length ? values.join("\n") + "\n" : "";
   // The live log is best effort and is not a delivery receipt.
@@ -76,11 +96,14 @@ try {
     try { appendFileSync(log, lines(delivered.map(({ context, workflow }) => JSON.stringify({ ...context, workflow: workflow ?? undefined })))); } catch {}
   }
   if (delivered.length) {
-    const issue = process.env.AGENT === "true" && process.env.ISSUE_NUMBER;
-    const subject = issue ? `issue #${issue}` : process.env.PR_NUMBER ? `PR #${process.env.PR_NUMBER}` : `branch ${process.env.HEAD_BRANCH}`;
-    const instruction = issue ? "Continue working on the issue and reply there when useful."
-      : "Take it into account, answer each message where it was posted when useful, and output the JSON review covering what this run saw.";
-    const message = `New GitHub activity on ${subject}:\n${lines(delivered.map(({ context }) => JSON.stringify(context)))}${instruction}`;
+    let activity = lines(delivered.map(({ line }) => line));
+    if (remaining < 0) {
+      // Like an oversized trigger, a single long thread must be readable in full, including after later hooks.
+      const path = join(dir, `activity-${crypto.randomUUID()}.jsonl`);
+      writeFileSync(path, activity, { flag: "wx", mode: 0o600 });
+      activity = `Read the full GitHub activity at ${path} before continuing.\n`;
+    }
+    const message = header + activity + instruction;
     const output = Buffer.from(JSON.stringify(event === "Stop" ? { decision: "block", reason: message }
       : { hookSpecificOutput: { hookEventName: event, additionalContext: message } }, null, 2) + "\n");
     // Complete stdout before acknowledging delivery, including partial writes.
@@ -88,7 +111,8 @@ try {
   }
   // A crash after output may repeat an event, but cannot suppress an undelivered one.
   appendFileSync(receipts, lines(fresh));
-  writeFileSync(join(dir, "injected.size"), size + "\n");
+  if (batch.length) writeFileSync(join(dir, "queued-receipts.json"), JSON.stringify(batch));
+  writeFileSync(join(dir, "injected.size"), pending ? "" : size + "\n");
   // Only a quiet Stop can authorize publication; a Stop with new context asks for another turn.
   if (stop && caughtUp && !delivered.length) writeFileSync(join(dir, "sse-replay.scanned"), caughtUp);
 } finally {

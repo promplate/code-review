@@ -49,11 +49,14 @@ cat >> "$CODEX_HOME/config.toml" <<'EOF'
 [[hooks.UserPromptSubmit]]
 [[hooks.UserPromptSubmit.hooks]]
 type = "command"
+# review-hook.mjs pages complete events. Codex's default head/tail preview can drop an entire request.
+additionalContextLimit = 0
 command = 'bash "$GITHUB_ACTION_PATH/scripts/review-hook.sh"'
 [[hooks.PostToolUse]]
 matcher = ".*"
 [[hooks.PostToolUse.hooks]]
 type = "command"
+additionalContextLimit = 0
 command = 'bash "$GITHUB_ACTION_PATH/scripts/review-hook.sh"'
 [[hooks.Stop]]
 [[hooks.Stop.hooks]]
