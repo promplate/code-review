@@ -2462,6 +2462,15 @@ else console.log("303");
   const sameAttempt = run([{ id: 107, status: "in_progress", external_id: "pr-7", details_url: details(222, "7", "2") }], { GITHUB_RUN_ID: "222", GITHUB_RUN_ATTEMPT: "2" });
   expect(sameAttempt.env).toContain("CHECK_ID=303");
   expect(sameAttempt.args).not.toContain("check-runs/107 -X PATCH");
+  // Only the details URL identifies the owner. A session key can include spaces and run numbers.
+  const key = " weekly 111 review ";
+  const queued = run([{ id: 113, status: "queued", external_id: key }], { DETAILS_URL: details(12) });
+  expect(queued.env).toContain("CHECK_ID=113");
+  expect(queued.out).toContain(`fork-key=${key}\n`);
+  expect(queued.args).not.toContain("api repos/owner/repo/actions/runs/");
+  const active = run([{ id: 114, status: "in_progress", external_id: "weekly 111 review", details_url: details(222) }]);
+  expect(active.env).toContain("CHECK_ID=303");
+  expect(active.args).not.toContain("check-runs/114 -X PATCH");
 }, 20_000);
 
 test("tool output is greyed line by line", () => {

@@ -456,11 +456,12 @@ runs:
             | (.details_url // "") as $url | ($url | capture("/actions/runs/(?<run>[0-9]+)").run // "") as $owner
             | select(if $owner == "" then .status == "queued" and ($url == "" or $url == .app.external_url) and (.external_id // "") != "" and (env.PR_NUMBER // "") != ""
                 else ($url | capture("[?&]pr=(?<pr>[0-9]*)(?:&|$)").pr // null) == (env.PR_NUMBER // "") end)
-            | "\(.id) \(.external_id // "") \($owner) \($url | capture("[?&]attempt=(?<attempt>[0-9]+)").attempt // "")"')
+            | "\(.id) \($owner) \($url | capture("[?&]attempt=(?<attempt>[0-9]+)").attempt // "") \(.external_id // "")"')
         unfinished=
         while IFS= read -r candidate; do
           [ -n "$candidate" ] || continue
-          id=${candidate%% *}; rest=${candidate#* }; fork_key=${rest%% *}; rest=${rest#* }; owner=${rest%% *}; owner_attempt=${rest#* }
+          # Only the session key can contain spaces. Keep it intact after the three numeric fields.
+          id=${candidate%% *}; rest=${candidate#* }; owner=${rest%% *}; rest=${rest#* }; owner_attempt=${rest%% *}; fork_key=${rest#* }
           # An earlier attempt of this run was interrupted. For other owners, only a successful completed lookup proves abandonment.
           if [ -n "$owner" ] && ! { [ "$owner" = "$GITHUB_RUN_ID" ] && [ -n "$owner_attempt" ] && [ "$owner_attempt" != "$GITHUB_RUN_ATTEMPT" ]; }; then
             owner_status=$(GH_TOKEN=${{ github.token }} bash "$GITHUB_ACTION_PATH/scripts/retry.sh" gh api "repos/${{ github.repository }}/actions/runs/$owner" --jq .status </dev/null) || continue
