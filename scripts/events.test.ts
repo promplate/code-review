@@ -3584,21 +3584,19 @@ test("injected changes link to the received commit in its PR when available", ()
   }
 });
 
-test.each([".github/workflows/agent.yml", ".github/workflows/agent.yml@main", ".github/workflows/agent.yml@refs/heads/release@v2"].flatMap(path => ["true", ""].map(REVIEW_HOSTED => ({ path, REVIEW_HOSTED }))))("hosted UUID resolves workflow ID (%j)", ({ path, REVIEW_HOSTED }) => {
-  const { result, dir } = runCI([{ pages: [{ check_runs: [check(), check({ id: 101, status: "queued", check_suite: { id: 7 } })] }] }], "", [".", "pass"],
+test.each(["true", ""])("a UUID resolves sibling suites by workflow ID (REVIEW_HOSTED=%j)", REVIEW_HOSTED => {
+  // The same workflow can appear with or without a ref in the run listing.
+  const paths = [".github/workflows/agent.yml", ".github/workflows/agent.yml@main", ".github/workflows/agent.yml@refs/heads/release@v2"];
+  const runs = paths.map((path, i) => ({ id: 90 + i, workflow_id: 42, path, name: "review", check_suite_id: 7 + i }));
+  const queued = runs.map(run => check({ id: 100 + run.id, status: "queued", check_suite: { id: run.check_suite_id } }));
+  const { result, dir } = runCI([{ pages: [{ check_runs: [check(), ...queued] }] }], "", [".", "pass"],
     { REVIEW_HOSTED, GITHUB_RUN_ID: "review-uuid", GITHUB_WORKFLOW_REF: "owner/repo/.github/workflows/agent.yml@refs/heads/release@v2", WAIT_CI_TIMEOUT: "1" },
-    [{ pages: [{ workflow_runs: [{ id: 99, workflow_id: 42, path, name: "review", check_suite_id: 7 }] }] }]);
+    [{ pages: [{ workflow_runs: runs }] }]);
   expect(result.exitCode).toBe(0);
-  expect(readFileSync(join(dir, "gh-args"), "utf8")).not.toContain("actions/runs/review-uuid");
-  expectTailReleased(dir);
-});
-
-test.each([".github/workflows/other.yml", ".github/workflows/renamed.yml"])("hosted supplied path never falls back to a shared workflow name (%s)", path => {
-  const { result, dir } = runCI([{ pages: [{ check_runs: [check(), check({ id: 101, status: "queued", check_suite: { id: 7 } })] }] }], "", [".", "pass"],
-    { REVIEW_HOSTED: "true", GITHUB_RUN_ID: "review-uuid", GITHUB_WORKFLOW: "review", WAIT_CI_TIMEOUT: "1" },
-    [{ pages: [{ workflow_runs: [{ id: 99, path, name: "review", check_suite_id: 7 }] }] }]);
-  expect(result.exitCode).toBe(1);
-  expect(result.stderr.toString()).toContain("No CI checks matching");
+  expect(result.stdout.toString()).toBe("test: success\n");
+  const calls = readFileSync(join(dir, "gh-args"), "utf8");
+  expect(calls).toContain("actions/workflows/agent.yml");
+  expect(calls).not.toContain("actions/runs/review-uuid");
   expectTailReleased(dir);
 });
 
@@ -3611,9 +3609,9 @@ test.each(["", "owner/repo/.github/workflows/agent.yml@refs/heads/main"])("hoste
   expectTailReleased(dir);
 });
 
-test("hosted without workflow ref retains queued checks despite a shared name", () => {
+test.each(["", "owner/repo/.github/workflows/agent.yml@refs/heads/main"])("hosted retains a queued same-name workflow with ref %j", GITHUB_WORKFLOW_REF => {
   const { result, dir } = runCI([{ pages: [{ check_runs: [check(), check({ id: 101, status: "queued", check_suite: { id: 7 } })] }] }], "", [".", "pass"],
-    { REVIEW_HOSTED: "true", GITHUB_RUN_ID: "review-uuid", GITHUB_WORKFLOW_REF: "", GITHUB_WORKFLOW: "review", WAIT_CI_TIMEOUT: "1" },
+    { REVIEW_HOSTED: "true", GITHUB_RUN_ID: "review-uuid", GITHUB_WORKFLOW_REF, GITHUB_WORKFLOW: "review", WAIT_CI_TIMEOUT: "1" },
     [{ pages: [{ workflow_runs: [{ id: 99, path: ".github/workflows/integration.yml", name: "review", check_suite_id: 7 }] }] }]);
   expect(result.exitCode).toBe(1);
   expect(result.stderr.toString()).toContain("No CI checks matching");
