@@ -72,11 +72,13 @@ afterEach(() => { for (const dir of homes.splice(0)) rmSync(dir, { recursive: tr
 
 test.each(["valid", "other", "missing", "invalid"])("only the App's eyes response can supply the git identity (%s)", mode => {
   const setup = fixture();
+  Object.assign(setup.env, { AGENT: "false", ISSUE_NUMBER: "" });
   const user = mode === "missing" ? null : { login: mode === "other" ? "other[bot]" : "reviewer[bot]", type: "User", id: mode === "invalid" ? "999" : 456 };
   executable(setup.dir, "gh", `#!/bin/bash
 echo "$2" >> "$RUNNER_TEMP/requests"
 case "$2" in
-  */reactions) echo '${JSON.stringify({ id: 7, content: "eyes", user })}' | jq -r "$6" ;;
+  */issues/comments/1) printf 'HTTP/2 200\\n\\n{"id":1,"issue_url":"https://api.github.com/repos/owner/repo/issues/7"}' ;;
+  */reactions) printf 'HTTP/2 201\\n\\n%s' '${JSON.stringify({ id: 7, content: "eyes", user })}' ;;
   */check-runs/10) exit 0 ;;
   'users/reviewer[bot]') echo 123 ;;
   *) exit 1 ;;
@@ -352,7 +354,7 @@ test("separate discussions are opt-in, serialized with PR reviews, and never pub
   expect(step("Resolve the review target").env.SEPARATE_DISCUSSIONS).toBe("${{ inputs.separate-discussions }}");
   expect(step("Run codex review").env.DEFAULT_BRANCH).toBe("${{ github.event.repository.default_branch }}");
   expect(step("Run codex review").env.EXTRA_INSTRUCTIONS).toContain("env.AGENT != 'true'");
-  for (const name of ["Open check run", "Mark PR as reviewing", "Publish check run", "Publish other commit verdicts", "Publish PR review", "Finish PR reactions", "Merge PR"]) {
+  for (const name of ["Open check run", "Publish check run", "Publish other commit verdicts", "Publish PR review", "Finish PR reactions", "Merge PR"]) {
     expect(step(name).if).toContain("env.AGENT != 'true'");
   }
 });

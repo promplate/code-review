@@ -7,7 +7,7 @@ if [ ! -f "$RUNNER_TEMP/pr-closed" ]; then
       select(length > 0 and all(.[]; type == "array")) |
       [.[][] | select(.user.login == env.BOT_LOGIN and ($prefix + (.id | tostring)) != $eyes)] as $ours |
       ($review[0].reactions | unique) as $wanted |
-      {remove: [$ours[] | select(.content as $content | $wanted | index($content) | not) | .id], add: ($wanted - [$ours[].content])}')
+      {remove: [$ours[] | select(.content != "eyes") | select(.content as $content | $wanted | index($content) | not) | .id], add: ($wanted - [$ours[].content])}')
   jq -r '.remove[]' <<< "$changes" | while read -r id; do
     bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions/$id" -X DELETE </dev/null
   done
