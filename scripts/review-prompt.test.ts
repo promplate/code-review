@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -63,14 +63,4 @@ test("missing rollout never suppresses a policy refresh", () => {
   rmSync(f.rollout);
   expect(f.compactions()).toBe("unknown");
   expect(f.needs("thread-1", version, "unknown")).toBe("full");
-});
-
-test("review and issue resumes use current context without unconditional rule replay", () => {
-  const script = readFileSync(join(import.meta.dir, "run-review.sh"), "utf8");
-  expect(script).toContain('review_prompt_needs_rules "$thread" "$prompt_version" "$resume_compactions"');
-  expect(script).toContain("This run context supersedes earlier HEAD");
-  expect(script).toContain("This run context supersedes older head");
-  expect(script).not.toContain("covering what this run saw. $CONFLICT$INSTRUCTIONS");
-  expect(script).not.toContain("covering what this run saw. $MERGE_CONTEXT$INSTRUCTIONS");
-  expect(script).not.toContain("finish the response, and reply there. %s");
 });
