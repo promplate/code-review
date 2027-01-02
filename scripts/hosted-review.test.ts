@@ -107,6 +107,9 @@ if(path==='graphql' && args.some(arg=>arg.includes('headRef {')) && ['success','
 } else if(path==='repos/owner/repo/git/ref/heads/feature') {
  const moved=mode==='initial-moved'||mode==='branch-moved'||((mode==='moved'||mode==='stale-verdict')&&existsSync(temp+'/prompt.txt'))||(mode.startsWith('moved-on-retry')&&existsSync(temp+'/retried'));
  console.log(JSON.stringify({object:{sha:moved?'new-head':process.env.HEAD_SHA}}));
+} else if (path?.endsWith('/comments/99') || path?.endsWith('/reviews/99')) {
+ const number=process.env.ISSUE_NUMBER||process.env.PR_NUMBER;
+ console.log('HTTP/2 200 OK\\r\\n\\r\\n'+JSON.stringify({id:99,node_id:'PRR_review',commit_id:process.env.HEAD_SHA,issue_url:'https://api.github.com/repos/owner/repo/issues/'+number,pull_request_url:'https://api.github.com/repos/owner/repo/pulls/7'}));
 } else if(path?.startsWith('repos/') && path.includes('/pulls/7/reviews')) {
  if(args.includes('--input')) {
   if(mode==='review-rate-limited') { console.error('gh: HTTP 429'); process.exit(1); }
@@ -116,10 +119,27 @@ if(path==='graphql' && args.some(arg=>arg.includes('headRef {')) && ['success','
  }
  else console.log('[]');
 } else if(path?.includes('/files?')) console.log('{}');
-else if(path==='graphql' && args.some(arg=>arg.includes('addReaction('))) console.log('REA_9');
+else if(path==='graphql' && args.some(arg=>arg.includes('viewerHasReacted'))) {
+ const review=JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')).review;
+ console.log(JSON.stringify({data:{node:{id:'PRR_review',fullDatabaseId:String(review.id),repository:{nameWithOwner:'owner/repo'},pullRequest:{number:7},reactionGroups:[{content:'EYES',viewerHasReacted:false}]}}}));
+} else if(path==='graphql' && (args.includes('subject=REA_9') || args.some(arg=>arg.includes('addReaction(')))) {
+ const reaction={id:'REA_9',content:'EYES',user:{login:'reviewer[bot]'},reactable:{id:'PRR_review'}};
+ console.log(JSON.stringify({data:args.includes('subject=REA_9')?{node:reaction}:{addReaction:{reaction}}}));
+}
 else if(mode==='missing-eyes' && path==='graphql' && args.some(arg=>arg.includes('removeReaction('))) process.exit(1);
+else if(path==='graphql' && args.some(arg=>arg.includes('removeReaction('))) console.log('{"data":{"removeReaction":{}}}');
 else if(path==='graphql') console.log(JSON.stringify({data:{repository:{pullRequest:{reviewThreads:{nodes:[]}}}}}));
 else if(path?.includes('/reactions?')) console.log('[]');
+else if(mode==='slow-delete' && args.includes('DELETE')) {
+ // Hold cleanup open until the failure check arrives. Bound the wait if cleanup blocks that check.
+ for(let i=0;i<200;i++) {
+  if(readFileSync(temp+'/calls','utf8').includes('output[title]=Review failed')) {
+   await Bun.write(temp+'/result-at-delete',readFileSync(temp+'/result.json'));
+   break;
+  }
+  await Bun.sleep(10);
+ }
+}
 else if(mode==='reaction-fails' && args.includes('content=+1')) process.exit(1);
 else if(path?.endsWith('/reactions') && args.includes('--include')) console.log('HTTP/2 201 Created\\r\\nContent-Type: application/json\\r\\n\\r\\n'+JSON.stringify({id:9,content:'eyes',user:{id:12345,login:'reviewer[bot]'}}));
 else if(path?.endsWith('/reactions')) console.log('9');
@@ -151,6 +171,7 @@ import { appendFileSync, writeSync } from 'node:fs';
 if(process.argv.includes('--version')) {console.log('codex 0.169.0'); process.exit(0);}
 const mode=process.env.TEST_MODE, retry=process.argv.includes('resume');
 await Bun.write(process.env.RUNNER_TEMP+'/prompt.txt',process.argv.at(-1)!);
+if (mode==='cancel-discussion') process.kill(Number(process.env.TEST_HOST_PID), 'SIGTERM');
 if (mode==='prefetched-context') await Bun.write(process.env.RUNNER_TEMP+'/pycache',process.env.PYTHONPYCACHEPREFIX || '');
 if(process.env.ACTIVITY_BATCH_PATH && !process.env.TEST_SKIP_HOOK) {
   const dir=process.env.RUNNER_TEMP, live=Bun.file(dir+'/live');
@@ -195,7 +216,7 @@ if(mode==='worse-on-retry') {
   console.log(JSON.stringify({type:'thread.started',thread_id:'test-thread'}));
   process.exit(0);
 }
-if(mode==='codex-fails'||(retry&&mode==='moved-on-retry-error')) process.exit(1);
+if(mode==='codex-fails'||mode==='slow-delete'||(retry&&mode==='moved-on-retry-error')) process.exit(1);
 const invalid=mode==='stale-verdict'||mode==='invalid-verdict'||mode.startsWith('moved-on-retry');
 const commits=invalid
  ? [{sha:process.env.HEAD_SHA,conclusion:'failure'},{sha:'new-head',conclusion:'success'}]
@@ -482,7 +503,7 @@ exec '${process.execPath}' --config="$RUNNER_TEMP/mock-bun.toml" "$RUNNER_TEMP/d
   expect(calls.filter(call => call[2] === patches)).toEqual([args(patches)]);
   expect(calls.filter(call => call[2] === mux)).toEqual([args(mux), args(mux)]);
   expect(calls.filter(call => call[2] !== patches && call[2] !== mux)).toEqual([
-    "--no-env-file", ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "--no-env-file", ...(entry === "hosted" ? ["-e", "--no-env-file"] : []), ...launch,
+    "--no-env-file", ...(entry === "hosted" ? ["--no-env-file"] : []), ...launch, join(actionPath, "scripts", "doc-fallbacks.ts"), "--no-env-file", ...(entry === "hosted" ? ["-e", "--no-env-file"] : []), ...launch,
   ].map(args));
 });
 
@@ -500,6 +521,26 @@ test("a head that moves during hosted review is superseded without publishing a 
   expect(Bun.file(join(setup.temp,"reviews")).size).toBe(0);
 });
 
+test.each([
+  ["commit_comment", "comments/99"],
+  ["pull_request_review_thread", "issues/7"],
+  ["pull_request_target", "issues/7"],
+])("hosted %s marks its trigger and leaves the PR verdict on the body", (event, target) => {
+  const f = fixture();
+  const subject = event === "commit_comment" ? { comment: { id: 99, commit_id: f.head } }
+    : { pull_request: { number: 7, head: { sha: f.head } } };
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify({ ...subject, sender: opened.sender }));
+  const result = f.run({ EVENT_NAME: event });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const calls: string[][] = readFileSync(join(f.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const path = `repos/owner/repo/${target}/reactions`;
+  expect(calls.filter(args => args.includes("content=eyes") || args.includes("DELETE") || args.includes("content=+1"))).toEqual([
+    ["api", path, "--include", "-f", "content=eyes"],
+    ["api", path + "/9", "-X", "DELETE"],
+    ["api", "repos/owner/repo/issues/7/reactions", "-f", "content=+1"],
+  ]);
+});
+
 test.each(["success", "moved", "publish-fails", "reaction-fails", "missing-eyes"])("hosted reviews try to remove the triggering review's eyes once on %s", mode => {
   const setup = fixture(mode);
   writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "edited", pull_request: { number: 7, head: { sha: setup.head } }, review: { id: 77, node_id: "PRR_review", body: "Updated review" }, sender: { login: "author", type: "User" } }));
@@ -510,7 +551,7 @@ test.each(["success", "moved", "publish-fails", "reaction-fails", "missing-eyes"
     expect(JSON.parse(readFileSync(join(setup.temp, "result.json"), "utf8")).status).toBe("skipped");
   }
   const calls = readFileSync(join(setup.temp, "calls"), "utf8");
-  const reactions = calls.split("\n").filter(line => line.includes("subject=PRR_review"));
+  const reactions = calls.split("\n").filter(line => line.includes("subject=PRR_review") && line.includes("mutation("));
   expect(reactions).toEqual([expect.stringContaining("addReaction("), expect.stringContaining("removeReaction(")]);
   if (mode === "reaction-fails") expect(calls).toContain("content=+1");
   if (mode === "missing-eyes") {
@@ -590,8 +631,33 @@ test.each([
   writeFileSync(join(f.temp, "review.json"), read("last-message.md"));
   writeFileSync(join(f.temp, "published-head"), f.head);
   expect(Bun.spawnSync(["bash", join(root, "scripts/finish-hosted-review.sh")], { env }).exitCode).toBe(0);
-  expect(read("calls")).not.toMatch(/check-runs|\/reviews|\/merge|\/reactions/);
+  expect(read("calls")).not.toMatch(/check-runs|\/reviews"|\/merge|reactions\?|content=\+1/);
+  const calls: string[][] = read("calls").trim().split("\n").map(line => JSON.parse(line));
+  if (event === "pull_request_review") {
+    expect(calls.filter(args => args.includes("subject=PRR_review") && args.some(arg => arg.includes("mutation("))).map(args => args.join(" ")))
+      .toEqual([expect.stringContaining("addReaction("), expect.stringContaining("removeReaction(")]);
+  } else {
+    const path = "repos/owner/repo/" + (event === "issue_comment" ? "issues" : "pulls") + "/comments/99/reactions";
+    expect(calls.filter(args => args[1]?.includes("/reactions"))).toEqual([
+      ["api", path, "--include", "-f", "content=eyes"], ["api", path + "/9", "-X", "DELETE"],
+    ]);
+  }
 }, 30_000);
+
+test.each(["codex-fails", "cancel-discussion"])("hosted discussion cleans up its comment without a verdict on %s", mode => {
+  const f = fixture(mode);
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "created", issue: { number: 7, pull_request: {} },
+    sender: opened.sender, comment: { id: 99, user: opened.sender, body: "Please explain" } }));
+  const env = { ...f.env, SESSION_KEY: "discussion-7", EVENT_NAME: "issue_comment", ACTIVITY_WRITER: "true" };
+  const run = Bun.spawnSync(["bash", "-c", 'export TEST_HOST_PID=$$; exec bash "$GITHUB_ACTION_PATH/scripts/hosted-review.sh"'],
+    { env, cwd: f.checkout, timeout: 10000 });
+  expect(run.exitCode).not.toBe(0);
+  const calls = readFileSync(join(f.temp, "calls"), "utf8");
+  expect(calls).not.toMatch(/check-runs|\/reviews|\/merge|reactions\?/);
+  expect(calls.split("\n").filter(line => line.includes("/reactions"))).toEqual([
+    expect.stringContaining("issues/comments/99/reactions"), expect.stringContaining("issues/comments/99/reactions/9"),
+  ]);
+});
 
 test("a PR discussion requires the original writer and the matching target", () => {
   const f = fixture(), env = { SESSION_KEY: "discussion-7", EVENT_NAME: "issue_comment", ACTIVITY_WRITER: "true" };
@@ -640,6 +706,7 @@ test("hosted issue activity resumes its own default-branch session without PR pu
   expect(calls).toEqual([
     ["api", "repos/owner/repo/issues/8/reactions", "--include", "-f", "content=eyes"],
     ["api", "repos/owner/repo/issues/8/reactions/9", "-X", "DELETE"],
+    ["api", "repos/owner/repo/issues/comments/99", "--include"],
     ["api", "repos/owner/repo/issues/comments/99/reactions", "--include", "-f", "content=eyes"],
     ["api", "repos/owner/repo/issues/comments/99/reactions/9", "-X", "DELETE"],
   ]);
@@ -1010,6 +1077,12 @@ test("hosted Codex setup failures identify the failed installation without publi
   const calls = readFileSync(join(setup.temp, "calls"), "utf8");
   expect(calls).toContain("output[summary]=Could not install the Langfuse plugin with Bun (exit 35).");
   expect(calls + result.stderr.toString()).not.toContain("private-input");
+});
+
+test("a slow reaction deletion does not hold up the hosted failure result or check", () => {
+  const f = fixture("slow-delete");
+  expect(f.run().exitCode).not.toBe(0);
+  expect(JSON.parse(readFileSync(join(f.temp, "result-at-delete"), "utf8"))).toMatchObject({ status: "failed", published: false });
 });
 
 test.each(["codex-fails", "publish-fails", "review-rate-limited", "ambiguous-check"])("hosted %s leaves the publication checkpoint uncommitted", mode => {

@@ -11,7 +11,7 @@ set -eo pipefail
 : "${GITHUB_EVENT_PATH:?Verified event payload}"
 : "${ACTIVITY_ID:?Stable event identity}"
 : "${DETAILS_URL:?Authenticated hosted run page}"
-export REVIEW_HOSTED=true GITHUB_SERVER_URL=https://github.com AGENT=false
+export REVIEW_HOSTED=true GITHUB_SERVER_URL=https://github.com AGENT=false EYES_REACTION_PATH= EYES_REACTION_ID=
 invalid_target() { echo '::error::The hosted target does not match its authorized activity.' >&2; exit 1; }
 if [ -n "${ISSUE_NUMBER:-}" ] || [[ "$SESSION_KEY" == discussion-* ]]; then
   # The scheduler verifies write access. Bind it to the right conversation and never inherit a verdict session.
@@ -85,6 +85,12 @@ finish_without_review() {
 cleanup() {
   code=$?
   trap - EXIT
+  # A throttled DELETE must not delay recording failure or closing the check.
+  local unmark_pid=
+  if [ -n "$EYES_REACTION_PATH" ]; then
+    bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh" &
+    unmark_pid=$!
+  fi
   # Stop hooks run before the terminal rollout record. Read it after Codex exits,
   # and give sanitized pending metadata a bounded final delivery opportunity.
   if [ "$review_started" = true ] && [ -n "${REVIEW_TRACE_RELAY_URL:-}" ]; then
@@ -99,7 +105,7 @@ cleanup() {
         -f 'output[title]=Review failed' -f "output[summary]=${configure_error:-The hosted review failed before completing publication. See the hosted run for details.}" </dev/null >/dev/null || true
     fi
   fi
-  [ -z "${EYES_REACTION_PATH:-}" ] || bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh" || true
+  [ -z "$unmark_pid" ] || wait "$unmark_pid" || true
   rm -rf "$CODEX_HOME/.tmp"
   exit "$code"
 }
@@ -139,9 +145,7 @@ if [ "$AGENT" != true ]; then
   check_started=true
   export CHECK_ID
 fi
-if [ "$AGENT" != true ] || [ -n "$ISSUE_NUMBER" ]; then
-  . "$GITHUB_ACTION_PATH/scripts/mark-review.sh"
-fi
+. "$GITHUB_ACTION_PATH/scripts/mark-review.sh"
 # Only frame zero is in the prompt. Give the hook the backlog before the subscriber can append live activity.
 jq -nr -f "$GITHUB_ACTION_PATH/scripts/sse-frame.jq" --arg event "$GITHUB_EVENT_NAME" --arg delivery "$ACTIVITY_ID" --arg id "$ACTIVITY_ID" \
   --argjson writer "${ACTIVITY_WRITER:-false}" --rawfile body "$GITHUB_EVENT_PATH" --slurpfile batch "${ACTIVITY_BATCH_PATH:-/dev/null}" > "$RUNNER_TEMP/sse.jsonl"

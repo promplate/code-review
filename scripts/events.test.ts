@@ -2284,40 +2284,137 @@ test("MCP output cannot run workflow commands", () => {
   }
 });
 
-test("the eyes reaction marks the message that triggered the review", () => {
+function triggerReaction(name: string, body: object, mode = "created", extra = {}) {
   const { dir, env } = fixture();
+  const settings = { ...env, AGENT: "false", ISSUE_NUMBER: "", PR_NUMBER: "7", GITHUB_EVENT_NAME: name,
+    GITHUB_OUTPUT: join(dir, "github-output"), MODE: mode, ...extra };
+  writeFileSync(join(dir, "event.json"), JSON.stringify(body));
+  writeFileSync(join(dir, "calls"), "");
   executable(dir, "gh", `#!${process.execPath}
-import { appendFileSync } from "node:fs";
-appendFileSync(process.env.RUNNER_TEMP + "/gh-args", process.argv.slice(2).join(" ") + "\\n");
-if (process.argv.includes("subject=PRR_missing")) process.exit(1);
-const response = process.argv.includes("graphql") ? { data: { addReaction: { reaction: { id: "REA_9" } } } } : { id: 9, node_id: "PRR_review" };
-const query = process.argv[process.argv.indexOf("--jq") + 1];
-console.log(Bun.spawnSync(["jq", "-r", query], { stdin: Buffer.from(JSON.stringify(response)) }).stdout.toString().trim());
+import {appendFileSync} from "node:fs";
+const args=process.argv.slice(2), path=args[1], mode=process.env.MODE;
+appendFileSync(process.env.RUNNER_TEMP+"/calls", JSON.stringify(args)+"\\n");
+if (args.includes("DELETE")) process.exit(0);
+function lost() { console.error("unexpected EOF"); process.exit(1); }
+if (path==="graphql") {
+  const query=args.find(arg=>arg.startsWith("query="));
+  const reaction={id:"REA_9",content:"EYES",user:{login:mode==="other"?"someone":process.env.BOT_LOGIN},reactable:{id:"PRR_review"}};
+  let data;
+  if (query.includes("addReaction(")) {
+    if (mode==="lost") lost();
+    data={addReaction:{reaction}};
+  } else if (query.includes("removeReaction(")) {
+    if (mode==="lost-delete") lost();
+    data={removeReaction:{}};
+  } else if (args.includes("subject=REA_9")) data={node:mode==="replaced"?null:reaction};
+  else data={node:{id:"PRR_review",fullDatabaseId:"5",repository:{nameWithOwner:mode==="foreign"?"other/repo":"owner/repo"},
+    pullRequest:{number:mode==="unrelated"?8:7},reactionGroups:mode==="unknown"?null:[{content:"EYES",viewerHasReacted:mode==="existing"}]}};
+  console.log(JSON.stringify({data})); process.exit(0);
+}
+if (!args.includes("--include")) process.exit(1);
+function reply(status, body) {
+  console.log("HTTP/2 "+status+"\\r\\nContent-Type: application/json\\r\\n\\r\\n"+JSON.stringify(body));
+  process.exit(status>=400?1:0);
+}
+if (!args.includes("content=eyes")) {
+  if (mode==="gone") reply(404,{});
+  if (mode==="denied") reply(403,{});
+  if (path.endsWith("/pulls/7/reviews/5")) reply(200,{id:5,node_id:"PRR_review"});
+  const number=mode==="unrelated"?"99":process.env.ISSUE_NUMBER||process.env.PR_NUMBER;
+  const base="https://api.github.com/repos/owner/repo/";
+  reply(200,{id:77,issue_url:base+"issues/"+number,pull_request_url:base+"pulls/"+number,commit_id:mode==="unrelated"?"other":"head"});
+}
+if (mode==="ambiguous") lost();
+if (mode==="error") reply(502,{});
+if (mode==="missing" && path.includes("/comments/")) reply(404,{});
+reply(mode==="existing"?200:201,{id:9,content:"eyes",user:{id:mode==="invalid-id"?"123":123,login:mode==="other"?"someone[bot]":process.env.BOT_LOGIN}});
 `);
-  const commands = rawStep("Mark PR as reviewing").run;
-  const run = (event: object, name: string) => {
-    writeFileSync(join(dir, "event.json"), JSON.stringify(event));
-    writeFileSync(join(dir, "github-env"), "");
-    writeFileSync(join(dir, "gh-args"), "");
-    const result = Bun.spawnSync(["bash", "-ec", commands], { env: { ...env, GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: join(dir, "event.json"), GITHUB_ENV: join(dir, "github-env"), PR_NUMBER: "7" } });
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-    return { args: readFileSync(join(dir, "gh-args"), "utf8"), env: readFileSync(join(dir, "github-env"), "utf8") };
-  };
-  const comment = run({ action: "created", comment: { id: 77 } }, "issue_comment");
-  expect(comment.args).toContain("repos/owner/repo/issues/comments/77/reactions");
-  expect(comment.env).toContain("EYES_REACTION_PATH=issues/comments/77/reactions/9");
-  expect(run({ action: "created", comment: { id: 77 } }, "pull_request_review_comment").args).toContain("pulls/comments/77/reactions");
-  expect(run({ action: "deleted", comment: { id: 77 } }, "issue_comment").args).toContain("repos/owner/repo/issues/7/reactions");
-  const review = run({ action: "submitted", review: { id: 5, node_id: "PRR_review" } }, "pull_request_review");
-  expect(review.args.trim()).toMatch(/^api graphql .*subject=PRR_review .*addReaction\(.*content: EYES.*$/);
-  expect(review.env).toBe("EYES_REACTION_PATH=graphql:PRR_review\nEYES_REACTION_ID=REA_9\n");
-  const lookup = run({ action: "edited", review: { id: 5 } }, "pull_request_review");
-  expect(lookup.args).toContain("repos/owner/repo/pulls/7/reviews/5");
-  expect(lookup.env).toBe(review.env);
-  const missing = run({ action: "edited", review: { node_id: "PRR_missing" } }, "pull_request_review");
-  expect(missing.args).toContain("subject=PRR_missing");
-  expect(missing.args).not.toContain("issues/7/reactions");
-  expect(missing.env).toBe("EYES_REACTION_PATH=\nEYES_REACTION_ID=\n");
+  const marker = rawStep("Mark PR as reviewing"), cleanup = rawStep("Remove temporary trigger reaction");
+  const mark = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", marker.run], { env: settings });
+  expect(mark.exitCode, mark.stderr.toString()).toBe(0);
+  const captured = Object.fromEntries(readFileSync(env.GITHUB_ENV, "utf8").trim().split("\n").map(line => line.split("=")));
+  const clean = Bun.spawnSync(["bash", "-ec", cleanup.run], { env: { ...settings, ...captured } });
+  expect(clean.exitCode, clean.stderr.toString()).toBe(0);
+  const calls: string[][] = readFileSync(join(dir, "calls"), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  return { captured, calls, posts: calls.filter(args => args.includes("content=eyes")).map(args => args[1]),
+    deletes: calls.filter(args => args.includes("DELETE")).map(args => args[1]) };
+}
+
+test("Actions marks authorized triggers independently of verdicts and cleans up even on cancellation", () => {
+  const marker = rawStep("Mark PR as reviewing"), cleanup = rawStep("Remove temporary trigger reaction");
+  expect(marker.if).toContain("env.PR_NUMBER || env.ISSUE_NUMBER || github.event_name == 'commit_comment'");
+  expect(marker.if).not.toContain("env.AGENT");
+  expect(marker.if).toContain("steps.app-token.outputs.skip != 'true'");
+  expect(marker.if).toContain("inputs.override-instructions == ''");
+  expect(marker.if).toContain("env.SKIP != 'true'");
+  expect(rawStep("Finish PR reactions").if).toContain("env.AGENT != 'true'");
+  expect(cleanup.if).toContain("always()");
+  expect(cleanup.if).toContain("env.EYES_REACTION_PATH");
+  expect(cleanup.if).not.toMatch(/steps.check|env.AGENT|env.SKIP/);
+});
+
+const prTarget = { pull_request: { number: 7 } };
+const prComment = { issue: { number: 7, pull_request: {} }, comment: { id: 77 } };
+const commitComment = { comment: { id: 77, commit_id: "head" } };
+const discussion = { AGENT: "true", REVIEW_SEPARATE_DISCUSSIONS: "true" };
+test.each([
+  ["pull_request", prTarget, {}, "created", "issues/7"],
+  ["pull_request_target", prTarget, {}, "created", "issues/7"],
+  ["issue_comment", prComment, {}, "created", "issues/comments/77"],
+  ["issue_comment", prComment, discussion, "created", "issues/comments/77"],
+  ["issue_comment", { ...prComment, action: "deleted" }, discussion, "created", "issues/7"],
+  ["issue_comment", { ...prComment, comment: {} }, discussion, "created", "issues/7"],
+  ["issue_comment", prComment, discussion, "gone", "issues/7"],
+  ["pull_request_review_comment", { ...prTarget, comment: { id: 77 } }, discussion, "created", "pulls/comments/77"],
+  ["pull_request_review_comment", { ...prTarget, comment: { id: 77 } }, {}, "gone", "issues/7"],
+  ["pull_request_review_thread", { ...prTarget, thread: { comments: [{ id: 3 }] } }, {}, "created", "issues/7"],
+  ["pull_request_review", { ...prTarget, review: {} }, discussion, "created", "issues/7"],
+  ["commit_comment", commitComment, { PR_NUMBER: "" }, "created", "comments/77"],
+] as const)("marks and removes the triggering %s (%j, %j, %s)", (name, body, extra, mode, target) => {
+  const { posts, deletes } = triggerReaction(name, body, mode, extra);
+  expect(posts).toEqual([`repos/owner/repo/${target}/reactions`]);
+  expect(deletes).toEqual([posts[0] + "/9"]);
+});
+
+test.each([
+  ["issue_comment", prComment, "unrelated"],
+  ["issue_comment", prComment, "denied"],
+  ["issue_comment", { ...prComment, issue: { number: 7 } }, "created"],
+  ["issue_comment", { ...prComment, issue: { number: 8, pull_request: {} } }, "created"],
+  ["pull_request_target", { ...prTarget, repository: { full_name: "elsewhere/repo" } }, "created"],
+  ["pull_request_review_comment", { ...prTarget, comment: { id: 77 } }, "unrelated"],
+  ["pull_request_review_thread", { pull_request: { number: 8 } }, "created"],
+  ["commit_comment", commitComment, "unrelated"],
+  ["commit_comment", commitComment, "gone"],
+  ["commit_comment", { comment: { id: 77, commit_id: "other" } }, "created"],
+  ["commit_comment", { comment: { commit_id: "head" } }, "created"],
+  ["push", {}, "created"], ["check_run", {}, "created"], ["schedule", {}, "created"],
+] as const)("ignores unavailable or unrelated %s (%j, %s)", (name, body, mode) => {
+  const { posts, deletes } = triggerReaction(name, body, mode, { PR_NUMBER: name.startsWith("issue") || name.startsWith("pull") ? "7" : "" });
+  expect(posts).toEqual([]);
+  expect(deletes).toEqual([]);
+});
+
+test.each(["existing", "ambiguous", "error", "other", "invalid-id"])("PR discussion never adopts an unconfirmed marker (%s)", mode => {
+  const { posts, deletes } = triggerReaction("issue_comment", prComment, mode, discussion);
+  expect(posts).toEqual(["repos/owner/repo/issues/comments/77/reactions"]);
+  expect(deletes).toEqual([]);
+});
+
+test.each(["created", "lookup", "existing", "unknown", "foreign", "unrelated", "other", "lost", "replaced", "lost-delete"])("submitted review eyes are bound to the verified PR and reaction (%s)", mode => {
+  const review = mode === "lookup" ? { id: 5 } : { id: 5, node_id: "PRR_review" };
+  const { posts, calls, captured } = triggerReaction("pull_request_review", { ...prTarget, action: "submitted", review }, mode, discussion);
+  expect(posts).toEqual([]);
+  if (mode === "lookup") expect(calls[0][1]).toBe("repos/owner/repo/pulls/7/reviews/5");
+  const writes = calls.filter(args => args.some(arg => arg.includes("mutation(")));
+  const add = !["existing", "unknown", "foreign", "unrelated"].includes(mode);
+  const owned = add && mode !== "lost" && mode !== "other";
+  expect(captured.EYES_REACTION_ID).toBe(owned ? "REA_9" : "");
+  expect(captured.EYES_REACTION_PATH).toBe(owned ? "graphql:PRR_review" : "");
+  expect(writes.map(args => args.join(" "))).toEqual([
+    ...(add ? [expect.stringMatching(/subject=PRR_review [\s\S]*addReaction\(/)] : []),
+    ...(owned && mode !== "replaced" ? [expect.stringMatching(/subject=PRR_review [\s\S]*removeReaction\(/)] : []),
+  ]);
 });
 
 test.each([
@@ -2331,43 +2428,14 @@ test.each([
   ["issue_comment", "created", "invalid-id", "issues/comments/77/reactions", false],
   ["issue_comment", "created", "ambiguous", "issues/comments/77/reactions", false],
 ])("issue agent marks and removes only its own temporary eyes (%s %s %s)", (name, action, mode, subject, owned) => {
-  const { dir, env } = fixture();
-  executable(dir, "gh", `#!${process.execPath}
-import {appendFileSync} from "node:fs";
-const args=process.argv.slice(2), path=args[1];
-appendFileSync(process.env.RUNNER_TEMP+"/calls", JSON.stringify(args)+"\\n");
-if(args.includes("-X")) process.exit(0);
-if(!args.includes("--include") || !args.includes("content=eyes")) process.exit(1);
-if(process.env.MODE==="ambiguous") {console.error("unexpected EOF"); process.exit(1);}
-if(process.env.MODE==="missing" && path.includes("/comments/")) {
- console.log("HTTP/2 404 Not Found\\r\\n\\r\\n{}"); console.error("gh: Not Found (HTTP 404)"); process.exit(1);
-}
-const status=process.env.MODE==="existing"?200:201;
-console.log("HTTP/2 "+status+"\\r\\nContent-Type: application/json\\r\\n\\r\\n"+JSON.stringify({id:9,content:"eyes",user:{id:process.env.MODE==="invalid-id"?"123":123,login:process.env.MODE==="other"?"someone[bot]":process.env.BOT_LOGIN}}));
-`);
   const event = name === "workflow_dispatch" ? {} : { action, issue: { number: 8 }, comment: { id: 77 } };
-  writeFileSync(join(dir, "event.json"), JSON.stringify(event));
-  const marker = rawStep("Mark PR as reviewing"), cleanup = rawStep("Remove temporary issue reaction");
-  expect(marker.if).toContain("env.AGENT == 'true' && env.ISSUE_NUMBER && !env.PR_NUMBER");
-  expect(marker.if).toContain("inputs.override-instructions == ''");
-  expect(marker.if).toContain("env.SKIP != 'true'");
-  expect(rawStep("Finish PR reactions").if).toContain("env.AGENT != 'true'");
-  expect(cleanup.if).toContain("always()");
-  expect(cleanup.if).toContain("env.EYES_REACTION_PATH");
-  expect(cleanup.if).not.toContain("steps.check");
-  const settings = { ...env, AGENT: "true", ISSUE_NUMBER: "8", PR_NUMBER: "", MODE: mode, GITHUB_EVENT_NAME: name, GITHUB_OUTPUT: join(dir, "github-output") };
-  const mark = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", marker.run], { env: settings });
-  expect(mark.exitCode, mark.stderr.toString()).toBe(0);
-  const captured = Object.fromEntries(readFileSync(env.GITHUB_ENV, "utf8").trim().split("\n").map(line => line.split("=")));
+  const { captured, posts, deletes } = triggerReaction(name, event, mode, { AGENT: "true", ISSUE_NUMBER: "8", PR_NUMBER: "" });
   expect(captured.EYES_REACTION_PATH).toBe(owned ? `${subject}/9` : "");
   expect(captured.EYES_REACTION_ID).toBe(owned ? "9" : "");
-  // Even if cleanup is invoked with no owned marker, it must make no deletion.
-  expect(Bun.spawnSync(["bash", "-ec", cleanup.run], { env: { ...settings, ...captured } }).exitCode).toBe(0);
-  const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
-  expect(calls.filter(call => call.includes("content=eyes")).map(call => call[1])).toEqual([
+  expect(posts).toEqual([
     ...(mode === "missing" ? ["repos/owner/repo/issues/comments/77/reactions"] : []), "repos/owner/repo/" + subject,
   ]);
-  expect(calls.filter(call => call.includes("DELETE"))).toEqual(owned ? [["api", "repos/owner/repo/" + subject + "/9", "-X", "DELETE"]] : []);
+  expect(deletes).toEqual(owned ? ["repos/owner/repo/" + subject + "/9"] : []);
 });
 
 test("issue marker refuses a mismatched target or an unrelated PR discussion", () => {
@@ -2381,20 +2449,6 @@ test("issue marker refuses a mismatched target or an unrelated PR discussion", (
     }).exitCode).toBe(0);
   }
   expect(existsSync(join(dir, "called"))).toBe(false);
-});
-
-test("a comment deleted before the reaction is posted falls back to the PR body", () => {
-  const { dir, env } = fixture();
-  executable(dir, "gh", '#!/usr/bin/env bash\ncase "$2" in */comments/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac\necho 9\n');
-  executable(dir, "sleep", "#!/usr/bin/env bash\nexit 0\n");
-  writeFileSync(join(dir, "event.json"), JSON.stringify({ action: "created", comment: { id: 77 } }));
-  const commands = step("Mark PR as reviewing").run.replaceAll("${{ github.repository }}", "owner/repo");
-  for (const name of ["issue_comment", "pull_request_review_comment"]) {
-    writeFileSync(join(dir, "github-env"), "");
-    const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", commands], { env: { ...env, GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: join(dir, "event.json"), GITHUB_ENV: join(dir, "github-env") } });
-    expect(result.exitCode).toBe(0);
-    expect(readFileSync(join(dir, "github-env"), "utf8")).toContain("EYES_REACTION_PATH=issues/7/reactions/9");
-  }
 });
 
 test("a partial page cannot cause a reaction change", () => {
@@ -2412,16 +2466,26 @@ fi`);
   expect(readFileSync(join(dir, "gh-args"), "utf8")).not.toMatch(/DELETE|content=/);
 });
 
+const reviewReactionLookup = `if [[ "$*" == *subject=REA_9* ]]; then
+  echo '{"data":{"node":{"id":"REA_9","content":"EYES","user":{"login":"reviewer[bot]"},"reactable":{"id":"PRR_review"}}}}'
+  exit 0
+fi
+if [[ "$*" == *"removeReaction("* ]]; then echo '{"data":{"removeReaction":{}}}'; fi
+printf "%s" "$*" | tr '\\n' ' ' >> "$RUNNER_TEMP/gh-args"
+echo >> "$RUNNER_TEMP/gh-args"`;
+
 test.each(["issues/7/reactions/9", "issues/comments/77/reactions/9", "pulls/comments/77/reactions/9", "graphql:PRR_review", ""])("finish reactions removes the temporary eyes at most once (%s)", path => {
   const { dir, env } = fixture();
   const user = { login: env.BOT_LOGIN };
   const reactions = [{ id: 10, content: "-1", user }, { id: 11, content: "+1", user }, { id: 12, content: "-1", user: bot }];
   if (path === "issues/7/reactions/9") reactions.unshift({ id: 9, content: "eyes", user });
-  writeFileSync(join(dir, "review.json"), JSON.stringify({ reactions: ["+1", "eyes", "heart", "heart"] }));
+  const wanted = ["+1", "heart", "heart"];
+  if (path === "issues/7/reactions/9") wanted.push("eyes");
+  writeFileSync(join(dir, "review.json"), JSON.stringify({ reactions: wanted }));
   const more = [{ id: 13, content: "heart", user: { login: bot.login } }];
   if (path !== "issues/7/reactions/9") more.push({ id: 9, content: "eyes", user });
   writeFileSync(join(dir, "reactions.json"), [reactions, more].map(page => JSON.stringify(page)).join("\n"));
-  executable(dir, "gh", '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$RUNNER_TEMP/gh-args"\nif [[ "$*" == *--paginate* ]]; then cat "$RUNNER_TEMP/reactions.json"; fi\n');
+  executable(dir, "gh", '#!/usr/bin/env bash\n' + reviewReactionLookup + '\nif [[ "$*" == *--paginate* ]]; then cat "$RUNNER_TEMP/reactions.json"; fi\n');
   const result = Bun.spawnSync(["bash", join(scripts, "finish-reactions.sh")], {
     env: { ...env, EYES_REACTION_PATH: path, EYES_REACTION_ID: path ? (path.startsWith("graphql:") ? "REA_9" : "9") : "" }, timeout: 3000,
   });
@@ -2440,7 +2504,7 @@ test.each(["issues/7/reactions/9", "issues/comments/77/reactions/9", "pulls/comm
 
 test.each(["superseded", "patch-fails"])("Actions removes the review's eyes once on failure (%s)", mode => {
   const { dir, env } = fixture();
-  executable(dir, "gh", '#!/usr/bin/env bash\nif [[ "$*" == *"-X PATCH"* ]]; then exit 1; fi\nprintf "%s\\n" "$*" >> "$RUNNER_TEMP/gh-args"\n');
+  executable(dir, "gh", '#!/usr/bin/env bash\nif [[ "$*" == *"-X PATCH"* ]]; then exit 1; fi\n' + reviewReactionLookup + '\n');
   const marked = { ...env, EYES_REACTION_PATH: "graphql:PRR_review", EYES_REACTION_ID: "REA_9" };
   if (mode === "superseded") {
     expect(Bun.spawnSync(["bash", join(scripts, "supersede.sh"), "new-head"], { env: marked }).exitCode).toBe(0);

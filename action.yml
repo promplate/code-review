@@ -504,7 +504,7 @@ runs:
 
     - name: Mark PR as reviewing
       id: mark
-      if: steps.app-token.outputs.skip != 'true' && inputs.override-instructions == '' && env.SKIP != 'true' && ((env.AGENT != 'true' && env.PR_NUMBER) || (env.AGENT == 'true' && env.ISSUE_NUMBER && !env.PR_NUMBER))
+      if: steps.app-token.outputs.skip != 'true' && inputs.override-instructions == '' && env.SKIP != 'true' && (env.PR_NUMBER || env.ISSUE_NUMBER || github.event_name == 'commit_comment')
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
@@ -1120,8 +1120,8 @@ runs:
           fi | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/${{ github.repository }}/check-runs/${{ steps.check.outputs.id }} -X PATCH --input -
         fi
 
-    - name: Remove temporary issue reaction
-      if: always() && steps.app-token.outputs.skip != 'true' && env.AGENT == 'true' && env.ISSUE_NUMBER && env.EYES_REACTION_PATH
+    - name: Remove temporary trigger reaction
+      if: always() && steps.app-token.outputs.skip != 'true' && steps.mark.outcome == 'success' && env.EYES_REACTION_PATH
       continue-on-error: true
       shell: bash
       env:
