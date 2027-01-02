@@ -121,6 +121,7 @@ else if(mode==='missing-eyes' && path==='graphql' && args.some(arg=>arg.includes
 else if(path==='graphql') console.log(JSON.stringify({data:{repository:{pullRequest:{reviewThreads:{nodes:[]}}}}}));
 else if(path?.includes('/reactions?')) console.log('[]');
 else if(mode==='reaction-fails' && args.includes('content=+1')) process.exit(1);
+else if(path?.endsWith('/reactions') && args.includes('--include')) console.log('HTTP/2 201 Created\\r\\nContent-Type: application/json\\r\\n\\r\\n'+JSON.stringify({id:9,content:'eyes',user:{id:12345,login:'reviewer[bot]'}}));
 else if(path?.endsWith('/reactions')) console.log('9');
 else if(path?.endsWith('/check-runs') && args.includes('--jq')) console.log('10');
 else if(mode==='start-reset' && args.includes('status=in_progress') && !existsSync(temp+'/reset')) {
@@ -635,8 +636,25 @@ test("hosted issue activity resumes its own default-branch session without PR pu
   expect(Bun.spawnSync(["bash", join(root, "scripts/finish-hosted-review.sh")], { env }).exitCode).toBe(0);
   expect(f.run(comment).exitCode).toBe(0);
   expect(JSON.parse(read("result.json")).status).toBe("skipped");
-  expect(read("calls").trim().split("\n").map(line => JSON.parse(line)[1])).toEqual(["users/reviewer[bot]", "users/reviewer[bot]"]);
+  const calls = read("calls").trim().split("\n").map(line => JSON.parse(line));
+  expect(calls).toEqual([
+    ["api", "repos/owner/repo/issues/8/reactions", "--include", "-f", "content=eyes"],
+    ["api", "repos/owner/repo/issues/8/reactions/9", "-X", "DELETE"],
+    ["api", "repos/owner/repo/issues/comments/99/reactions", "--include", "-f", "content=eyes"],
+    ["api", "repos/owner/repo/issues/comments/99/reactions/9", "-X", "DELETE"],
+  ]);
 }, 50_000);
+
+test("failed hosted issue agent still removes its temporary eyes without a check run", () => {
+  const f = fixture("codex-fails");
+  writeFileSync(f.env.GITHUB_EVENT_PATH, JSON.stringify(opened));
+  expect(f.run(issueEnv).exitCode).not.toBe(0);
+  const calls = readFileSync(join(f.temp, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  expect(calls).toEqual([
+    ["api", "repos/owner/repo/issues/8/reactions", "--include", "-f", "content=eyes"],
+    ["api", "repos/owner/repo/issues/8/reactions/9", "-X", "DELETE"],
+  ]);
+});
 
 test("hosted issue authorization, subject and delivery must agree before any GitHub or model call", () => {
   const f = fixture();

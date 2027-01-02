@@ -2320,6 +2320,69 @@ console.log(Bun.spawnSync(["jq", "-r", query], { stdin: Buffer.from(JSON.stringi
   expect(missing.env).toBe("EYES_REACTION_PATH=\nEYES_REACTION_ID=\n");
 });
 
+test.each([
+  ["issues", "opened", "created", "issues/8/reactions", true],
+  ["issue_comment", "created", "created", "issues/comments/77/reactions", true],
+  ["issue_comment", "deleted", "created", "issues/8/reactions", true],
+  ["issue_comment", "created", "missing", "issues/8/reactions", true],
+  ["workflow_dispatch", "", "created", "issues/8/reactions", true],
+  ["issue_comment", "created", "existing", "issues/comments/77/reactions", false],
+  ["issue_comment", "created", "other", "issues/comments/77/reactions", false],
+  ["issue_comment", "created", "invalid-id", "issues/comments/77/reactions", false],
+  ["issue_comment", "created", "ambiguous", "issues/comments/77/reactions", false],
+])("issue agent marks and removes only its own temporary eyes (%s %s %s)", (name, action, mode, subject, owned) => {
+  const { dir, env } = fixture();
+  executable(dir, "gh", `#!${process.execPath}
+import {appendFileSync} from "node:fs";
+const args=process.argv.slice(2), path=args[1];
+appendFileSync(process.env.RUNNER_TEMP+"/calls", JSON.stringify(args)+"\\n");
+if(args.includes("-X")) process.exit(0);
+if(!args.includes("--include") || !args.includes("content=eyes")) process.exit(1);
+if(process.env.MODE==="ambiguous") {console.error("unexpected EOF"); process.exit(1);}
+if(process.env.MODE==="missing" && path.includes("/comments/")) {
+ console.log("HTTP/2 404 Not Found\\r\\n\\r\\n{}"); console.error("gh: Not Found (HTTP 404)"); process.exit(1);
+}
+const status=process.env.MODE==="existing"?200:201;
+console.log("HTTP/2 "+status+"\\r\\nContent-Type: application/json\\r\\n\\r\\n"+JSON.stringify({id:9,content:"eyes",user:{id:process.env.MODE==="invalid-id"?"123":123,login:process.env.MODE==="other"?"someone[bot]":process.env.BOT_LOGIN}}));
+`);
+  const event = name === "workflow_dispatch" ? {} : { action, issue: { number: 8 }, comment: { id: 77 } };
+  writeFileSync(join(dir, "event.json"), JSON.stringify(event));
+  const marker = rawStep("Mark PR as reviewing"), cleanup = rawStep("Remove temporary issue reaction");
+  expect(marker.if).toContain("env.AGENT == 'true' && env.ISSUE_NUMBER && !env.PR_NUMBER");
+  expect(marker.if).toContain("inputs.override-instructions == ''");
+  expect(marker.if).toContain("env.SKIP != 'true'");
+  expect(rawStep("Finish PR reactions").if).toContain("env.AGENT != 'true'");
+  expect(cleanup.if).toContain("always()");
+  expect(cleanup.if).toContain("env.EYES_REACTION_PATH");
+  expect(cleanup.if).not.toContain("steps.check");
+  const settings = { ...env, AGENT: "true", ISSUE_NUMBER: "8", PR_NUMBER: "", MODE: mode, GITHUB_EVENT_NAME: name, GITHUB_OUTPUT: join(dir, "github-output") };
+  const mark = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", marker.run], { env: settings });
+  expect(mark.exitCode, mark.stderr.toString()).toBe(0);
+  const captured = Object.fromEntries(readFileSync(env.GITHUB_ENV, "utf8").trim().split("\n").map(line => line.split("=")));
+  expect(captured.EYES_REACTION_PATH).toBe(owned ? `${subject}/9` : "");
+  expect(captured.EYES_REACTION_ID).toBe(owned ? "9" : "");
+  // Even if cleanup is invoked with no owned marker, it must make no deletion.
+  expect(Bun.spawnSync(["bash", "-ec", cleanup.run], { env: { ...settings, ...captured } }).exitCode).toBe(0);
+  const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  expect(calls.filter(call => call.includes("content=eyes")).map(call => call[1])).toEqual([
+    ...(mode === "missing" ? ["repos/owner/repo/issues/comments/77/reactions"] : []), "repos/owner/repo/" + subject,
+  ]);
+  expect(calls.filter(call => call.includes("DELETE"))).toEqual(owned ? [["api", "repos/owner/repo/" + subject + "/9", "-X", "DELETE"]] : []);
+});
+
+test("issue marker refuses a mismatched target or an unrelated PR discussion", () => {
+  const { dir, env } = fixture();
+  executable(dir, "gh", '#!/bin/sh\ntouch "$RUNNER_TEMP/called"\nexit 1\n');
+  writeFileSync(join(dir, "event.json"), JSON.stringify({ action: "created", issue: { number: 9 }, comment: { id: 77 } }));
+  const marker = rawStep("Mark PR as reviewing");
+  for (const target of [{ ISSUE_NUMBER: "8", PR_NUMBER: "" }, { ISSUE_NUMBER: "", PR_NUMBER: "7" }]) {
+    expect(Bun.spawnSync(["bash", "-eo", "pipefail", "-c", marker.run], {
+      env: { ...env, ...target, AGENT: "true", GITHUB_EVENT_NAME: "issue_comment" },
+    }).exitCode).toBe(0);
+  }
+  expect(existsSync(join(dir, "called"))).toBe(false);
+});
+
 test("a comment deleted before the reaction is posted falls back to the PR body", () => {
   const { dir, env } = fixture();
   executable(dir, "gh", '#!/usr/bin/env bash\ncase "$2" in */comments/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac\necho 9\n');
