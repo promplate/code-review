@@ -63,6 +63,10 @@ on:
         description: Service that exchanges the job's OIDC token for an installation token of the App and relays webhooks.
         type: string
         default: https://api.promplate.dev
+      token-permissions:
+        description: Optional JSON allowlist for the App token. Omit for normal reviews, including commits and pull requests.
+        type: string
+        default: ""
       encrypt-snapshots:
         description: Encrypt session snapshots in artifacts or git refs, and debug artifacts, with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
         type: boolean
@@ -151,6 +155,7 @@ jobs:
           session-data-storage: ${{ inputs.session-data-storage }}
           session-data-storage-prefix: ${{ inputs.session-data-storage-prefix }}
           broker: ${{ inputs.broker }}
+          token-permissions: ${{ inputs.token-permissions }}
           encrypt-snapshots: ${{ inputs.encrypt-snapshots }}
           shared-uv-cache: ${{ inputs.shared-uv-cache }}
           debug-retention-days: ${{ vars.REVIEW_DEBUG_RETENTION_DAYS }}

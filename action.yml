@@ -22,6 +22,9 @@ inputs:
   broker:
     description: Service that exchanges the job's OIDC token for an installation token of the App and relays webhooks.
     default: https://api.promplate.dev
+  token-permissions:
+    description: Optional JSON allowlist for the App token. Omit for normal reviews, including commits and pull requests.
+    default: ""
   encrypt-snapshots:
     description: Encrypt session snapshots in artifacts or git refs, and debug artifacts, with a key the broker derives for this repository; requires a broker that serves `/snapshot-key`. Off, anyone who can read the repository can download them.
     default: "false"
@@ -83,19 +86,35 @@ runs:
       shell: bash
       env:
         BROKER: ${{ inputs.broker }}
+        TOKEN_PERMISSIONS: ${{ inputs.token-permissions }}
         DISPATCHED_PR: ${{ github.event.client_payload.pr || github.event.inputs.pr }}
         TASK_RUN: ${{ inputs.override-instructions != '' }}
       run: |
         : "${ACTIONS_ID_TOKEN_REQUEST_URL:?Grant the job id-token: write so it can authenticate as the App.}"
         # Tell the broker which execution this token is for, so repository routing can preserve unrelated issue/branch jobs.
         export REVIEW_TARGET=$(jq -r --arg task "$TASK_RUN" --arg pr "${DISPATCHED_PR:-}" --arg event "$GITHUB_EVENT_NAME" 'if $task == "true" then "other" elif .pull_request or .issue.pull_request or ($pr != "" and $pr != "false") then "pull_request" elif ($event | IN("issues", "issue_comment", "push", "schedule", "workflow_dispatch", "repository_dispatch")) then "other" else "pull_request" end' "$GITHUB_EVENT_PATH")
+        if [ -n "$TOKEN_PERMISSIONS" ]; then
+          TOKEN_PERMISSIONS=$(jq -cse 'select(length == 1) | .[0] | select(type == "object" and length > 0 and all(.[]; . == "read" or . == "write"))' <<< "$TOKEN_PERMISSIONS") || {
+            echo '::error::token-permissions must be a nonempty JSON object with read or write values.' >&2; exit 1
+          }
+        fi
         mint() {
+          local args=()
+          if [ -n "$TOKEN_PERMISSIONS" ]; then args=(--json "{\"permissions\":$TOKEN_PERMISSIONS}"); fi
           oidc=$(bash "$GITHUB_ACTION_PATH/scripts/oidc.sh" "$BROKER") || return
-          bash "$GITHUB_ACTION_PATH/scripts/broker-curl.sh" -sS --fail-with-body -X POST -H "Authorization: Bearer $oidc" -H "X-Review-Target: $REVIEW_TARGET" "$BROKER/token" </dev/null
+          bash "$GITHUB_ACTION_PATH/scripts/broker-curl.sh" -sS --fail-with-body -X POST -H "Authorization: Bearer $oidc" -H "X-Review-Target: $REVIEW_TARGET" "${args[@]}" "$BROKER/token" </dev/null
         }
         save() { printf 'github.com:\n    user: x-access-token\n    oauth_token: %s\n' "$1" > "$RUNNER_TEMP/gh/hosts.new" && mv "$RUNNER_TEMP/gh/hosts.new" "$RUNNER_TEMP/gh/hosts.yml"; }
         # refill mints, saves the token gh and git read, and schedules the next refresh from the expiry the broker reports.
-        refill() { minted=$(mint) || return; if [ "$(jq -r '.skip // false' <<< "$minted")" = true ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; return 2; fi; save "$(jq -r .token <<< "$minted")" && interval=$(( $(jq -r '.expires_at | fromdateiso8601' <<< "$minted") - $(date +%s) )); }
+        refill() {
+          minted=$(mint) || return
+          if [ "$(jq -r '.skip // false' <<< "$minted")" = true ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; return 2; fi
+          # Older brokers ignore the request body. Never save an unconfirmed grant, even on refresh.
+          if [ -n "$TOKEN_PERMISSIONS" ] && ! jq -se --argjson requested "$TOKEN_PERMISSIONS" 'length == 1 and .[0].permissions == $requested' <<< "$minted" >/dev/null; then
+            echo '::error::The broker did not confirm the requested token permissions.' >&2; return 1
+          fi
+          save "$(jq -r .token <<< "$minted")" && interval=$(( $(jq -r '.expires_at | fromdateiso8601' <<< "$minted") - $(date +%s) ))
+        }
         mkdir -p "$RUNNER_TEMP/gh"
         status=0; refill || status=$?
         [ "$status" != 2 ] || exit 0
