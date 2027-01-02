@@ -504,7 +504,7 @@ runs:
 
     - name: Mark PR as reviewing
       id: mark
-      if: steps.app-token.outputs.skip != 'true' && (inputs.override-instructions == '' && env.AGENT != 'true' && env.PR_NUMBER && env.SKIP != 'true')
+      if: steps.app-token.outputs.skip != 'true' && inputs.override-instructions == '' && env.SKIP != 'true' && ((env.AGENT != 'true' && env.PR_NUMBER) || (env.AGENT == 'true' && env.ISSUE_NUMBER && !env.PR_NUMBER))
       shell: bash
       env:
         GH_CONFIG_DIR: ${{ runner.temp }}/gh
@@ -1119,6 +1119,14 @@ runs:
             jq -n --arg summary "$summary" '{status: "completed", conclusion: "neutral", output: {title: "Review failed", summary: $summary}}'
           fi | bash "$GITHUB_ACTION_PATH/scripts/retry.sh" --idempotent gh api repos/${{ github.repository }}/check-runs/${{ steps.check.outputs.id }} -X PATCH --input -
         fi
+
+    - name: Remove temporary issue reaction
+      if: always() && steps.app-token.outputs.skip != 'true' && env.AGENT == 'true' && env.ISSUE_NUMBER && env.EYES_REACTION_PATH
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_CONFIG_DIR: ${{ runner.temp }}/gh
+      run: bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh"
 
     - name: Stop the SSE subscription
       if: steps.app-token.outputs.skip != 'true' && (always())

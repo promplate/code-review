@@ -138,6 +138,8 @@ if [ "$AGENT" != true ]; then
   fi
   check_started=true
   export CHECK_ID
+fi
+if [ "$AGENT" != true ] || [ -n "$ISSUE_NUMBER" ]; then
   . "$GITHUB_ACTION_PATH/scripts/mark-review.sh"
 fi
 # Only frame zero is in the prompt. Give the hook the backlog before the subscriber can append live activity.
