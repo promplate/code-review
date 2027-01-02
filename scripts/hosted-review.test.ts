@@ -43,6 +43,10 @@ function fixture(mode = "success") {
     git("update-ref", "refs/remotes/origin/main", disconnected);
   }
   const head = git("rev-parse", "HEAD").stdout.toString().trim();
+  function advanceHead() {
+    expect(git("commit", "--allow-empty", "-qm", "advance head").exitCode).toBe(0);
+    return git("rev-parse", "HEAD").stdout.toString().trim();
+  }
   const executable = (name: string, contents: string) => { const path = join(bin, name); writeFileSync(path, contents); chmodSync(path, 0o755); };
   if (mode === "slow-diffstat") executable("git", `#!/bin/sh
 case " $* " in *" --stat "*) exec /bin/sleep 20 ;; esac
@@ -234,7 +238,7 @@ if(mode==='stderr-after-verdict') {
     RUNNER_TEMP:temp, GH_CONFIG_DIR:join(dir,"gh"),BOT_LOGIN:"reviewer[bot]", GITHUB_EVENT_PATH:event,ACTIVITY_ID:"delivery",DETAILS_URL:"https://platform.example/reviews/run",DEFAULT_BRANCH:"main",
     CODEX_CONFIG_FILE:config,CODEX_AUTH_FILE:auth,REVIEW_RUN_ID:"job-id",EVENT_NAME:"pull_request",CHECK_ID:"",EYES_REACTION_ID:"",EYES_REACTION_PATH:"",EYES_BOT_ID:"",
     REVIEW_OUTPUT_LOG:"",REVIEW_STEP_INDEX:"",REVIEW_FIX_MODE:"",EVENTS_URL:"",ACTIVITY_BATCH_PATH:""};
-  return {base,head,priorHead,state,temp,env,bin,checkout, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
+  return {base,head,priorHead,state,temp,env,bin,checkout,advanceHead, run:(extra: Record<string, string> = {})=>Bun.spawnSync(["bash",join(root,"scripts/hosted-review.sh")],{cwd:checkout,env:{...env,...extra},timeout:15000})};
 }
 
 test("hosted fixtures cannot write to the calling Actions command files", () => {
@@ -632,20 +636,21 @@ test("hosted issue activity resumes its own default-branch session without PR pu
   expect(existsSync(join(f.temp, "review.json"))).toBe(false);
   expect(readFileSync(join(f.state, "sessions/.github-published-head"), "utf8").trim()).toBe(f.head);
   seedRollout(f.state);
-  const comment = { ...issueEnv, EVENT_NAME: "issue_comment", ACTIVITY_ID: "reply" };
+  const comment = { ...issueEnv, EVENT_NAME: "issue_comment", ACTIVITY_ID: "reply", HEAD_SHA: f.advanceHead() };
   writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ ...opened, action: "created", comment: { id: 99, user: opened.sender, body: "@claude try again" } }));
   expect(f.run(comment).exitCode).toBe(0);
   const resumed = read("prompt.txt");
   expect(resumed).toContain("Continue what you were doing");
   expect(resumed).toContain("@claude try again");
-  expect(resumed).toContain(`HEAD_SHA=${f.head}`);
+  expect(resumed).toContain(`HEAD_SHA=${comment.HEAD_SHA}`);
+  expect(resumed).not.toContain(`HEAD_SHA=${f.head}`);
   expect(resumed).toContain("This run context supersedes older head");
   expect(resumed).not.toContain("Never push to main");
   expect(JSON.parse(read("result.json")).status).toBe("completed");
   // A stale PR verdict must never authorize a merge during issue cleanup.
   writeFileSync(join(f.temp, "review.json"), read("last-message.md"));
-  writeFileSync(join(f.temp, "published-head"), f.head);
-  expect(Bun.spawnSync(["bash", join(root, "scripts/finish-hosted-review.sh")], { env }).exitCode).toBe(0);
+  writeFileSync(join(f.temp, "published-head"), comment.HEAD_SHA);
+  expect(Bun.spawnSync(["bash", join(root, "scripts/finish-hosted-review.sh")], { env: { ...env, ...comment } }).exitCode).toBe(0);
   expect(f.run(comment).exitCode).toBe(0);
   expect(JSON.parse(read("result.json")).status).toBe("skipped");
   const calls = read("calls").trim().split("\n").map(line => JSON.parse(line));
@@ -818,17 +823,19 @@ test("a resumed PR review keeps merge context without repeating unchanged rules"
   expect(prompt()).toContain(rules.EXTRA_INSTRUCTIONS);
 
   const rollout = seedRollout(setup.state);
+  const resume = { ...rules, HEAD_SHA: setup.advanceHead() };
   writeFileSync(setup.env.GITHUB_EVENT_PATH, JSON.stringify({ action: "edited", sender: { login: "author", type: "User" } }));
-  expect(setup.run({ ...rules, ACTIVITY_ID: "edit" }).exitCode).toBe(0);
+  expect(setup.run({ ...resume, ACTIVITY_ID: "edit" }).exitCode).toBe(0);
   const resumed = prompt();
   expect(resumed).toContain("Continue reviewing PR #7");
-  expect(resumed).toContain(`HEAD_SHA=${setup.head}`);
+  expect(resumed).toContain(`HEAD_SHA=${resume.HEAD_SHA}`);
+  expect(resumed).not.toContain(`HEAD_SHA=${setup.head}`);
   expect(resumed).toContain("This run context supersedes earlier HEAD");
   expect(resumed).toContain("No merge conflicts were found with main in this checkout.");
   expect(resumed).not.toContain(rules.EXTRA_INSTRUCTIONS);
 
   appendFileSync(rollout, '{"type":"compacted"}\n');
-  expect(setup.run({ ...rules, ACTIVITY_ID: "after-compaction" }).exitCode).toBe(0);
+  expect(setup.run({ ...resume, ACTIVITY_ID: "after-compaction" }).exitCode).toBe(0);
   expect(prompt()).toContain("Continue reviewing PR #7");
   expect(prompt()).toContain(rules.EXTRA_INSTRUCTIONS);
 }, 15_000);
