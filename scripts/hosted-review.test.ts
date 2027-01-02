@@ -130,6 +130,16 @@ else if(mode==='missing-eyes' && path==='graphql' && args.some(arg=>arg.includes
 else if(path==='graphql' && args.some(arg=>arg.includes('removeReaction('))) console.log('{"data":{"removeReaction":{}}}');
 else if(path==='graphql') console.log(JSON.stringify({data:{repository:{pullRequest:{reviewThreads:{nodes:[]}}}}}));
 else if(path?.includes('/reactions?')) console.log('[]');
+else if(mode==='slow-delete' && args.includes('DELETE')) {
+ // Hold cleanup open until the failure check arrives. Bound the wait if cleanup blocks that check.
+ for(let i=0;i<200;i++) {
+  if(readFileSync(temp+'/calls','utf8').includes('output[title]=Review failed')) {
+   await Bun.write(temp+'/result-at-delete',readFileSync(temp+'/result.json'));
+   break;
+  }
+  await Bun.sleep(10);
+ }
+}
 else if(mode==='reaction-fails' && args.includes('content=+1')) process.exit(1);
 else if(path?.endsWith('/reactions') && args.includes('--include')) console.log('HTTP/2 201 Created\\r\\nContent-Type: application/json\\r\\n\\r\\n'+JSON.stringify({id:9,content:'eyes',user:{id:12345,login:'reviewer[bot]'}}));
 else if(path?.endsWith('/reactions')) console.log('9');
@@ -206,7 +216,7 @@ if(mode==='worse-on-retry') {
   console.log(JSON.stringify({type:'thread.started',thread_id:'test-thread'}));
   process.exit(0);
 }
-if(mode==='codex-fails'||(retry&&mode==='moved-on-retry-error')) process.exit(1);
+if(mode==='codex-fails'||mode==='slow-delete'||(retry&&mode==='moved-on-retry-error')) process.exit(1);
 const invalid=mode==='stale-verdict'||mode==='invalid-verdict'||mode.startsWith('moved-on-retry');
 const commits=invalid
  ? [{sha:process.env.HEAD_SHA,conclusion:'failure'},{sha:'new-head',conclusion:'success'}]
@@ -1067,6 +1077,12 @@ test("hosted Codex setup failures identify the failed installation without publi
   const calls = readFileSync(join(setup.temp, "calls"), "utf8");
   expect(calls).toContain("output[summary]=Could not install the Langfuse plugin with Bun (exit 35).");
   expect(calls + result.stderr.toString()).not.toContain("private-input");
+});
+
+test("a slow reaction deletion does not hold up the hosted failure result or check", () => {
+  const f = fixture("slow-delete");
+  expect(f.run().exitCode).not.toBe(0);
+  expect(JSON.parse(readFileSync(join(f.temp, "result-at-delete"), "utf8"))).toMatchObject({ status: "failed", published: false });
 });
 
 test.each(["codex-fails", "publish-fails", "review-rate-limited", "ambiguous-check"])("hosted %s leaves the publication checkpoint uncommitted", mode => {

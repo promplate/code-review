@@ -85,7 +85,12 @@ finish_without_review() {
 cleanup() {
   code=$?
   trap - EXIT
-  [ -z "${EYES_REACTION_PATH:-}" ] || bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh" || true
+  # A throttled DELETE must not delay recording failure or closing the check.
+  local unmark_pid=
+  if [ -n "$EYES_REACTION_PATH" ]; then
+    bash "$GITHUB_ACTION_PATH/scripts/unmark-review.sh" &
+    unmark_pid=$!
+  fi
   # Stop hooks run before the terminal rollout record. Read it after Codex exits,
   # and give sanitized pending metadata a bounded final delivery opportunity.
   if [ "$review_started" = true ] && [ -n "${REVIEW_TRACE_RELAY_URL:-}" ]; then
@@ -100,6 +105,7 @@ cleanup() {
         -f 'output[title]=Review failed' -f "output[summary]=${configure_error:-The hosted review failed before completing publication. See the hosted run for details.}" </dev/null >/dev/null || true
     fi
   fi
+  [ -z "$unmark_pid" ] || wait "$unmark_pid" || true
   rm -rf "$CODEX_HOME/.tmp"
   exit "$code"
 }
